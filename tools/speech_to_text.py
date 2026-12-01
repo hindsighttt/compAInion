@@ -1,0 +1,474 @@
+"""Try local speech recognition on a microphone or the same audio file."""
+
+import argparse
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+from queue import Empty, Full, Queue
+import re
+import subprocess
+import sys
+from threading import Event, Thread
+from time import perf_counter, sleep
+import unicodedata
+
+import numpy as np
+
+RATE = 16000
+CORNER_PEEK_TALK_MODE = 3
+MODEL_DIR = Path(__file__).resolve().parents[1] / "build" / "stt-models"
+PARAKEET = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
+ZIPFORMER = "sherpa-onnx-streaming-zipformer-en-20M-2023-02-17"
+ENGINES = ("parakeet", "whisper", "whisper-base", "zipformer")
+
+
+def model_file(folder, name):
+    path = folder / name
+    if not path.is_file() or path.stat().st_size == 0:
+        raise FileNotFoundError(f"Missing {path.name}. Run tools/setup_speech_to_text.ps1.")
+    return str(path)
+
+
+def load_engine(name, args):
+    if name in ("whisper", "whisper-base"):
+        from faster_whisper import WhisperModel
+
+        folder = args.models / ("whisper-turbo" if name == "whisper" else name)
+        model_file(folder, "model.bin")
+        model_file(folder, "tokenizer.json")
+        model = WhisperModel(str(folder), device=args.whisper_device,
+                             compute_type="int8_float16" if args.whisper_device == "cuda" else "int8",
+                             cpu_threads=args.threads, local_files_only=True)
+
+        def decode(samples):
+            segments, _ = model.transcribe(samples, language=args.language, beam_size=3,
+                                           condition_on_previous_text=False)
+            return " ".join(segment.text.strip() for segment in segments).strip()
+
+        return decode, None
+
+    import sherpa_onnx
+
+    if name == "parakeet":
+        folder = args.models / PARAKEET
+        recognizer = sherpa_onnx.OfflineRecognizer.from_transducer(
+            encoder=model_file(folder, "encoder.int8.onnx"),
+            decoder=model_file(folder, "decoder.int8.onnx"),
+            joiner=model_file(folder, "joiner.int8.onnx"), tokens=model_file(folder, "tokens.txt"),
+            model_type="nemo_transducer", sample_rate=RATE, num_threads=args.threads)
+
+        def decode(samples):
+            stream = recognizer.create_stream()
+            stream.accept_waveform(RATE, samples)
+            recognizer.decode_stream(stream)
+            return stream.result.text.strip()
+
+        return decode, None
+
+    folder = args.models / ZIPFORMER
+    recognizer = sherpa_onnx.OnlineRecognizer.from_transducer(
+        encoder=model_file(folder, "encoder-epoch-99-avg-1.int8.onnx"),
+        decoder=model_file(folder, "decoder-epoch-99-avg-1.onnx"),
+        joiner=model_file(folder, "joiner-epoch-99-avg-1.int8.onnx"),
+        tokens=model_file(folder, "tokens.txt"), num_threads=args.threads, sample_rate=RATE,
+        enable_endpoint_detection=True, rule1_min_trailing_silence=1.6,
+        rule2_min_trailing_silence=0.55, rule3_min_utterance_length=18)
+
+    def decode(samples):
+        stream = recognizer.create_stream()
+        stream.accept_waveform(RATE, samples)
+        stream.accept_waveform(RATE, np.zeros(RATE // 4, dtype=np.float32))
+        stream.input_finished()
+        while recognizer.is_ready(stream):
+            recognizer.decode_stream(stream)
+        return recognizer.get_result(stream).strip()
+
+    return decode, recognizer
+
+
+def word_error_rate(reference, hypothesis):
+    def words(value):
+        return re.findall(r"[^\W_]+(?:'[^\W_]+)*", unicodedata.normalize("NFKC", value)
+                          .casefold().replace("’", "'"))
+
+    expected, actual = words(reference), words(hypothesis)
+    if not expected:
+        raise ValueError("The reference transcript needs at least one word.")
+    previous = list(range(len(actual) + 1))
+    for index, word in enumerate(expected, 1):
+        row = [index]
+        for j, other in enumerate(actual, 1):
+            row.append(min(row[-1] + 1, previous[j] + 1, previous[j - 1] + (word != other)))
+        previous = row
+    return previous[-1] / len(expected)
+
+
+def emit(args, engine, event, text, **metrics):
+    if args.json:
+        print(json.dumps(dict(event=event, engine=engine, text=text, **metrics), ensure_ascii=True), flush=True)
+    elif event in ("partial", "final"):
+        print(f"[{event}] {text}", flush=True)
+    else:
+        accuracy = f", WER {metrics['wer']:.1%}" if "wer" in metrics else ""
+        print(f"{engine}: {metrics['seconds']:.2f}s decode, {metrics['load_seconds']:.2f}s load{accuracy}\n{text}",
+              flush=True)
+
+
+def compare_file(args):
+    if not args.file.is_file():
+        raise FileNotFoundError(args.file)
+    decoded = subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-i", str(args.file.resolve()), "-vn",
+         "-ac", "1", "-ar", str(RATE), "-f", "f32le", "pipe:1"],
+        capture_output=True, check=False)
+    if decoded.returncode:
+        raise ValueError(decoded.stderr.decode(errors="replace").strip() or "FFmpeg could not decode the file.")
+    audio = np.frombuffer(decoded.stdout, dtype="<f4").copy()
+    if not audio.size:
+        raise ValueError("The input file contains no audio.")
+    reference = args.reference.read_text(encoding="utf-8-sig") if args.reference else None
+    for name in ENGINES if args.engine == "all" else (args.engine,):
+        start = perf_counter()
+        decode, streaming = load_engine(name, args)
+        loaded = perf_counter()
+        text = decode(audio)
+        elapsed = perf_counter() - loaded
+        metrics = dict(seconds=elapsed, load_seconds=loaded - start, audio_seconds=audio.size / RATE)
+        if reference is not None:
+            metrics["wer"] = word_error_rate(reference, text)
+        emit(args, name, "transcript", text, **metrics)
+        del decode, streaming
+
+
+def listen(args, on_final=None, should_stop=None, input_controls=None, on_status=None, on_meter=None,
+           on_idle=None):
+    """on_idle() is polled between utterances; it may return a callable to run with the mic muted."""
+    import sounddevice as sd
+
+    decode, streaming = load_engine(args.engine, args)
+    window = 512
+    if streaming:
+        stream = streaming.create_stream()
+    else:
+        import sherpa_onnx
+
+        config = sherpa_onnx.VadModelConfig()
+        config.sample_rate = RATE
+        config.silero_vad.model = model_file(args.models, "silero_vad.onnx")
+        config.silero_vad.min_silence_duration = 0.4
+        config.silero_vad.max_speech_duration = 12
+        window = config.silero_vad.window_size
+        vad = sherpa_onnx.VoiceActivityDetector(config, buffer_size_in_seconds=20)
+
+    meter_until = 0.0
+
+    def update_meter(samples, speech=None):
+        nonlocal meter_until
+        if on_meter is None:
+            return
+        if samples is None:
+            meter_until = 0.0
+            on_meter(None)
+            return
+        rms = float(np.sqrt(np.mean(samples * samples)))
+        now = perf_counter()
+        if speech or (speech is None and rms >= 0.012):
+            meter_until = now + 0.26
+        on_meter(rms if now < meter_until else None)
+
+    def emit_segments():
+        while not vad.empty():
+            samples = np.pad(np.asarray(vad.front.samples, dtype=np.float32), (0, RATE // 4))
+            vad.pop()
+            update_meter(None)
+            if on_status:
+                on_status("Transcribing speech")
+            text = decode(samples)
+            if text:
+                finish_turn(text)
+            if on_status:
+                on_status("Listening")
+
+    last_partial = ""
+    captured = Queue(maxsize=RATE * 8 // window)
+    muted = Event()
+    dropped = False
+
+    def clear_capture():
+        while True:
+            try:
+                captured.get_nowait()
+            except Empty:
+                return
+
+    def finish_turn(text):
+        update_meter(None)
+        if on_final is None:
+            emit(args, args.engine, "final", text)
+            return
+        run_muted(lambda: on_final(text))
+
+    def run_muted(action):
+        """Run a reply with the mic muted. In push-to-talk, pressing the key interrupts it and records at once."""
+        nonlocal talking, manual_samples
+        muted.set()
+        interrupted = Event()
+        finished = Event()
+        watcher = None
+        if manual and input_open and input_controls is not None:
+            initially_active = input_controls()[3]
+
+            def watch():
+                nonlocal talking, manual_samples
+                previous = initially_active
+                while not finished.wait(0.02):
+                    active = input_controls()[3]
+                    if active and not previous:
+                        # Start capturing before anything else so the first word isn't clipped.
+                        # The chat side sees the same key press and stops her speech.
+                        manual_chunks.clear()
+                        manual_samples = 0
+                        clear_capture()
+                        talking = True
+                        interrupted.set()
+                        muted.clear()
+                        return
+                    previous = active
+
+            watcher = Thread(target=watch, name="talk-interrupt", daemon=True)
+            watcher.start()
+        try:
+            action()
+        finally:
+            finished.set()
+            if watcher is not None:
+                watcher.join()
+            if interrupted.is_set():
+                # Status and meter updates belong on this thread; the watcher only flips capture on.
+                if on_meter:
+                    on_meter(0.0)
+                if on_status:
+                    on_status("Recording")
+            else:
+                clear_capture()
+                if not streaming:
+                    vad.reset()
+                muted.clear()
+
+    def record(audio, frames, timing, status):
+        nonlocal dropped
+        if muted.is_set() or (manual and not talking):
+            return
+        dropped |= bool(status.input_overflow)
+        try:
+            captured.put_nowait(audio[:, 0].copy())
+        except Full:
+            dropped = True
+
+    active_input = None
+    input_open = False
+    next_check = 0.0
+    manual = 0
+    talking = False
+    manual_chunks = []
+    manual_samples = 0
+    manual_limit = 30 * RATE
+
+    def idle_status():
+        if manual == CORNER_PEEK_TALK_MODE:
+            return "Waiting for Corner Peek"
+        return "Waiting for talk key" if manual else "Listening"
+
+    def append_manual(samples):
+        nonlocal manual_samples
+        if manual_samples < manual_limit:
+            part = samples[:manual_limit - manual_samples]
+            manual_chunks.append(part)
+            manual_samples += part.size
+
+    def submit_manual():
+        if manual_samples < RATE // 8:
+            return
+        audio = np.concatenate(manual_chunks)
+        if float(np.sqrt(np.mean(audio * audio))) < 0.001:
+            return
+        if on_status:
+            on_status("Transcribing speech")
+        text = decode(np.pad(audio, (0, RATE // 4)))
+        if text:
+            finish_turn(text)
+
+    def finish_manual_capture():
+        nonlocal talking, manual_samples
+        talking = False
+        update_meter(None)
+        while True:
+            try:
+                append_manual(captured.get_nowait())
+            except Empty:
+                break
+        submit_manual()
+        manual_chunks.clear()
+        manual_samples = 0
+        clear_capture()
+
+    try:
+        with ExitStack() as capture:
+            while True:
+                if should_stop is not None and should_stop():
+                    return
+                if on_idle is not None and not talking and not manual_samples and not (
+                        last_partial if streaming else vad.is_speech_detected()):
+                    action = on_idle()
+                    if action is not None:
+                        update_meter(None)
+                        run_muted(action)
+                        if on_status and not talking:
+                            on_status(idle_status() if input_open else "Microphone muted")
+                        continue
+                if perf_counter() >= next_check:
+                    next_check = perf_counter() + 0.04
+                    device, is_muted, manual_mode, talk_active = (
+                        input_controls() if input_controls else (args.device, False, 0, False))
+                    controls = (device, is_muted)
+                    mode_changed = manual_mode != manual
+                    input_changed = active_input != controls
+                    if input_open and not input_changed and manual == CORNER_PEEK_TALK_MODE and manual_mode == 0 and talking:
+                        finish_manual_capture()
+                    if input_changed or mode_changed:
+                        update_meter(None)
+                        manual_chunks.clear()
+                        manual_samples = 0
+                        talking = False
+                        manual = manual_mode
+                        clear_capture()
+                        if active_input is not None:
+                            if streaming:
+                                stream = streaming.create_stream()
+                                last_partial = ""
+                            else:
+                                vad.reset()
+                    if active_input != controls:
+                        capture.close()
+                        clear_capture()
+                        active_input = controls
+                        input_open = False
+                        if is_muted:
+                            if on_status:
+                                on_status("Microphone muted")
+                        else:
+                            try:
+                                capture.enter_context(sd.InputStream(
+                                    device=device, samplerate=RATE, channels=1, dtype="float32",
+                                    latency="low", blocksize=window, callback=record))
+                                input_open = True
+                                print(f"Listening with {args.engine}. Press Ctrl+C to stop.", file=sys.stderr, flush=True)
+                            except sd.PortAudioError as error:
+                                if input_controls is None:
+                                    raise
+                                print(f"Microphone unavailable: {error}. Select another microphone in Voice.",
+                                      file=sys.stderr, flush=True)
+                                if on_status:
+                                    on_status("Microphone unavailable")
+                    if input_open:
+                        talk_changed = talking != talk_active
+                        if manual and talking and not talk_active:
+                            finish_manual_capture()
+                        if on_status and (input_changed or mode_changed or talk_changed):
+                            on_status("Recording" if manual and talk_active else idle_status())
+                        talking = bool(manual and talk_active)
+                        if talking and talk_changed and on_meter:
+                            on_meter(0.0)
+                if not input_open:
+                    sleep(0.1)
+                    continue
+                try:
+                    samples = captured.get(timeout=0.05 if input_controls else 0.25)
+                except Empty:
+                    continue
+                if dropped:
+                    print("Microphone overrun. Some samples were dropped.", file=sys.stderr)
+                    dropped = False
+                if manual:
+                    if talking and manual_samples < manual_limit:
+                        update_meter(samples, True)
+                        append_manual(samples)
+                elif streaming:
+                    update_meter(samples)
+                    stream.accept_waveform(RATE, samples)
+                    while streaming.is_ready(stream):
+                        streaming.decode_stream(stream)
+                    text = streaming.get_result(stream).strip()
+                    if streaming.is_endpoint(stream):
+                        if text:
+                            finish_turn(text)
+                        if on_status:
+                            on_status("Listening")
+                        streaming.reset(stream)
+                        last_partial = ""
+                    elif text and text != last_partial:
+                        if on_status:
+                            on_status("Transcribing speech")
+                        emit(args, args.engine, "partial", text)
+                        last_partial = text
+                else:
+                    vad.accept_waveform(samples)
+                    if on_meter:
+                        update_meter(samples, vad.is_speech_detected())
+                    emit_segments()
+    except KeyboardInterrupt:
+        if on_final is not None:
+            return
+        if streaming:
+            stream.accept_waveform(RATE, np.zeros(RATE // 4, dtype=np.float32))
+            stream.input_finished()
+            while streaming.is_ready(stream):
+                streaming.decode_stream(stream)
+            text = streaming.get_result(stream).strip()
+            if text:
+                emit(args, args.engine, "final", text)
+        else:
+            vad.flush()
+            emit_segments()
+    except sd.PortAudioError as error:
+        raise RuntimeError(f"{error}. Try another input with --devices and --device.") from error
+    finally:
+        update_meter(None)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--file", type=Path, help="Audio file for transcription or comparison")
+    source.add_argument("--mic", action="store_true", help="Listen on the microphone until Ctrl+C")
+    source.add_argument("--devices", action="store_true", help="List local audio devices")
+    parser.add_argument("--engine", choices=(*ENGINES, "all"))
+    parser.add_argument("--models", type=Path, default=MODEL_DIR)
+    parser.add_argument("--reference", type=Path, help="UTF-8 reference transcript for word error rate")
+    parser.add_argument("--threads", type=int, default=min(6, os.cpu_count() or 1))
+    parser.add_argument("--language", help="Whisper language code, e.g. en, fr or nl. Default is auto.")
+    parser.add_argument("--whisper-device", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument("--device", type=int, help="Input device index from --devices")
+    parser.add_argument("--json", action="store_true", help="Emit JSON lines for a caller to consume")
+    args = parser.parse_args()
+    args.engine = args.engine or ("all" if args.file else "parakeet")
+    if args.mic and args.engine == "all":
+        parser.error("Choose one engine for microphone mode.")
+    if args.threads < 1:
+        parser.error("--threads must be at least one.")
+    try:
+        if args.devices:
+            import sounddevice as sd
+
+            print(sd.query_devices())
+        elif args.mic:
+            listen(args)
+        else:
+            compare_file(args)
+    except (ValueError, RuntimeError, OSError) as error:
+        parser.exit(1, f"Speech recognition: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

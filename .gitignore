@@ -1,0 +1,40 @@
+/build/
+/out/
+/.vs/
+CMakeUserPresets.json
+
+# Character models and render presets
+/models/
+
+# Personal character prompts
+/cissia-operating-prompt.txt
+/cissia-system-prompt.txt
+*-prompt.txt
+
+# Binary assets (keep license files)
+*.glb
+*.gltf
+*.fbx
+*.vrm
+*.ttf
+*.otf
+
+# Secrets / credentials
+*.key
+*.pem
+*.p12
+*.pfx
+.env
+.env.*
+*credentials*
+*secret*
+*token*
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# README.md currently contains a hardcoded API key; untracked until it is redacted
+/README.md

@@ -1,0 +1,395 @@
+"""Execute Cissia's workspace tools locally. Mutations and launches need user approval."""
+
+import base64
+import ctypes
+import difflib
+from fnmatch import fnmatch
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import tempfile
+from threading import Event, Thread
+from time import time
+
+from coding_delegates import CodingDelegates
+from desktop_process import run_process
+from web_tools import WebTools
+from screen_tools import ScreenTools
+from clipboard_tools import read_clipboard
+
+
+TEXT_LIMIT = 1024 * 1024
+OUTPUT_LIMIT = 12000
+SCAN_LIMIT = 5000
+SKIP_SCAN = {".git", ".venv", "venv", "node_modules", "__pycache__", "build", "dist"}
+TOKEN = re.compile(
+    r"(?:\bsk-(?:fish-)?[\w-]{16,}|\bgh[pousr]_[A-Za-z0-9_]{16,}|"
+    r"\bgithub_pat_[A-Za-z0-9_]{16,}|\bAKIA[A-Z0-9]{16}\b)", re.ASCII)
+
+
+def windows_approval(summary, cancelled):
+    ready = Event()
+    accepted = False
+
+    def ask():
+        nonlocal accepted
+        # Yes/No, default No, foreground, topmost so it also works in Live mode.
+        try:
+            accepted = ctypes.windll.user32.MessageBoxW(
+                None, summary, "WaifuAI — Approve desktop action", 0x00040000 | 0x00010000 | 0x00000100 | 0x00000024
+            ) == 6
+        finally:
+            ready.set()
+
+    Thread(target=ask, daemon=True).start()
+    while not ready.wait(0.1):
+        if cancelled():
+            return False
+    return accepted and not cancelled()
+
+
+class DesktopTools:
+    def __init__(self, workspace, log, credentials=(), approval=windows_approval, auto_approve=None,
+                 on_agent_finished=None, screen_allowed=None, clipboard_allowed=None):
+        self.workspace = Path(workspace).resolve(strict=True)
+        if not self.workspace.is_dir():
+            raise ValueError("The desktop-agent workspace must be a folder")
+        self.log = log
+        self.credentials = tuple(value for value in credentials if value)
+        self.approval = approval
+        self.auto_approve = auto_approve
+        self.plan = []
+        self.delegates = CodingDelegates(log.parent / "agent-runs", self.workspace, self.path, self.redact,
+                                         on_finished=on_agent_finished)
+        self.handlers = {
+            name: getattr(self, name) for name in (
+                "list_files", "find_files", "search_files", "read_file", "edit_file", "create_file",
+                "run_command", "open_path", "open_app", "update_plan")
+        }
+        self.handlers.update({
+            "list_coding_agents": self.delegates.list_agents,
+            "delegate_coding_task": self.delegates.delegate,
+            "list_agent_runs": self.delegates.list_runs,
+            "read_agent_report": self.delegates.read_report,
+        })
+        # Search keys live next to the other voice-chat keys (tavily.key or brave.key).
+        self.web = WebTools(log.parent)
+        self.handlers.update({"web_search": self.web.web_search, "fetch_url": self.web.fetch_url})
+        # Screen access is off unless the user turns on "Let her see my screen".
+        self.screen = ScreenTools(log.parent)
+        self.screen_allowed = screen_allowed or (lambda: False)
+        self.screen_file = log.parent / "screen-capture.png"
+        self.handlers.update({"screen_status": self.screen_status, "look_at_screen": self.look_at_screen})
+        # Clipboard access is off unless the user turns on "Let her read my clipboard".
+        self.clipboard_allowed = clipboard_allowed or (lambda: False)
+        self.clipboard_file = log.parent / "clipboard-image.png"
+        self.handlers["read_clipboard"] = self.read_clipboard
+
+    def redact(self, text):
+        for value in self.credentials:
+            text = text.replace(value, "[redacted]")
+        return TOKEN.sub("[redacted]", text)
+
+    def safe_result(self, value):
+        if isinstance(value, str):
+            return self.redact(value)
+        if isinstance(value, list):
+            return [self.safe_result(item) for item in value]
+        if isinstance(value, dict):
+            return {key: self.safe_result(item) for key, item in value.items()}
+        return value
+
+    def path(self, name="."):
+        if not isinstance(name, str) or len(name) > 1024:
+            raise ValueError("Supply a workspace-relative path")
+        relative = Path(name)
+        if relative.anchor or ":" in name or relative.is_reserved():
+            raise ValueError("Supply a workspace-relative path")
+        if any(part != ".." and (part.endswith((".", " ")) or Path(part).is_reserved())
+               for part in relative.parts):
+            raise ValueError("Invalid workspace path")
+        target = (self.workspace / relative).resolve()
+        if not target.is_relative_to(self.workspace):
+            raise ValueError("Path is outside the workspace")
+        if any(self.private(part) for part in target.relative_to(self.workspace).parts):
+            raise ValueError("Credential files and repository internals are excluded")
+        return target
+
+    @staticmethod
+    def private(name):
+        name = name.lower()
+        return (name in {".git", ".npmrc", ".netrc", ".pypirc", "credentials", "secrets"}
+                or name == ".env" or name.startswith(".env.")
+                or name.endswith((".key", ".pem", ".pfx", ".p12"))
+                or name.startswith(("id_ed25519", "id_rsa")))
+
+    @staticmethod
+    def link(path):
+        if path.is_symlink():
+            return True
+        attributes = getattr(path.lstat(), "st_file_attributes", 0)
+        return bool(attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+    def files(self, path):
+        for folder, subdirs, filenames in os.walk(path):
+            directory = Path(folder)
+            subdirs[:] = sorted(name for name in subdirs
+                                if name.lower() not in SKIP_SCAN and not self.private(name)
+                                and not self.link(directory / name))
+            for name in sorted(filenames):
+                source = directory / name
+                if not self.private(name) and not self.link(source):
+                    yield source
+
+    @staticmethod
+    def read_text(path):
+        if not path.is_file():
+            raise ValueError("Path must point to a regular file")
+        with path.open("rb") as handle:
+            raw = handle.read(TEXT_LIMIT + 1)
+        if len(raw) > TEXT_LIMIT or b"\x00" in raw:
+            raise ValueError("Use a UTF-8 text file of at most 1 MiB")
+        return raw.decode("utf-8")
+
+    def execute(self, name, args, status, cancelled):
+        approval_mode = None
+        try:
+            if name not in self.handlers or not isinstance(args, dict):
+                raise ValueError("Unknown tool or invalid arguments")
+            if cancelled():
+                return {"error": "Session closed"}
+            status(f"Working: {name.replace('_', ' ')}")
+
+            def confirm(summary):
+                nonlocal approval_mode
+                if cancelled():
+                    return False
+                if self.auto_approve and self.auto_approve():
+                    approval_mode = "automatic"
+                    return True
+                approval_mode = "ask"
+                status("Waiting for approval")
+                allowed = self.approval(summary, cancelled)
+                status(f"Working: {name.replace('_', ' ')}")
+                return allowed
+
+            result = self.handlers[name](confirm, cancelled, **args)
+        except (OSError, TypeError, ValueError) as error:
+            result = {"error": str(error)}
+        with self.log.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"time": time(), "tool": name, "ok": "error" not in result,
+                                     "approved": result.get("approved"), "approval_mode": approval_mode}) + "\n")
+        return self.safe_result(result)
+
+    def list_files(self, _confirm, _cancel, path="."):
+        directory = self.path(path)
+        entries = sorted(directory.iterdir(), key=lambda entry: entry.name.casefold())
+        public = [entry for entry in entries if not self.private(entry.name) and not self.link(entry)]
+        return {"entries": [entry.name + ("/" if entry.is_dir() else "") for entry in public[:200]],
+                "truncated": len(public) > 200}
+
+    def find_files(self, _confirm, cancel, pattern):
+        if not isinstance(pattern, str) or not pattern or len(pattern) > 300:
+            raise ValueError("Supply a glob pattern up to 300 characters")
+        matches = []
+        for index, path in enumerate(self.files(self.workspace)):
+            if index == SCAN_LIMIT or len(matches) == 200 or cancel():
+                return {"files": matches, "truncated": True}
+            name = path.relative_to(self.workspace).as_posix()
+            if fnmatch(name, pattern) or (pattern.startswith("**/") and fnmatch(name, pattern[3:])):
+                matches.append(name)
+        return {"files": matches}
+
+    def search_files(self, _confirm, cancel, query, path="."):
+        if not isinstance(query, str) or not query.strip() or len(query) > 300:
+            raise ValueError("Supply a literal search phrase up to 300 characters")
+        target = self.path(path)
+        matches = []
+        needle = query.lower()
+        for index, file in enumerate(self.files(target) if target.is_dir() else [target]):
+            if index == SCAN_LIMIT or cancel():
+                return {"matches": matches, "truncated": True}
+            try:
+                lines = self.read_text(file).splitlines()
+            except (OSError, ValueError):
+                continue
+            for number, line in enumerate(lines, 1):
+                offset = line.lower().find(needle)
+                if offset >= 0:
+                    matches.append({"path": file.relative_to(self.workspace).as_posix(), "line": number,
+                                    "text": self.redact(line)[max(0, offset - 120):max(0, offset - 120) + 300]})
+                    if len(matches) == 40:
+                        return {"matches": matches, "truncated": True}
+        return {"matches": matches}
+
+    def read_file(self, _confirm, _cancel, path, start=1, lines=120):
+        if type(start) is not int or type(lines) is not int or start < 1 or not 1 <= lines <= 300:
+            raise ValueError("Use a positive start line and request up to 300 lines")
+        original = self.read_text(self.path(path)).splitlines()
+        result = []
+        characters = 0
+        for number, original_line in enumerate(original[start - 1:start - 1 + lines], start):
+            line = self.redact(original_line)
+            if characters + len(line) > OUTPUT_LIMIT:
+                if not result:
+                    return {"text": f"{number}: {line[:OUTPUT_LIMIT]}", "truncated_line": True, "total_lines": len(original)}
+                break
+            characters += len(line)
+            result.append(f"{number}: {line}")
+        next_line = start + len(result)
+        return {"text": "\n".join(result), "total_lines": len(original),
+                "next_line": next_line if next_line <= len(original) else None}
+
+    def file_change(self, path, original, replacement, confirm):
+        if "\x00" in replacement:
+            raise ValueError("File edits must contain valid text")
+        if len(replacement.encode("utf-8")) > TEXT_LIMIT:
+            raise ValueError("The edited file would exceed 1 MiB")
+        before = original.splitlines(keepends=True) if original is not None else []
+        diff = "".join(difflib.unified_diff(before, replacement.splitlines(keepends=True),
+                                            fromfile="Current", tofile="Proposed"))
+        if len(diff) > 10000:
+            raise ValueError("Make this change in smaller edits so the approval can show the complete diff")
+        if not confirm(f"Apply this change?\n{path}\n\n{diff}"):
+            return {"error": "User declined this change", "approved": False}
+        # Recheck after approval so a long-running dialog cannot overwrite a user's edit.
+        if self.path(path.relative_to(self.workspace).as_posix()) != path or (
+                (path.exists() if original is None else self.read_text(path) != original)):
+            raise ValueError("The file changed while approval was pending")
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".waifu-", delete=False) as handle:
+            temporary = Path(handle.name)
+            try:
+                handle.write(replacement.encode("utf-8"))
+                handle.close()
+                if original is None:
+                    os.link(temporary, path)
+                else:
+                    os.chmod(temporary, stat.S_IMODE(path.stat().st_mode))
+                    temporary.replace(path)
+            finally:
+                temporary.unlink(missing_ok=True)
+        return {"path": path.relative_to(self.workspace).as_posix(), "approved": True}
+
+    def create_file(self, confirm, _cancel, path, content):
+        target = self.path(path)
+        if target.exists():
+            raise ValueError("File already exists. Use edit_file to change it.")
+        if not target.parent.is_dir():
+            raise ValueError("The parent directory must exist")
+        if not isinstance(content, str):
+            raise ValueError("File content must be text")
+        return self.file_change(target, None, content, confirm)
+
+    def edit_file(self, confirm, _cancel, path, old_text, new_text):
+        target = self.path(path)
+        original = self.read_text(target)
+        if not isinstance(old_text, str) or not isinstance(new_text, str) or not old_text or old_text == new_text:
+            raise ValueError("Supply nonempty old_text and a different replacement")
+        if "\r\n" in original and "\r\n" not in old_text:
+            old_text = old_text.replace("\n", "\r\n")
+            new_text = new_text.replace("\r\n", "\n").replace("\n", "\r\n")
+        if original.count(old_text) != 1:
+            raise ValueError("old_text must match exactly one location")
+        return self.file_change(target, original, original.replace(old_text, new_text, 1), confirm)
+
+    def run_command(self, confirm, cancel, command, cwd=".", timeout_seconds=60):
+        if not isinstance(command, str) or not command.strip() or len(command) > 3000 or "\x00" in command:
+            raise ValueError("Supply a PowerShell command up to 3,000 characters")
+        if type(timeout_seconds) is not int or not 1 <= timeout_seconds <= 300:
+            raise ValueError("Timeout must be between 1 and 300 seconds")
+        directory = self.path(cwd)
+        if not directory.is_dir():
+            raise ValueError("Command working directory must be a folder")
+        if not confirm(f"Run this PowerShell command with your Windows permissions?\n"
+                       f"Folder: {directory}\nTimeout: {timeout_seconds} seconds\n\n{command}"):
+            return {"error": "User declined this command", "approved": False}
+        if self.path(cwd) != directory:
+            raise ValueError("Command folder changed while approval was pending")
+        windows = Path(os.environ["SystemRoot"]) / "System32"
+        shell = windows / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+        body = base64.b64encode(command.encode("utf-8")).decode("ascii")
+        script = f"""
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$ProgressPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'Stop'
+try {{
+    & ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{body}'))))
+    $ok = $?
+    if ($null -ne $LASTEXITCODE) {{ exit $LASTEXITCODE }}
+    if (-not $ok) {{ exit 1 }}
+}} catch {{
+    [Console]::Error.WriteLine($_.ToString())
+    exit 1
+}}
+"""
+        encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
+        env = {key: value for key, value in os.environ.items()
+               if not any(word in key.upper() for word in ("TOKEN", "PASSWORD", "SECRET", "API_KEY", "APIKEY"))
+               and not any(secret in value for secret in self.credentials)}
+        return {**run_process([shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+                              directory, env, timeout_seconds, cancel, output_limit=OUTPUT_LIMIT), "approved": True}
+
+    def open_path(self, confirm, _cancel, path):
+        target = self.path(path)
+        if not target.exists():
+            raise ValueError("Path does not exist")
+        if not confirm(f"Open this item in Windows?\n\n{target}"):
+            return {"error": "User declined opening the item", "approved": False}
+        if self.path(path) != target:
+            raise ValueError("The item moved while approval was pending")
+        os.startfile(target)
+        return {"opened": str(target), "approved": True}
+
+    def open_app(self, confirm, _cancel, app):
+        apps = {"notepad": "notepad.exe", "calculator": "calc.exe", "file explorer": "explorer.exe"}
+        if not isinstance(app, str) or app.lower() not in apps:
+            raise ValueError("Choose Notepad, Calculator, or File Explorer")
+        if not confirm(f"Open {app} on this computer?"):
+            return {"error": "User declined opening the app", "approved": False}
+        windows = Path(os.environ["SystemRoot"])
+        os.startfile(windows / apps[app.lower()] if app.lower() == "file explorer"
+                     else windows / "System32" / apps[app.lower()])
+        return {"opened": app, "approved": True}
+
+    def screen_status(self, confirm, cancel):
+        if not self.screen_allowed():
+            raise ValueError("Screen access is off. The user can turn on \"Let her see my screen\" in settings.")
+        return self.screen.screen_status(confirm, cancel)
+
+    def read_clipboard(self, _confirm, _cancel, question=None):
+        """Text and files come back directly. An image is saved for the chat side to describe, then deleted."""
+        if not self.clipboard_allowed():
+            raise ValueError("Clipboard access is off. The user can turn on \"Let her read my clipboard\" in settings.")
+        content = read_clipboard()
+        png = content.pop("png", None)
+        if png is not None:
+            staging = self.clipboard_file.with_suffix(".tmp")
+            staging.write_bytes(png)
+            staging.replace(self.clipboard_file)
+            content["image_file"] = str(self.clipboard_file)
+        return content
+
+    def look_at_screen(self, _confirm, _cancel, window=None, question=None):
+        """Capture the screen (or one window) for the chat side's vision step. It reads and deletes the file."""
+        if not self.screen_allowed():
+            raise ValueError("Screen access is off. The user can turn on \"Let her see my screen\" in settings.")
+        if window is not None and (not isinstance(window, str) or len(window) > 200):
+            raise ValueError("Name the window by part of its title or app name")
+        png, details = self.screen.screenshot(window.strip() if window and window.strip() else None)
+        staging = self.screen_file.with_suffix(".tmp")
+        staging.write_bytes(png)
+        staging.replace(self.screen_file)
+        return {**details, "image_file": str(self.screen_file)}
+
+    def update_plan(self, _confirm, _cancel, steps):
+        if not isinstance(steps, list) or len(steps) > 12:
+            raise ValueError("Provide up to twelve plan items")
+        for step in steps:
+            if (not isinstance(step, dict) or not isinstance(step.get("task"), str)
+                    or not step["task"].strip() or len(step["task"]) > 180
+                    or step.get("state") not in ("pending", "in_progress", "done")):
+                raise ValueError("Each plan item needs a short task and valid state")
+        self.plan = [{"task": step["task"], "state": step["state"]} for step in steps]
+        return {"plan": self.plan}

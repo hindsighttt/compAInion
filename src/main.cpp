@@ -1,0 +1,1446 @@
+#include "avatar.hpp"
+#include "render_settings.hpp"
+#include "renderer.hpp"
+#include "tuning_panel.hpp"
+#ifdef _WIN32
+#include "desktop_overlay.hpp"
+#include "speech_stream.hpp"
+#include "app_ducking.hpp"
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
+
+#include <glad/gl.h>
+#include <GLFW/glfw3.h>
+#include <glm/gtc/matrix_transform.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+namespace fs = std::filesystem;
+
+struct Camera {
+    glm::vec3 target{0.0f};
+    float radius = 1.0f;
+    float distance = 3.0f;
+    float yaw = 0.15f;
+    float pitch = 0.12f;
+
+    void frame(waifu::Bounds bounds) {
+        target = (bounds.max + bounds.min) * 0.5f;
+        radius = glm::length(bounds.max - bounds.min) * 0.5f;
+        if (!(radius > 0.0f) || !std::isfinite(radius)) radius = 1.0f;
+        distance = radius * 3.0f;
+        yaw = 0.15f;
+        pitch = 0.12f;
+    }
+
+#ifdef _WIN32
+    void frameCornerPortrait(waifu::Bounds bounds, const waifu::CornerPeekSettings& presentation) {
+        frame(bounds);
+        const float modelHeight = bounds.max.y - bounds.min.y;
+        if (!(modelHeight > 0.0f) || !std::isfinite(modelHeight)) return;
+        target.y = bounds.min.y + modelHeight * (0.76f - presentation.portraitHeight);
+        distance = modelHeight * 0.94f / presentation.portraitZoom;
+        pitch = 0.04f;
+    }
+#endif
+
+    glm::vec3 eye() const {
+        return target + distance * glm::vec3(std::sin(yaw) * std::cos(pitch), std::sin(pitch),
+                                            std::cos(yaw) * std::cos(pitch));
+    }
+
+    float verticalHalfFovTangent(float aspect) const {
+        return std::tan(glm::radians(19.0f)) / std::min(aspect, 1.0f);
+    }
+
+    void pan(float deltaX, float deltaY, int width, int height) {
+        if (width <= 0 || height <= 0) return;
+        const glm::vec3 forward = glm::normalize(target - eye());
+        const glm::vec3 right = glm::normalize(glm::cross(forward, glm::vec3(0, 1, 0)));
+        const glm::vec3 up = glm::cross(right, forward);
+        const float aspect = static_cast<float>(width) / static_cast<float>(height);
+        const float scale = 2.0f * distance * verticalHalfFovTangent(aspect) / static_cast<float>(height);
+        target += (up * deltaY - right * deltaX) * scale;
+    }
+
+    waifu::SceneCamera scene(int width, int height) const {
+        const float aspect = static_cast<float>(width) / static_cast<float>(height);
+        const float verticalFov = 2.0f * std::atan(verticalHalfFovTangent(aspect));
+        const auto position = eye();
+        const auto projection = glm::perspective(verticalFov, aspect, radius * 0.005f, distance + radius * 16.0f);
+        return {glm::lookAt(position, target, glm::vec3(0, 1, 0)), projection, position, radius, distance};
+    }
+};
+
+struct Input {
+    std::optional<fs::path> nextModel;
+    waifu::TuningPanel* tuning = nullptr;
+    GLFWkeyfun previousKeyCallback = nullptr;
+    double scroll{};
+    double x{}, y{};
+    bool dragging{};
+    bool panning{};
+    bool leftDown{};
+    bool rightDown{};
+};
+
+std::string utf8(const fs::path& path) {
+    const auto value = path.u8string();
+    return {value.begin(), value.end()};
+}
+
+fs::path pathFromUtf8(std::string_view value) {
+    return fs::path(std::u8string(value.begin(), value.end()));
+}
+
+fs::path environmentPath(const char* variable) {
+#ifdef _WIN32
+    const std::string_view name(variable);
+    const std::wstring wideName(name.begin(), name.end());
+    wchar_t* value = nullptr;
+    _wdupenv_s(&value, nullptr, wideName.c_str());
+    const std::unique_ptr<wchar_t, decltype(&std::free)> selected(value, &std::free);
+    if (selected && *selected) return selected.get();
+#else
+    if (const auto* selected = std::getenv(variable); selected && *selected) {
+        return pathFromUtf8(selected);
+    }
+#endif
+    return {};
+}
+
+#ifdef _WIN32
+fs::path runningExecutable() {
+    std::wstring name(32768, L'\0');
+    const auto length = GetModuleFileNameW(nullptr, name.data(), static_cast<DWORD>(name.size()));
+    if (!length || length == name.size()) throw std::runtime_error("Could not locate waifu_viewer.exe");
+    name.resize(length);
+    return fs::path(name);
+}
+
+int startVoiceSession(const fs::path& executable) {
+    const auto fail = [](const wchar_t* message) {
+        MessageBoxW(nullptr, message, L"WaifuAI voice chat", MB_OK | MB_ICONERROR);
+        return 1;
+    };
+    const auto launcher = fs::path("tools") / "voice_chat.py";
+    auto project = pathFromUtf8(WAIFU_SYSTEM_PROMPT_PATH).parent_path();
+    if (!fs::is_regular_file(project / launcher)) {
+        for (auto candidate = executable.parent_path(); !candidate.empty(); candidate = candidate.parent_path()) {
+            if (fs::is_regular_file(candidate / launcher) && fs::is_regular_file(candidate / "Launch WaifuAI.cmd")) {
+                project = candidate;
+                break;
+            }
+            if (candidate == candidate.root_path()) break;
+        }
+    }
+
+    const auto python = project / "build" / "stt-venv" / "Scripts" / "python.exe";
+    const auto script = project / launcher;
+    if (!fs::is_regular_file(python) || !fs::is_regular_file(script)) {
+        return fail(L"Voice chat setup is missing. Follow the speech-to-text setup in README.md, "
+                    L"or run waifu_viewer.exe --viewer-only to open the model viewer.");
+    }
+
+    // Keep the normal voice-session console available for errors and transcript output.
+    const auto quote = [](const fs::path& file) { return L"\"" + file.native() + L"\""; };
+    auto command = quote(python) + L" " + quote(script) + L" --viewer-exe " + quote(executable);
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(python.c_str(), command.data(), nullptr, nullptr, FALSE, 0,
+                        nullptr, project.c_str(), &startup, &process)) {
+        return fail(L"Could not start the WaifuAI voice environment. Check the speech-to-text setup in README.md.");
+    }
+    CloseHandle(process.hThread);
+    WaitForSingleObject(process.hProcess, INFINITE);
+    DWORD code = 1;
+    const bool finished = GetExitCodeProcess(process.hProcess, &code) != FALSE;
+    CloseHandle(process.hProcess);
+    if (!finished || code != 0) {
+        return fail(L"The voice session stopped with an error. See the WaifuAI console for details.");
+    }
+    return 0;
+}
+#endif
+
+fs::path systemPromptFile(const fs::path& executableDirectory) {
+    const auto selected = environmentPath("WAIFU_SYSTEM_PROMPT_FILE");
+    if (!selected.empty()) return selected;
+    const auto projectFile = pathFromUtf8(WAIFU_SYSTEM_PROMPT_PATH);
+    return fs::is_regular_file(projectFile) ? projectFile : executableDirectory / "cissia-system-prompt.txt";
+}
+
+fs::path characterDirectory(const fs::path& executableDirectory) {
+    if (const auto custom = environmentPath("WAIFU_CHARACTER_DIRECTORY"); !custom.empty()) return fs::absolute(custom);
+#ifdef _WIN32
+    if (const auto local = environmentPath("LOCALAPPDATA"); !local.empty()) return local / "WaifuAI" / "characters";
+#endif
+    return executableDirectory / "characters";
+}
+
+void drawFrame(GLFWwindow* window, waifu::Renderer& renderer, const waifu::Avatar& avatar, const Camera& camera,
+               const waifu::RenderSettings& settings, waifu::RenderView view = waifu::RenderView::Final,
+               std::optional<waifu::StudioRect> viewport = std::nullopt) {
+    int width{}, height{};
+    glfwGetFramebufferSize(window, &width, &height);
+    if (!width || !height) return;
+
+    glm::ivec2 origin(0);
+    if (viewport) {
+        int windowWidth{}, windowHeight{};
+        glfwGetWindowSize(window, &windowWidth, &windowHeight);
+        if (!windowWidth || !windowHeight) return;
+        const double scaleX = static_cast<double>(width) / windowWidth;
+        const double scaleY = static_cast<double>(height) / windowHeight;
+        const auto pixels = [](int coordinate, double scale, int limit) {
+            return std::clamp(static_cast<int>(std::lround(coordinate * scale)), 0, limit);
+        };
+        const int right = pixels(viewport->x + viewport->width, scaleX, width);
+        const int top = pixels(viewport->y, scaleY, height);
+        origin.x = pixels(viewport->x, scaleX, width);
+        origin.y = height - pixels(viewport->y + viewport->height, scaleY, height);
+        const int viewportWidth = right - origin.x;
+        const int viewportHeight = height - top - origin.y;
+        if (origin != glm::ivec2(0) || viewportWidth != width || viewportHeight != height) {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDisable(GL_SCISSOR_TEST);
+            glClearColor(0.13f, 0.13f, 0.13f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+        }
+        width = viewportWidth;
+        height = viewportHeight;
+    }
+    if (width <= 0 || height <= 0) return;
+    auto trackingCamera = camera;
+    trackingCamera.target += avatar.groundMotion();
+    renderer.draw(avatar, trackingCamera.scene(width, height), width, height, settings, view, origin);
+}
+
+void drawLiveFrame(waifu::Renderer& renderer, const waifu::Avatar& avatar, const Camera& camera,
+                   const waifu::RenderSettings& settings, int width, int height, void* pixels) {
+    auto trackingCamera = camera;
+    trackingCamera.target += avatar.groundMotion();
+    renderer.drawOverlay(avatar, trackingCamera.scene(width, height), width, height, settings, pixels);
+}
+
+#ifdef _WIN32
+void drawCornerPeekFrame(waifu::Renderer& renderer, const waifu::Avatar& avatar, const Camera& camera,
+                         const waifu::RenderSettings& settings, waifu::DesktopOverlay::Surface surface,
+                         const waifu::DesktopPresentation& presentation) {
+    drawLiveFrame(renderer, avatar, camera, settings, surface.width, surface.height, surface.pixels);
+    waifu::DesktopOverlay::composeCornerBackground(surface, presentation);
+}
+
+class CornerPreview {
+public:
+    CornerPreview() {
+        glGenTextures(1, &texture_);
+        glBindTexture(GL_TEXTURE_2D, texture_);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
+
+    ~CornerPreview() { glDeleteTextures(1, &texture_); }
+    CornerPreview(const CornerPreview&) = delete;
+    CornerPreview& operator=(const CornerPreview&) = delete;
+    [[nodiscard]] GLuint texture() const { return texture_; }
+
+    bool update(waifu::Renderer& renderer, const waifu::Avatar& avatar, const waifu::RenderSettings& settings,
+                const std::optional<waifu::TuningPanel::CornerPreviewRequest>& request, double now) {
+        if (!request) {
+            presentation_.reset();
+            return false;
+        }
+        const auto& [presentation, size, headroom] = *request;
+        const int height = size + headroom;
+        if (now < nextFrame_ && presentation == presentation_ && size == size_ && height == height_) return false;
+        nextFrame_ = now + 1.0 / 30.0;
+        presentation_ = presentation;
+        Camera camera;
+        camera.frameCornerPortrait(avatar.bounds(), presentation);
+        pixels_.resize(static_cast<std::size_t>(size) * height * 4);
+        drawCornerPeekFrame(renderer, avatar, camera, settings, {size, size, pixels_.data()}, presentation);
+        waifu::DesktopOverlay::composeThoughtBubble({size, height, pixels_.data()}, size,
+                                                   presentation.thoughtBubble, "Thinking through a reply...");
+        glBindTexture(GL_TEXTURE_2D, texture_);
+        if (size != size_ || height != height_) {
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, size, height, 0, GL_BGRA, GL_UNSIGNED_BYTE, pixels_.data());
+            size_ = size;
+            height_ = height;
+        } else {
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, size, height, GL_BGRA, GL_UNSIGNED_BYTE, pixels_.data());
+        }
+        glBindTexture(GL_TEXTURE_2D, 0);
+        return true;
+    }
+
+private:
+    GLuint texture_{};
+    int size_{};
+    int height_{};
+    double nextFrame_{};
+    std::optional<waifu::DesktopPresentation> presentation_;
+    std::vector<std::uint8_t> pixels_;
+};
+#endif
+
+struct CompanionClips {
+    waifu::AnimationRoles roles;
+    // Indexed like SpeechStream::emotion(): neutral, happy, angry, sad, shy, surprise, think.
+    std::array<std::optional<std::size_t>, 7> faces{};
+};
+
+CompanionClips companionClips(const waifu::Avatar& avatar) {
+    CompanionClips result;
+    constexpr std::string_view cissiaPrefix = "Cissia_Ani_";
+    constexpr std::string_view velinaPrefix = "Velina_Ani_";
+    constexpr std::string_view janePrefix = "JaneDoe_Default_Ani_";
+    constexpr std::string_view facePrefix = "Gal_Facial_Blink_";
+    constexpr std::string_view janeFacePrefix = "Galgame_Facial_Blink_";
+    constexpr std::array<std::string_view, 7> faces{"", "Happy", "Angry", "Sad", "Shy", "Surprise", "Think"};
+    for (std::size_t index = 0; index < avatar.clipCount(); ++index) {
+        auto name = avatar.clipName(index);
+        if (name.starts_with(cissiaPrefix)) name.remove_prefix(cissiaPrefix.size());
+        else if (name.starts_with(velinaPrefix)) name.remove_prefix(velinaPrefix.size());
+        else if (name.starts_with(janePrefix)) name.remove_prefix(janePrefix.size());
+        else if (name == "JaneDoe_Nocturne_Ani_Maincity_Idle") {
+            result.roles.idle = index;
+            continue;
+        } else continue;
+        if (name == "MC_Idle_Loop") result.roles.idle = index;
+        if (name == "MC_Stand_Think_Loop" || name == "Galgame_Think_Start") result.roles.thinking = index;
+        const auto prefix = name.starts_with(janeFacePrefix) ? janeFacePrefix : facePrefix;
+        if (name.starts_with(prefix)) {
+            const auto face = std::find(faces.begin() + 1, faces.end(), name.substr(prefix.size()));
+            if (face != faces.end()) result.faces[static_cast<std::size_t>(face - faces.begin())] = index;
+        }
+    }
+    return result;
+}
+
+#ifdef _WIN32
+// Checks that a moved thought bubble is saved with the character and drawn where Studio shows it.
+void verifyThoughtBubble(GLFWwindow* window) {
+    using waifu::DesktopOverlay;
+    auto fail = [](const char* message) { throw std::runtime_error(std::string("Thought bubble check: ") + message); };
+
+    waifu::CornerPeekSettings saved;
+    saved.cornerPeek = true;
+    saved.thoughtBubble.enabled = true;
+    saved.thoughtBubble.offsetX = 37;
+    saved.thoughtBubble.offsetY = -55;
+    // Values on both sides of one, so a clamp or a swapped field cannot pass by accident.
+    saved.gradientAlphaFalloff = 0.4f;
+    saved.gradientColorFalloff = 2.75f;
+    const auto file = std::filesystem::temp_directory_path() /
+                      ("waifu-thought-check-" + std::to_string(GetCurrentProcessId()) + ".cfg");
+    saved.save(file);
+    const auto loaded = waifu::CornerPeekSettings::load(file);
+    std::string text;
+    {
+        std::ifstream in(file);
+        text.assign(std::istreambuf_iterator<char>(in), {});
+    }
+    // Rewrites the file without its last `lines` lines, the way an older version would have saved it.
+    const auto loadWithout = [&](int lines) {
+        auto trimmed = text;
+        for (int i = 0; i < lines; ++i) {
+            trimmed.erase(trimmed.find_last_not_of('\n') + 1);
+            trimmed.erase(trimmed.find_last_of('\n') + 1);
+        }
+        std::ofstream(file, std::ios::trunc) << trimmed;
+        return waifu::CornerPeekSettings::load(file);
+    };
+    // Files saved before the falloff sliders end at the bubble offset and keep a falloff of one.
+    const auto beforeFalloff = loadWithout(1);
+    // Files saved before bubbles could move end at the microphone style and keep the default spot.
+    const auto beforeOffset = loadWithout(2);
+    std::filesystem::remove(file);
+    if (!loaded || *loaded != saved) fail("the bubble offset or gradient falloff did not survive saving");
+    auto expectedBeforeFalloff = saved;
+    expectedBeforeFalloff.gradientAlphaFalloff = expectedBeforeFalloff.gradientColorFalloff = 1.0f;
+    if (!beforeFalloff || *beforeFalloff != expectedBeforeFalloff)
+        fail("a settings file without falloff did not load with a falloff of one");
+    auto expectedBeforeOffset = expectedBeforeFalloff;
+    expectedBeforeOffset.thoughtBubble.offsetX = expectedBeforeOffset.thoughtBubble.offsetY = 0;
+    if (!beforeOffset || *beforeOffset != expectedBeforeOffset)
+        fail("an older settings file did not load with the default spot");
+
+    waifu::DesktopPresentation presentation;
+    presentation.cornerPeek = true;
+    presentation.thoughtBubble.enabled = true;
+    const auto layout = DesktopOverlay::previewLayout(window, presentation);
+    const int size = layout.size, height = layout.size + layout.headroom;
+    const auto draw = [&](const waifu::ThoughtBubbleSettings& style) {
+        std::vector<std::uint8_t> pixels(static_cast<std::size_t>(size) * height * 4);
+        for (std::size_t i = 0; i < static_cast<std::size_t>(size) * size * 4; i += 4)
+            pixels[i] = pixels[i + 1] = pixels[i + 2] = 100, pixels[i + 3] = 255; // An opaque portrait.
+        DesktopOverlay::composeThoughtBubble({size, height, pixels.data()}, size, style, "Thinking through a reply...");
+        for (std::size_t i = 0; i < pixels.size(); i += 4)
+            if (std::max({pixels[i], pixels[i + 1], pixels[i + 2]}) > pixels[i + 3]) fail("non-premultiplied pixel");
+        return pixels;
+    };
+    // Bottom-up rows, as the overlay stores them.
+    const auto at = [&](const std::vector<std::uint8_t>& pixels, int x, int top) {
+        return pixels.data() + (static_cast<std::size_t>(height - 1 - top) * size + x) * 4;
+    };
+
+    const auto standard = DesktopOverlay::thoughtBubbleBounds(size, height, size, presentation.thoughtBubble);
+    const auto first = draw(presentation.thoughtBubble);
+    if (!standard || standard->top + standard->height > layout.headroom ||
+        std::abs(standard->left * 2 + standard->width - size) > 1)
+        fail("the default bubble is not centered above the portrait");
+    if (at(first, size / 2, standard->top + standard->height / 2)[3] == 0) fail("the default bubble was not drawn");
+    for (std::size_t i = 0; i < static_cast<std::size_t>(size) * size * 4; i += 4)
+        if (first[i] != 100 || first[i + 1] != 100 || first[i + 2] != 100 || first[i + 3] != 255)
+            fail("the default bubble changed the portrait");
+
+    auto moved = presentation.thoughtBubble;
+    moved.offsetX = 60;
+    moved.offsetY = -200;
+    DesktopOverlay::clampThoughtOffset(moved, size);
+    const auto shifted = DesktopOverlay::thoughtBubbleBounds(size, height, size, moved);
+    const auto second = draw(moved);
+    if (!shifted || shifted->left - standard->left != moved.offsetX || shifted->top - standard->top != -moved.offsetY)
+        fail("the moved bubble is not where Studio shows it");
+    for (int top = 0; top < layout.headroom; ++top)
+        if (at(second, size / 2, top)[3] != 0) fail("a lowered bubble left pixels above the portrait");
+    const auto* center = at(second, shifted->left + shifted->width / 2, shifted->top + shifted->height / 2);
+    if (center[3] != 255 || (center[0] == 100 && center[1] == 100 && center[2] == 100))
+        fail("the lowered bubble was not drawn over the portrait");
+    if (at(second, 2, height - 3)[0] != 100) fail("the lowered bubble covered the rest of the portrait");
+
+    auto extreme = presentation.thoughtBubble;
+    extreme.offsetX = 10000;
+    extreme.offsetY = -10000;
+    DesktopOverlay::clampThoughtOffset(extreme, size);
+    const auto clamped = DesktopOverlay::thoughtBubbleBounds(size, height, size, extreme);
+    if (!clamped || clamped->left + clamped->width > size || clamped->top + clamped->height > height)
+        fail("an extreme offset placed the bubble outside the overlay");
+    std::cout << "Thought bubble moved by " << moved.offsetX << ", " << moved.offsetY
+              << " px and stayed inside the overlay\n";
+}
+#endif
+
+void verifyRendering(GLFWwindow* window, waifu::Renderer& renderer, waifu::Avatar& avatar, const Camera& camera,
+                     waifu::RenderSettings settings, bool live) {
+    int width{}, height{};
+    glfwGetFramebufferSize(window, &width, &height);
+    if (width <= 0 || height <= 0) throw std::runtime_error("Smoke test has no framebuffer");
+    const auto pixels = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+
+    if (avatar.clipCount()) avatar.pose(0, 0.0f);
+    if (live) {
+        std::vector<std::uint8_t> first(pixels * 4), second(pixels * 4);
+        drawLiveFrame(renderer, avatar, camera, settings, width, height, first.data());
+        std::size_t clearPixels = 0, modelPixels = 0;
+        for (std::size_t i = 0; i < first.size(); i += 4) {
+            const auto alpha = first[i + 3];
+            if (alpha == 0) ++clearPixels;
+            if (alpha == 255) ++modelPixels;
+            if (std::max({first[i], first[i + 1], first[i + 2]}) > alpha) {
+                throw std::runtime_error("Live smoke test found a non-premultiplied overlay pixel");
+            }
+        }
+        if (clearPixels < pixels / 2 || modelPixels == 0 || first[3] != 0) {
+            throw std::runtime_error("Live smoke test did not render a model over a transparent background");
+        }
+        if (avatar.clipCount()) {
+            avatar.pose(0, avatar.clipDuration(0) * 0.37f);
+            drawLiveFrame(renderer, avatar, camera, settings, width, height, second.data());
+            if (first == second) throw std::runtime_error("Live smoke test animation did not change pixels");
+        }
+#ifdef _WIN32
+        const waifu::DesktopPresentation presentation;
+        Camera portrait;
+        portrait.frameCornerPortrait(avatar.bounds(), presentation);
+        constexpr int size = 440;
+        std::vector<std::uint8_t> bubble(size * size * 4);
+        drawCornerPeekFrame(renderer, avatar, portrait, settings, {size, size, bubble.data()}, presentation);
+        std::size_t haloPixels = 0, portraitPixels = 0;
+        for (std::size_t i = 0; i < bubble.size(); i += 4) {
+            const auto alpha = bubble[i + 3];
+            if (alpha > 0 && alpha < 150) ++haloPixels;
+            if (alpha == 255) ++portraitPixels;
+            if (std::max({bubble[i], bubble[i + 1], bubble[i + 2]}) > alpha) {
+                throw std::runtime_error("Corner Peek smoke test found a non-premultiplied pixel");
+            }
+        }
+        if (bubble[3] != 0 || bubble[bubble.size() - 1] != 0 ||
+            haloPixels < size * size / 10 || portraitPixels < size * size / 20) {
+            throw std::runtime_error("Corner Peek smoke test did not render a portrait over a fading gradient");
+        }
+        std::cout << "Corner Peek rendered " << portraitPixels << " opaque portrait pixels and " << haloPixels
+                  << " partially transparent pixels\n";
+        verifyThoughtBubble(window);
+#endif
+        if (glGetError() != GL_NO_ERROR) throw std::runtime_error("Live smoke test failed with an OpenGL error");
+        std::cout << "Live overlay rendered " << modelPixels << " opaque model pixels and " << clearPixels
+                  << " transparent pixels\n";
+        return;
+    }
+    drawFrame(window, renderer, avatar, camera, settings);
+    // Isolate the avatar for the pixel check even when the configured floor covers the frame.
+    settings.floor.enabled = false;
+    drawFrame(window, renderer, avatar, camera, settings);
+    std::vector<std::uint8_t> first(pixels * 4), second(pixels * 4);
+    glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, first.data());
+    std::size_t drawnPixels = 0;
+    for (std::size_t i = 0; i < first.size(); i += 4) {
+        // Compare against the clear color in the lower left corner.
+        if (!std::equal(first.begin() + i, first.begin() + i + 4, first.begin())) ++drawnPixels;
+    }
+    if (!drawnPixels) throw std::runtime_error("Smoke test rendered only the background");
+    bool changed = false;
+    if (avatar.clipCount()) {
+        avatar.pose(0, avatar.clipDuration(0) * 0.37f);
+        drawFrame(window, renderer, avatar, camera, settings);
+        glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, second.data());
+        changed = first != second;
+    }
+    if (const auto error = glGetError(); error != GL_NO_ERROR) {
+        throw std::runtime_error("Smoke test OpenGL error " + std::to_string(error));
+    }
+    std::cout << "Rendered " << drawnPixels << " model pixels";
+    if (avatar.clipCount()) std::cout << ", first clip changed pixels: " << (changed ? "yes" : "no");
+    std::cout << "\nMSAA " << renderer.actualSamples() << " / " << settings.aa.msaa
+              << " requested, shadow map " << renderer.actualShadowResolution() << " px\n";
+
+    if (avatar.hasSpeechMorphs()) {
+        avatar.pose(0, 0.0f);
+        drawFrame(window, renderer, avatar, camera, settings);
+        glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, first.data());
+        avatar.setSpeechViseme(0, 0.10f);
+        avatar.pose(0, 0.0f);
+        drawFrame(window, renderer, avatar, camera, settings);
+        glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, second.data());
+        if (first == second) throw std::runtime_error("Speech morph did not change model pixels");
+        avatar.setSpeechViseme(14, 1.0f);
+        avatar.pose(0, 0.0f);
+        std::cout << "Speech morph changed model pixels\n";
+    }
+
+    if (const auto happy = companionClips(avatar).faces[1]) {
+        avatar.pose(0, 0.0f);
+        drawFrame(window, renderer, avatar, camera, settings);
+        glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, first.data());
+        for (int step = 0; step < 20; ++step) avatar.setEmotion(happy, 0.05f);
+        avatar.pose(0, 0.0f);
+        drawFrame(window, renderer, avatar, camera, settings);
+        glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, second.data());
+        if (first == second) throw std::runtime_error("Companion emotion layer did not change model pixels");
+        for (int step = 0; step < 20; ++step) avatar.setEmotion(std::nullopt, 0.05f);
+        avatar.pose(0, 0.0f);
+        std::cout << "Companion facial animation changed model pixels over the idle clip\n";
+    }
+
+    waifu::TuningPanel studio(window);
+    auto view = waifu::RenderView::Final;
+    std::size_t clip = 0;
+    float time = 0.0f;
+    bool paused = false, looping = true;
+    const auto drawWorkspace = [&] {
+        studio.beginFrame(avatar.clipCount() > 0);
+        studio.draw(settings, view, renderer, avatar, clip, nullptr, "Smoke test");
+        studio.drawPlayback(avatar, clip, time, paused, looping);
+        drawFrame(window, renderer, avatar, camera, settings, view, studio.viewport());
+    };
+    // Docking resolves the workspace after its panels have been submitted once.
+    drawWorkspace();
+    studio.render();
+    drawWorkspace();
+    const auto workspace = studio.viewport();
+    if (workspace.x <= 0 || workspace.y <= 0 || workspace.width <= 0 || workspace.height <= 0 ||
+        workspace.contains(0, 0) || !workspace.contains(workspace.x, workspace.y)) {
+        throw std::runtime_error("Studio smoke test found an invalid viewport");
+    }
+    const auto readPixel = [](int x, int y) {
+        std::array<std::uint8_t, 4> pixel{};
+        glReadPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel.data());
+        return pixel;
+    };
+    const auto margin = readPixel(0, 0);
+    if (margin != readPixel(width - 1, height - 1) || margin[0] < 32 || margin[0] > 34) {
+        throw std::runtime_error("Studio rendering escaped the viewport");
+    }
+    studio.drawPerformanceOverlay();
+    studio.render();
+    if (readPixel(width / 2, height - 8) == margin) {
+        throw std::runtime_error("Studio toolbar did not render");
+    }
+
+    studio.togglePlayback();
+    drawWorkspace();
+    studio.render();
+    drawWorkspace();
+    if (avatar.clipCount() && studio.viewport().height <= workspace.height) {
+        throw std::runtime_error("Hiding the timeline did not expand the viewport");
+    }
+    studio.render();
+
+    studio.toggle();
+    drawWorkspace();
+    if (studio.viewport().x != 0 || studio.viewport().y != 0 ||
+        studio.viewport().width != width || studio.viewport().height != height) {
+        throw std::runtime_error("Hiding the workspace did not restore the full viewport");
+    }
+    studio.render();
+
+    studio.toggle();
+    studio.togglePlayback();
+    drawWorkspace();
+    studio.render();
+    drawWorkspace();
+    const auto restored = studio.viewport();
+    if (restored.x != workspace.x || restored.y != workspace.y ||
+        restored.width != workspace.width || restored.height != workspace.height) {
+        throw std::runtime_error("Reopening the panels changed the Studio layout");
+    }
+    studio.render();
+    if (glGetError() != GL_NO_ERROR) throw std::runtime_error("Studio workspace smoke test failed with an OpenGL error");
+    std::cout << "Studio viewport, toolbar, and layout toggles passed\n";
+}
+
+void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& settingsPath, bool settingsOptional,
+               const fs::path& presetDirectory, unsigned speechSampleRate,
+               const fs::path& voiceDirectory, const fs::path& shaderDirectory, bool startLive,
+               const fs::path& systemPromptPath, const fs::path& charactersPath, bool restoreCharacter) {
+    const bool speechEnabled = speechSampleRate != 0;
+#ifndef _WIN32
+    if (speechEnabled) throw std::runtime_error("Speech stream playback is currently supported on Windows");
+    if (startLive) throw std::runtime_error("Live mode is currently supported on Windows");
+#endif
+    auto settings = waifu::loadRenderSettings(settingsPath, settingsOptional);
+    glfwSetErrorCallback([](int, const char* message) { std::cerr << "GLFW: " << message << '\n'; });
+    if (!glfwInit()) throw std::runtime_error("Could not initialize GLFW");
+    struct GlfwLifetime { ~GlfwLifetime() { glfwTerminate(); } } glfwLifetime;
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+    glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
+    glfwWindowHint(GLFW_VISIBLE, smokeTest || startLive ? GLFW_FALSE : GLFW_TRUE);
+    glfwWindowHint(GLFW_SCALE_TO_MONITOR, smokeTest ? GLFW_FALSE : GLFW_TRUE);
+    const std::unique_ptr<GLFWwindow, decltype(&glfwDestroyWindow)> window(
+        glfwCreateWindow(smokeTest ? 640 : 1100, smokeTest ? 480 : 760, "WaifuAI Studio", nullptr, nullptr),
+        glfwDestroyWindow);
+    if (!window) throw std::runtime_error("Could not create an OpenGL 3.3 core window");
+    auto* handle = window.get();
+    glfwSetWindowSizeLimits(handle, 600, 360, GLFW_DONT_CARE, GLFW_DONT_CARE);
+    if (!smokeTest) {
+        if (auto* monitor = glfwGetPrimaryMonitor()) {
+            int workX{}, workY{}, workWidth{}, workHeight{};
+            int width{}, height{}, left{}, top{}, right{}, bottom{};
+            glfwGetMonitorWorkarea(monitor, &workX, &workY, &workWidth, &workHeight);
+            glfwGetWindowSize(handle, &width, &height);
+            glfwGetWindowFrameSize(handle, &left, &top, &right, &bottom);
+            const int fittedWidth = std::min(width, workWidth - left - right);
+            const int fittedHeight = std::min(height, workHeight - top - bottom);
+            if (fittedWidth > 0 && fittedHeight > 0 && (width != fittedWidth || height != fittedHeight)) {
+                glfwSetWindowSize(handle, fittedWidth, fittedHeight);
+                glfwSetWindowPos(handle, workX + left, workY + top);
+            }
+        }
+    }
+    glfwMakeContextCurrent(handle);
+    if (!gladLoadGL(glfwGetProcAddress)) throw std::runtime_error("Could not load OpenGL");
+    bool appliedVsync = !smokeTest && settings.vsync;
+    glfwSwapInterval(appliedVsync ? 1 : 0);
+    glEnable(GL_DEPTH_TEST);
+    std::cout << "OpenGL " << glGetString(GL_VERSION) << " / " << glGetString(GL_RENDERER) << '\n';
+    waifu::Renderer renderer(shaderDirectory);
+
+    Input input;
+    glfwSetWindowUserPointer(handle, &input);
+    glfwSetScrollCallback(handle, [](GLFWwindow* source, double, double delta) {
+        static_cast<Input*>(glfwGetWindowUserPointer(source))->scroll += delta;
+    });
+    glfwSetDropCallback(handle, [](GLFWwindow* source, int count, const char** paths) {
+        try {
+            if (count > 0) {
+                static_cast<Input*>(glfwGetWindowUserPointer(source))->nextModel = pathFromUtf8(paths[0]);
+            }
+        } catch (const std::exception& error) {
+            std::cerr << "Could not read dropped path: " << error.what() << '\n';
+        }
+    });
+
+    std::unique_ptr<waifu::Avatar> avatar;
+    Camera camera;
+    std::string modelName, loadError;
+    fs::path modelPath;
+    std::size_t clip = 0;
+    CompanionClips animation;
+    auto& [voiceIdle, voiceThink] = animation.roles;
+    std::optional<std::size_t> voiceTarget, pendingVoiceTarget;
+    // Animations Cissia picked herself: a resting loop that replaces idle, or a one-off that then returns.
+    std::optional<std::size_t> chosenRest, chosenOnce;
+    bool switchNow = false;
+    // Hold gestures toggle: a gesture chosen mid-speech loops until she finishes talking.
+    bool gestureHeld = false;
+    double lastSpokeAt = 0.0;
+    const auto isGestureClip = [](std::string_view name) {
+        constexpr std::string_view words[]{"_Surprise", "_Shy", "_Angry", "_Sad", "_Think"};
+        return std::ranges::any_of(words, [&](auto word) { return name.find(word) != std::string_view::npos; });
+    };
+    // Clips whose name marks a one-off reaction or movement play once; everything else can loop.
+    const auto playsOnce = [](std::string_view name) {
+        if (name.find("_Start") != std::string_view::npos) return true;
+        constexpr std::string_view janeDefault = "JaneDoe_Default_Ani_";
+        if (name.starts_with(janeDefault)) {
+            name.remove_prefix(janeDefault.size());
+            return name.starts_with("Taunt") || (name.starts_with("UI_") && name != "UI_MainPage_01") ||
+                   name == "QuestStart" || name == "Run_End" || name == "Walk_End_Interact";
+        }
+        return name == "JaneDoe_Nocturne_Ani_MainCity_TurnBack";
+    };
+    // Body animations Cissia may choose from. Facial-only clips are left out: they would snap her body.
+    const auto selectable = [](std::string_view name) { return name.find("_Facial_") == std::string_view::npos; };
+    const auto publishAnimations = [&] {
+        if (voiceDirectory.empty()) return;
+        const auto path = voiceDirectory / "animations.txt";
+        auto staging = path;
+        staging += ".tmp";
+        {
+            std::ofstream out(staging);
+            for (std::size_t i = 0; i < avatar->clipCount(); ++i) {
+                const auto name = avatar->clipName(i);
+                if (selectable(name) && name.find_first_of("\t\r\n") == std::string_view::npos)
+                    out << name << '\t' << (playsOnce(name) ? "once" : "loop") << '\n';
+            }
+        }
+        std::error_code error;
+        fs::rename(staging, path, error);
+    };
+    float time = 0.0f;
+    float previewTime = 0.0f;
+    bool paused = false;
+    bool looping = true;
+    const auto installModel = [&](std::unique_ptr<waifu::Avatar> replacement, const fs::path& path) {
+        modelName = utf8(path.filename());
+        modelPath = fs::absolute(path);
+        camera.frame(replacement->bounds());
+        avatar = std::move(replacement);
+        animation = companionClips(*avatar);
+        chosenRest.reset();
+        chosenOnce.reset();
+        voiceTarget.reset();
+        pendingVoiceTarget.reset();
+        publishAnimations();
+        loadError.clear();
+        clip = 0;
+        time = 0.0f;
+        previewTime = 0.0f;
+        paused = false;
+        std::cout << modelName << ": " << avatar->triangleCount() << " triangles, "
+                  << avatar->clipCount() << " animation clips\n";
+    };
+    const auto loadModel = [&](const fs::path& path) {
+        installModel(std::make_unique<waifu::Avatar>(path), path);
+    };
+    loadModel(initialModel);
+    if (smokeTest) {
+        verifyRendering(handle, renderer, *avatar, camera, settings, startLive);
+        return;
+    }
+
+#ifdef _WIN32
+    std::optional<waifu::SpeechStream> speech;
+    if (speechEnabled) speech.emplace(speechSampleRate);
+    // Created only once the toggle is on, so with it off no thread or COM work exists at all.
+    std::optional<waifu::AppDucker> ducker;
+#endif
+    auto configDirectory = fs::absolute(settingsPath).parent_path();
+#ifdef _WIN32
+    const auto localAppData = environmentPath("LOCALAPPDATA");
+    if (!localAppData.empty()) configDirectory = localAppData / "WaifuAI";
+#else
+    if (const auto config = environmentPath("XDG_CONFIG_HOME"); !config.empty()) {
+        configDirectory = config / "WaifuAI";
+    } else if (const auto userDirectory = environmentPath("HOME"); !userDirectory.empty()) {
+        configDirectory = userDirectory / ".config" / "WaifuAI";
+    }
+#endif
+    waifu::TuningPanel tuning(handle, configDirectory / "studio-layout.ini");
+    input.tuning = &tuning;
+    input.previousKeyCallback = glfwSetKeyCallback(handle, [](GLFWwindow* window, int key, int scan, int action, int mods) {
+        auto& current = *static_cast<Input*>(glfwGetWindowUserPointer(window));
+        const bool captured = glfwGetWindowAttrib(window, GLFW_FOCUSED) &&
+                              current.tuning->captureShortcutKey(key, action, mods);
+        if (!captured && current.previousKeyCallback)
+            current.previousKeyCallback(window, key, scan, action, mods);
+    });
+    std::optional<waifu::VoiceControls> voice;
+    if (!voiceDirectory.empty()) {
+        voice.emplace(voiceDirectory, environmentPath("WAIFU_DESKTOP_PERMISSION_FILE"));
+    }
+    tuning.setSettingsFile(settingsPath, settingsOptional);
+    tuning.setPresetDirectory(presetDirectory);
+    tuning.setSystemPromptFile(systemPromptPath);
+#ifdef _WIN32
+    tuning.setDesktopSettingsFile(configDirectory / "desktop.cfg");
+#endif
+    auto renderView = waifu::RenderView::Final;
+    waifu::CharacterLibrary characters(charactersPath);
+    std::optional<waifu::CharacterProfile> activeCharacter;
+    const auto refreshCharacters = [&] {
+        tuning.setCharacters(characters.entries(), activeCharacter ? activeCharacter->entry.id : std::string{});
+    };
+    const auto setPersonality = [&](const fs::path& path) {
+        tuning.setSystemPromptFile(path);
+        if (voice) std::cout << "Personality prompt " << utf8(fs::absolute(path.empty() ? systemPromptPath : path))
+                             << std::endl;
+    };
+    const auto clipByName = [&](std::string_view name) -> std::optional<std::size_t> {
+        if (name.empty()) return std::nullopt;
+        for (std::size_t i = 0; i < avatar->clipCount(); ++i)
+            if (avatar->clipName(i) == name) return i;
+        return std::nullopt;
+    };
+    const auto snapshot = [&] {
+        waifu::CharacterProfile profile;
+        profile.model = modelPath;
+        profile.clips.reserve(avatar->clipCount());
+        for (std::size_t i = 0; i < avatar->clipCount(); ++i) profile.clips.emplace_back(avatar->clipName(i));
+        if (!profile.clips.empty()) {
+            profile.clipIndex = clip;
+            profile.clip = profile.clips[clip];
+        }
+        if (voiceIdle) profile.idle = avatar->clipName(*voiceIdle);
+        if (voiceThink) profile.thinking = avatar->clipName(*voiceThink);
+        profile.time = time;
+        profile.paused = paused;
+        profile.looping = looping;
+        profile.renderView = static_cast<int>(renderView);
+        profile.rendering = settings;
+        if (voice) profile.voice = static_cast<const waifu::CharacterVoice&>(*voice);
+        else if (activeCharacter) profile.voice = activeCharacter->voice;
+#ifdef _WIN32
+        profile.cornerPeek = tuning.desktopPresentation();
+#endif
+        return profile;
+    };
+    const auto markCharacterActive = [&](waifu::CharacterProfile profile) {
+        const auto personality = characters.personalityPath(profile.entry.id);
+        activeCharacter = std::move(profile);
+#ifdef _WIN32
+        tuning.setCharacterCornerPeek(characters.cornerPeekPath(activeCharacter->entry.id), activeCharacter->cornerPeek);
+#endif
+        setPersonality(personality);
+        refreshCharacters();
+        characters.select(activeCharacter->entry.id);
+    };
+    const auto openCharacter = [&](std::string_view id) {
+        auto profile = characters.load(id);
+        auto replacement = std::make_unique<waifu::Avatar>(profile.model);
+        if (voice) {
+            voice->applyCharacterVoice(profile.voice.value_or(waifu::CharacterVoice{}));
+            (void)voice->takeAnimationRequest();
+        }
+        installModel(std::move(replacement), profile.model);
+        settings = profile.rendering;
+        renderView = static_cast<waifu::RenderView>(profile.renderView);
+        const bool sameClip = profile.clipIndex < avatar->clipCount() &&
+                              avatar->clipName(profile.clipIndex) == profile.clip;
+        clip = sameClip ? profile.clipIndex : clipByName(profile.clip).value_or(0);
+        voiceIdle = clipByName(profile.idle);
+        voiceThink = clipByName(profile.thinking);
+        time = avatar->clipCount() ? std::min(profile.time, avatar->clipDuration(clip)) : 0.0f;
+        paused = profile.paused;
+        looping = profile.looping;
+        if (voice && voice->animateReplies && voiceIdle && voiceThink)
+            voiceTarget = voice->thinking() ? voiceThink : voiceIdle;
+#ifdef _WIN32
+        if (speech) speech->interrupt();
+#endif
+        markCharacterActive(std::move(profile));
+    };
+    setPersonality(systemPromptPath);
+    try {
+        bool opened = false;
+        if (restoreCharacter) {
+            const auto selected = characters.lastSelected();
+            if (!selected.empty()) {
+                try {
+                    openCharacter(selected);
+                    opened = true;
+                } catch (const std::exception& error) {
+                    tuning.reportStatus(std::string("Could not restore the last character: ") + error.what());
+                }
+            }
+        }
+        if (!opened && modelPath.filename() == "Cissia-Animations.glb") {
+            const auto existing = characters.entries();
+            if (std::ranges::find(existing, "Cissia", &waifu::CharacterEntry::name) == existing.end()) {
+                auto profile = snapshot();
+                const auto prompt = waifu::readPersonality(systemPromptPath);
+                if (prompt) {
+                    profile.entry = characters.create(profile, "Cissia", *prompt);
+                    markCharacterActive(std::move(profile));
+                }
+            }
+        }
+        refreshCharacters();
+    } catch (const std::exception& error) {
+        tuning.reportStatus(error.what());
+    }
+    const auto reloadRendering = [&] {
+        if (!activeCharacter) {
+            tuning.reload(settings);
+            return;
+        }
+        try {
+            settings = characters.load(activeCharacter->entry.id).rendering;
+            tuning.reportStatus("Reloaded character rendering settings");
+        } catch (const std::exception& error) {
+            tuning.reportStatus(error.what());
+        }
+    };
+    const auto setTitle = [&] {
+        std::string title = "WaifuAI Studio | " + modelName;
+        if (!loadError.empty()) {
+            title += " | " + loadError;
+        } else {
+            if (avatar->clipCount()) {
+                title += " | ";
+                title += avatar->clipName(clip);
+            }
+            if (paused) title += " (paused)";
+            title += " | F1 Panels | Drop GLB to open";
+        }
+        glfwSetWindowTitle(handle, title.c_str());
+    };
+    setTitle();
+    bool live = false;
+#ifdef _WIN32
+    waifu::DesktopOverlay overlay;
+    CornerPreview cornerPreview;
+    tuning.setCornerPreviewTexture(cornerPreview.texture());
+    std::optional<waifu::MicrophoneOverlay> microphoneOverlay;
+    if (voice) microphoneOverlay.emplace(voiceDirectory / "mic-level.txt");
+    Camera liveCamera;
+    double nextLiveFrame = 0.0;
+    double hiddenFromCaptureAt = -1.0;
+    // Live placement (spot, size, angle) is saved next to the voice settings and restored on the next run.
+    struct LiveView {
+        waifu::DesktopOverlay::Placement placement;
+        float yaw = 0.0f, pitch = 0.0f;
+        bool operator==(const LiveView&) const = default;
+    };
+    const auto liveViewFile = voiceDirectory.empty() ? fs::path{} : voiceDirectory / "live-view.cfg";
+    std::optional<LiveView> savedLiveView;
+    double liveViewChanged = -1.0;
+    if (!liveViewFile.empty()) {
+        std::ifstream in(liveViewFile);
+        LiveView view;
+        if (in >> view.placement.x >> view.placement.y >> view.placement.scale >> view.yaw >> view.pitch &&
+            std::isfinite(view.yaw) && std::isfinite(view.pitch)) {
+            view.pitch = std::clamp(view.pitch, -0.6f, 0.9f);
+            overlay.restorePlacement(view.placement);
+            savedLiveView = view;
+        }
+    }
+    const auto currentLiveView = [&]() -> std::optional<LiveView> {
+        if (tuning.desktopPresentation().cornerPeek) return std::nullopt;
+        const auto placement = overlay.placement();
+        if (!placement) return std::nullopt;
+        return LiveView{*placement, liveCamera.yaw, liveCamera.pitch};
+    };
+    const auto saveLiveView = [&](const LiveView& view) {
+        if (liveViewFile.empty()) return;
+        auto staging = liveViewFile;
+        staging += ".tmp";
+        {
+            std::ofstream out(staging);
+            out << view.placement.x << ' ' << view.placement.y << ' ' << view.placement.scale << ' '
+                << view.yaw << ' ' << view.pitch << '\n';
+            if (!out) return;
+        }
+        std::error_code error;
+        fs::rename(staging, liveViewFile, error);
+        if (!error) savedLiveView = view;
+    };
+    const auto showStudio = [&] {
+        overlay.close();
+        live = false;
+        glfwShowWindow(handle);
+        if (!glfwGetWindowAttrib(handle, GLFW_VISIBLE)) glfwShowWindow(handle);
+        glfwFocusWindow(handle);
+        input.dragging = input.panning = false;
+        input.scroll = 0.0;
+    };
+    const auto liveFailed = [&](const std::exception& error) {
+        std::cerr << "Live mode: " << error.what() << '\n';
+        showStudio();
+        tuning.reportLiveError(error.what());
+    };
+    const auto goLive = [&] {
+        try {
+            const auto& presentation = tuning.desktopPresentation();
+            overlay.open(handle, presentation);
+            if (presentation.cornerPeek) {
+                liveCamera.frameCornerPortrait(avatar->bounds(), presentation);
+            } else {
+                liveCamera.frame(avatar->bounds());
+                liveCamera.distance *= 0.9f;
+                if (savedLiveView) {
+                    liveCamera.yaw = savedLiveView->yaw;
+                    liveCamera.pitch = savedLiveView->pitch;
+                }
+            }
+            nextLiveFrame = 0.0;
+            glfwHideWindow(handle);
+            live = true;
+        } catch (const std::exception& error) {
+            liveFailed(error);
+        }
+    };
+    if (startLive) goLive();
+#endif
+    std::array<bool, waifu::studioActions.size()> studioShortcutHeld{};
+    double previous = glfwGetTime();
+    while (!glfwWindowShouldClose(handle)) {
+        glfwPollEvents();
+#ifdef _WIN32
+        if (live) {
+            switch (overlay.takeAction()) {
+            case waifu::DesktopOverlay::Action::OpenStudio: showStudio(); break;
+            case waifu::DesktopOverlay::Action::Exit: return;
+            case waifu::DesktopOverlay::Action::None: break;
+            }
+        } else if (tuning.takeLiveRequest()) {
+            goLive();
+        }
+        if (microphoneOverlay) {
+            try {
+                microphoneOverlay->update(glfwGetTime(), voice->microphoneOverlay && !voice->muteMicrophone,
+                                          handle);
+            } catch (const std::exception& error) {
+                std::cerr << "Microphone overlay: " << error.what() << '\n';
+                microphoneOverlay.reset();
+            }
+        }
+        if (live) {
+            // Right-drag on her turns her (same feel as Studio); a double-click puts the camera back.
+            const auto view = overlay.takeViewInput();
+            liveCamera.yaw -= view.rotateX * 0.007f;
+            liveCamera.pitch = std::clamp(liveCamera.pitch + view.rotateY * 0.007f, -0.6f, 0.9f);
+            if (view.reset) {
+                liveCamera.frame(avatar->bounds());
+                liveCamera.distance *= 0.9f;
+            }
+            // Save shortly after she stops being moved, turned or resized, not on every mouse step.
+            if (const auto current = currentLiveView(); current && current != savedLiveView) {
+                const auto now = glfwGetTime();
+                if (liveViewChanged < 0.0) liveViewChanged = now;
+                if (now - liveViewChanged > 0.5) {
+                    saveLiveView(*current);
+                    liveViewChanged = -1.0;
+                }
+            } else {
+                liveViewChanged = -1.0;
+            }
+            if (voice) tuning.updateVoiceHotkeys(handle, *voice, true, overlay.cornerListening());
+            const auto now = glfwGetTime();
+            constexpr double liveFrame = 1.0 / 30.0;
+            if (now < nextLiveFrame) {
+                glfwWaitEventsTimeout(nextLiveFrame - now);
+                continue;
+            }
+            // Advance a fixed schedule so wake-up overshoot doesn't accumulate; resync after a long stall.
+            nextLiveFrame = now - nextLiveFrame > liveFrame ? now + liveFrame : nextLiveFrame + liveFrame;
+        }
+#endif
+        if (input.nextModel) {
+            try {
+                loadModel(*input.nextModel);
+                if (activeCharacter) {
+                    activeCharacter.reset();
+#ifdef _WIN32
+                    tuning.setCharacterCornerPeek();
+#endif
+                    setPersonality({});
+                    refreshCharacters();
+                }
+            } catch (const std::exception& error) {
+                loadError = "Could not open " + utf8(input.nextModel->filename());
+                std::cerr << loadError << ": " << error.what() << '\n';
+                while (glGetError() != GL_NO_ERROR) {}
+            }
+            input.nextModel.reset();
+            setTitle();
+            previous = glfwGetTime();
+        }
+        const auto pressed = [&](waifu::StudioAction action) {
+            const auto index = static_cast<std::size_t>(action);
+            const auto binding = tuning.desktopPresentation().studio[index];
+            const bool down = !live && glfwGetWindowAttrib(handle, GLFW_FOCUSED) &&
+                              waifu::shortcutDown(binding, [handle](int key) {
+                                  return glfwGetKey(handle, key) == GLFW_PRESS;
+                              });
+            const bool wasDown = std::exchange(studioShortcutHeld[index], down);
+            return down && !wasDown && !tuning.shortcutInputBlocked();
+        };
+        const auto previousClip = clip;
+        const bool wasPaused = paused;
+        bool seeked = false;
+        if (voice) voice->sampleStatus(glfwGetTime());
+#ifdef _WIN32
+        // Her own screenshots should show what is behind her, so the capture side asks to hide WaifuAI's
+        // windows for a moment. A hide that is never undone (say the chat crashed) expires after 3 seconds.
+        if (voice) {
+            if (const auto request = voice->takeCaptureRequest()) {
+                overlay.setCaptureHidden(handle, request->hide);
+                hiddenFromCaptureAt = request->hide ? glfwGetTime() : -1.0;
+                try {
+                    voice->acknowledgeCapture(request->id);
+                } catch (const std::exception& error) {
+                    std::cerr << "Screen capture: " << error.what() << '\n';
+                }
+            } else if (hiddenFromCaptureAt >= 0.0 && glfwGetTime() - hiddenFromCaptureAt > 3.0) {
+                overlay.setCaptureHidden(handle, false);
+                hiddenFromCaptureAt = -1.0;
+            }
+        }
+#endif
+        using waifu::StudioAction;
+        const bool reload = pressed(StudioAction::Reload);
+        renderer.updateShaders(reload);
+        if (!live) {
+            if (pressed(StudioAction::Panels)) tuning.toggle();
+            if (pressed(StudioAction::Performance)) tuning.togglePerformanceOverlay();
+            if (pressed(StudioAction::Timeline)) tuning.togglePlayback();
+            if (reload) reloadRendering();
+            tuning.beginFrame(avatar->clipCount() > 0);
+            tuning.draw(settings, renderView, renderer, *avatar, clip, voice ? &*voice : nullptr, modelName,
+                        &animation.roles);
+            seeked = tuning.drawPlayback(*avatar, clip, time, paused, looping);
+            if (tuning.takeCharacterRenderReload()) reloadRendering();
+            if (const auto request = tuning.takeCharacterRequest()) {
+                try {
+                    if (request->action == waifu::CharacterAction::Open) {
+                        openCharacter(request->id);
+                        seeked = true;
+                        setTitle();
+                        previous = glfwGetTime();
+                        tuning.reportStatus("Opened " + activeCharacter->entry.name);
+                    } else if (request->action == waifu::CharacterAction::Save) {
+                        if (!activeCharacter || request->id != activeCharacter->entry.id)
+                            throw std::runtime_error("Open the character before saving its settings.");
+                        auto profile = snapshot();
+                        profile.entry = activeCharacter->entry;
+                        characters.save(profile);
+                        activeCharacter = std::move(profile);
+                        tuning.reportStatus("Saved " + activeCharacter->entry.name);
+                    } else {
+                        auto profile = snapshot();
+                        profile.entry = characters.create(profile, request->name, request->personality);
+#ifdef _WIN32
+                        if (speech) speech->interrupt();
+#endif
+                        markCharacterActive(std::move(profile));
+                        tuning.finishCharacterCreation();
+                        tuning.reportStatus("Saved " + activeCharacter->entry.name);
+                    }
+                } catch (const std::exception& error) {
+                    if (request->action == waifu::CharacterAction::Create) tuning.reportCharacterCreateError(error.what());
+                    else tuning.reportStatus(error.what());
+                    while (glGetError() != GL_NO_ERROR) {}
+                }
+            }
+            if (voice) tuning.updateVoiceHotkeys(handle, *voice, false);
+            if (settings.vsync != appliedVsync) {
+                appliedVsync = settings.vsync;
+                glfwSwapInterval(appliedVsync ? 1 : 0);
+            }
+            const bool keyboard = !tuning.wantsKeyboard();
+            if (pressed(StudioAction::Exit) && keyboard) glfwSetWindowShouldClose(handle, GLFW_TRUE);
+            if (pressed(StudioAction::Pause) && keyboard &&
+                (avatar->clipCount() || (avatar->hasHairMotion(clip) && settings.hair.preview))) {
+                paused = !paused;
+            }
+            if (pressed(StudioAction::NextClip) && keyboard && avatar->clipCount() > 1) {
+                clip = (clip + 1) % avatar->clipCount();
+                time = 0.0f;
+                seeked = true;
+            }
+            const bool reset = pressed(StudioAction::Frame) && keyboard;
+            if (tuning.takeFrameRequest() || reset) camera.frame(avatar->bounds());
+
+            double x{}, y{};
+            glfwGetCursorPos(handle, &x, &y);
+            const auto viewport = tuning.viewport();
+            const bool mouse = viewport.contains(x, y) && !tuning.wantsMouse();
+            const bool rightDown = glfwGetMouseButton(handle, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS;
+            const bool leftDown = glfwGetMouseButton(handle, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
+            const bool panning = mouse && rightDown && (input.panning || !input.rightDown);
+            const bool dragging = mouse && !panning && leftDown && (input.dragging || !input.leftDown);
+            const float deltaX = static_cast<float>(x - input.x);
+            const float deltaY = static_cast<float>(y - input.y);
+            if (panning && input.panning) {
+                camera.pan(deltaX, deltaY, viewport.width, viewport.height);
+            }
+            if (dragging && input.dragging) {
+                camera.yaw -= deltaX * 0.007f;
+                camera.pitch = std::clamp(camera.pitch + deltaY * 0.007f, -1.5f, 1.5f);
+            }
+            input.x = x;
+            input.y = y;
+            input.dragging = dragging;
+            input.panning = panning;
+            input.leftDown = leftDown;
+            input.rightDown = rightDown;
+            if (mouse && input.scroll != 0.0) {
+                camera.distance = std::clamp(camera.distance * std::exp(static_cast<float>(-input.scroll) * 0.12f),
+                                             camera.radius * 0.12f, camera.radius * 24.0f);
+            }
+            input.scroll = 0.0;
+        }
+        const double now = glfwGetTime();
+        const float elapsed = static_cast<float>(now - previous);
+#ifdef _WIN32
+        if (speech) {
+            if (voice) speech->setVolume(voice->muteVoice ? 0.0f : static_cast<float>(voice->volume) / 100.0f);
+            if (voice && voice->takeTalkStarted()) speech->interrupt();
+            speech->poll();
+            if (voice && voice->duckApps && !ducker) ducker.emplace(voice->settingsFile.parent_path() / "duck-recovery.txt");
+            else if (ducker && !(voice && voice->duckApps)) ducker.reset(); // Toggled off: destructor restores volumes.
+            if (ducker) ducker->set(speech->playing(), 1.0f - static_cast<float>(voice->duckAmount) / 100.0f);
+            avatar->setSpeechViseme(speech->viseme(), elapsed);
+            const auto emotion = voice && voice->emotions ? static_cast<std::size_t>(std::clamp(speech->emotion(), 0, 6)) : 0;
+            avatar->setEmotion(animation.faces[emotion], elapsed);
+        }
+#endif
+        if (voice) {
+            if (!voice->animationControl) {
+                chosenRest.reset();
+                chosenOnce.reset();
+            } else if (const auto request = voice->takeAnimationRequest()) {
+                for (std::size_t i = 0; i < avatar->clipCount(); ++i) {
+                    const auto name = avatar->clipName(i);
+                    if (name != *request || !selectable(name)) continue;
+                    bool speaking = false;
+#ifdef _WIN32
+                    speaking = (speech && speech->playing()) || voice->replyInProgress();
+#endif
+                    if (voice->holdGestures && speaking && isGestureClip(name)) {
+                        // Hold the gesture on loop until she stops talking or picks another one.
+                        chosenRest = i == voiceIdle ? std::nullopt : std::optional{i};
+                        chosenOnce.reset();
+                        gestureHeld = true;
+                        lastSpokeAt = now;
+                    } else if (playsOnce(name)) chosenOnce = i;
+                    else {
+                        gestureHeld = false;
+                        chosenRest = i == voiceIdle ? std::nullopt : std::optional{i};
+                        chosenOnce.reset();
+                    }
+                    switchNow = true; // She chose it, so start now instead of waiting for the loop to end.
+                }
+            }
+            if (gestureHeld) {
+#ifdef _WIN32
+                if (speech && speech->playing()) lastSpokeAt = now;
+#endif
+                // Short pauses between sentences keep the gesture; a real stop (or the toggle going off) ends it.
+                if (!voice->holdGestures || !voice->animationControl || now - lastSpokeAt > 0.8) {
+                    gestureHeld = false;
+                    chosenRest.reset();
+                    switchNow = true;
+                }
+            }
+            // A one-off ends when it reaches its last frame; she then returns to her resting animation.
+            if (chosenOnce && clip == *chosenOnce && !seeked && time + elapsed >= avatar->clipDuration(clip)) {
+                chosenOnce.reset();
+                switchNow = true;
+            }
+        }
+        std::optional<std::size_t> wanted;
+        if (voice) {
+            // A pose she chose (sitting, sleeping...) holds while she thinks; only her normal idle switches to
+            // the thinking pose and back.
+            if (chosenOnce) wanted = chosenOnce;
+            else if (chosenRest) wanted = chosenRest;
+            else if (voice->animateReplies && voiceIdle && voiceThink) wanted = voice->thinking() ? *voiceThink : *voiceIdle;
+        }
+        if (wanted) {
+            const auto target = *wanted;
+            if (voiceTarget != target) {
+                voiceTarget = target;
+                pendingVoiceTarget = target == clip ? std::nullopt : std::optional{target};
+            } else if (seeked) {
+                pendingVoiceTarget.reset();
+            }
+        } else {
+            voiceTarget.reset();
+            pendingVoiceTarget.reset();
+        }
+        if (avatar->clipCount()) {
+            const auto duration = avatar->clipDuration(clip);
+            const bool reachesEnd = time >= duration || (!paused && time + elapsed >= duration);
+            if (pendingVoiceTarget && !seeked && (reachesEnd || !voice->waitForLoopEnd || switchNow)) {
+                if (voice->waitForLoopEnd && reachesEnd) avatar->pose(clip, duration);
+                const auto target = *pendingVoiceTarget;
+                pendingVoiceTarget.reset();
+                switchNow = false;
+                avatar->beginPoseTransition(voice->replyBlendSeconds(target == voiceThink),
+                                            static_cast<float>(voice->transitionMotion) / 100.0f);
+                clip = target;
+                time = 0.0f;
+                paused = false;
+                looping = target != voiceThink || !playsOnce(avatar->clipName(target));
+            } else if (!paused && duration > 0.0f && !seeked) {
+                if (wasPaused && time >= duration) {
+                    time = 0.0f;
+                    seeked = true;
+                } else {
+                    time += elapsed;
+                    if (time >= duration) {
+                        if (looping) time = std::fmod(time, duration);
+                        else {
+                            time = duration;
+                            paused = true;
+                        }
+                    }
+                }
+            }
+        }
+        if (seeked) {
+            previewTime = 0.0f;
+            avatar->pose(clip, time);
+        } else if (avatar->hasHairMotion(clip) || voiceTarget) {
+            if (!settings.hair.preview) previewTime = 0.0f;
+            else if (!paused && elapsed <= 0.15f) previewTime += elapsed;
+            avatar->advancePose(clip, time, elapsed, previewTime, settings.hair);
+        } else if (avatar->clipCount() || speechEnabled) {
+            avatar->pose(clip, time);
+        }
+        if (previousClip != clip || wasPaused != paused) setTitle();
+        previous = now;
+#ifdef _WIN32
+        if (live) {
+            try {
+                const bool replying = (voice && voice->replyInProgress()) || (speech && speech->playing());
+                const auto surface = overlay.surface(elapsed, replying);
+                if (surface.pixels) {
+                    if (tuning.desktopPresentation().cornerPeek) {
+                        drawCornerPeekFrame(renderer, *avatar, liveCamera, settings, surface,
+                                            tuning.desktopPresentation());
+                    } else {
+                        drawLiveFrame(renderer, *avatar, liveCamera, settings, surface.width, surface.height, surface.pixels);
+                    }
+                    overlay.present(voice ? voice->thoughtBubbleText() : std::string_view{});
+                }
+                continue;
+            } catch (const std::exception& error) {
+                liveFailed(error);
+                continue;
+            }
+        }
+        try {
+            if (cornerPreview.update(renderer, *avatar, settings, tuning.cornerPreviewRequest(), now)) {
+                tuning.setCornerPreviewError({});
+            }
+        } catch (const std::exception& error) {
+            tuning.setCornerPreviewError(error.what());
+        }
+#endif
+        drawFrame(handle, renderer, *avatar, camera, settings, renderView, tuning.viewport());
+        tuning.drawPerformanceOverlay();
+        tuning.render();
+        glfwSwapBuffers(handle);
+        // A minimized window draws nothing and vsync may stop throttling it; idle briefly instead of spinning.
+        // 10 ms keeps speech audio fed and voice controls responsive.
+        if (glfwGetWindowAttrib(handle, GLFW_ICONIFIED)) glfwWaitEventsTimeout(0.01);
+    }
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    try {
+#ifdef _WIN32
+        const auto executable = runningExecutable();
+        if (argc == 1) return startVoiceSession(executable);
+#else
+        const auto executable = fs::absolute(pathFromUtf8(argv[0]));
+#endif
+        fs::path model;
+        fs::path settings;
+        fs::path voiceDirectory;
+        fs::path shaderDirectory;
+        bool smokeTest = false;
+        bool startLive = false;
+        bool restoreCharacter = false;
+        unsigned speechSampleRate = 0;
+        for (int i = 1; i < argc; ++i) {
+            const std::string_view arg(argv[i]);
+            if (arg == "--help" || arg == "-h") {
+                std::cout << "Usage: waifu_viewer [--viewer-only] [--studio|--live] [--smoke-test] [--restore-character] [--settings file] [--shader-dir folder] [model.glb|model.gltf]\n"
+#ifdef _WIN32
+                             "Run with no arguments to start voice chat with the last-used character.\n"
+#endif
+                             "Studio opens by default. In Live, Ctrl+Shift+F4 returns to Studio.\n"
+                             "Left-drag to orbit, right-drag to pan, scroll to zoom, R to reframe.\n"
+                             "Space to pause, Tab for the next clip.\n"
+                             "For speech audio, use node play_lipsync.mjs <audio-file|--pcm> [viewer arguments].\n"
+                             "Drop a model file to open it. F1 toggles Studio panels, F5 reloads settings and shaders.\n";
+                return 0;
+            }
+            if (arg == "--smoke-test") smokeTest = true;
+            else if (arg == "--live") startLive = true;
+            else if (arg == "--restore-character") restoreCharacter = true;
+            else if (arg == "--studio") startLive = false;
+            else if (arg == "--viewer-only") continue;
+            else if (arg == "--speech-stream") speechSampleRate = 16000;
+            else if (arg == "--speech-stream-44100") speechSampleRate = 44100;
+            else if (arg == "--voice-controls") {
+                if (++i >= argc || !voiceDirectory.empty()) throw std::runtime_error("Expected one voice controls directory");
+                voiceDirectory = pathFromUtf8(argv[i]);
+            }
+            else if (arg == "--settings") {
+                if (++i >= argc || !settings.empty()) throw std::runtime_error("Expected one settings file after --settings");
+                settings = pathFromUtf8(argv[i]);
+            }
+            else if (arg == "--shader-dir") {
+                if (++i >= argc || !shaderDirectory.empty()) throw std::runtime_error("Expected one folder after --shader-dir");
+                shaderDirectory = pathFromUtf8(argv[i]);
+            }
+            else if (arg.starts_with('-') || !model.empty()) throw std::runtime_error("Expected one model path. See --help.");
+            else model = pathFromUtf8(arg);
+        }
+        const auto directory = executable.parent_path();
+        restoreCharacter |= (model.empty() && settings.empty()) ||
+                            environmentPath("WAIFU_RESTORE_CHARACTER") == fs::path("1");
+        if (model.empty()) model = directory / "assets" / "CesiumMan.glb";
+        const bool optionalSettings = settings.empty();
+        if (optionalSettings) settings = directory / "render.cfg";
+        runViewer(model, smokeTest, settings, optionalSettings, directory / "presets", speechSampleRate,
+                  voiceDirectory, shaderDirectory, startLive, systemPromptFile(directory), characterDirectory(directory),
+                  restoreCharacter);
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << "WaifuAI: " << error.what() << '\n';
+        return 1;
+    }
+}

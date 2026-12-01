@@ -1,0 +1,434 @@
+"""Talk to Cissia using local transcription, DeepSeek, and Fish Audio."""
+
+import argparse
+import json
+from math import isfinite
+import os
+from pathlib import Path
+from queue import Empty, Queue
+import re
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from time import monotonic_ns, sleep
+from typing import NamedTuple
+
+from coding_delegates import AGENTS, command_prefix
+from desktop_agent import DesktopTools
+from speech_to_text import CORNER_PEEK_TALK_MODE, ENGINES, MODEL_DIR, RATE, listen
+
+PROJECT = Path(__file__).resolve().parents[1]
+VOICE_DIR = PROJECT / "build" / "voice-chat"
+SYSTEM_PROMPT = PROJECT / "cissia-system-prompt.txt"
+# How WaifuAI works (speech rules, tools, settings). Added after her personality on every turn.
+OPERATING_PROMPT = PROJECT / "cissia-operating-prompt.txt"
+
+
+class VoiceSettings(NamedTuple):
+    device: int = -1
+    volume: int = 100
+    delay_ms: int = 400
+    buffer_reply: int = 1
+    mute_mic: int = 0
+    mute_voice: int = 0
+    talk_mode: int = 0
+    talk_key: int = 86
+    mute_voice_key: int = -1
+    reply_transition_preset: int = 1
+    transition_motion: int = 55
+    microphone_overlay: int = 1
+    fish_model: int = 0
+    fish_quality: int = 0
+    fish_speed: float = 1.0
+    fish_voice_reference: str = "0fb05ca050cc458b975c322a2054084d"
+    wait_for_loop_end: int = 1
+    emotions: int = 1
+    animation_control: int = 0
+    screen_access: int = 0
+    clipboard_access: int = 0
+    talk_modifiers: int = -1
+    mute_voice_modifiers: int = -1
+
+
+def read_voice_settings():
+    try:
+        fields = (VOICE_DIR / "controls.cfg").read_text(encoding="utf-8").split()
+        integer_count = VoiceSettings._fields.index("fish_speed")
+        settings = VoiceSettings(*map(int, fields[:integer_count]))
+        voice_fields = fields[integer_count:]
+        # Legacy files put the voice ID directly after the integer settings.
+        if len(voice_fields) >= 2:
+            speed_field, *voice_fields = voice_fields
+            try:
+                speed = float(speed_field)
+            except ValueError:
+                speed = settings.fish_speed
+            if isfinite(speed):
+                settings = settings._replace(fish_speed=speed)
+        if voice_fields and re.fullmatch(r"[a-fA-F0-9]{32}", voice_fields[0]):
+            settings = settings._replace(fish_voice_reference=voice_fields[0].lower())
+        if len(voice_fields) >= 2 and voice_fields[1] in ("0", "1"):
+            settings = settings._replace(wait_for_loop_end=int(voice_fields[1]))
+            if len(voice_fields) >= 3 and voice_fields[2] in ("0", "1"):
+                settings = settings._replace(emotions=int(voice_fields[2]))
+                if len(voice_fields) >= 4 and voice_fields[3] in ("0", "1"):
+                    settings = settings._replace(animation_control=int(voice_fields[3]))
+                    if len(voice_fields) >= 5 and voice_fields[4] in ("0", "1"):
+                        settings = settings._replace(screen_access=int(voice_fields[4]))
+                        if len(voice_fields) >= 6 and voice_fields[5] in ("0", "1"):
+                            settings = settings._replace(clipboard_access=int(voice_fields[5]))
+                            if len(voice_fields) >= 8:
+                                try:
+                                    talk_modifiers, mute_modifiers = map(int, voice_fields[6:8])
+                                except ValueError:
+                                    pass
+                                else:
+                                    if -1 <= talk_modifiers <= 7 and -1 <= mute_modifiers <= 7:
+                                        settings = settings._replace(talk_modifiers=talk_modifiers,
+                                                                     mute_voice_modifiers=mute_modifiers)
+        return settings
+    except (OSError, ValueError, TypeError):
+        return VoiceSettings()
+
+def read_talk_state(path, mode):
+    try:
+        fields = path.read_text(encoding="utf-8").split()
+    except OSError:
+        return mode, False
+    if mode == 0 and fields[1:2] == ["1"]:
+        mode = CORNER_PEEK_TALK_MODE
+    return mode, bool(mode and fields[:1] == ["1"])
+
+
+def write_microphone_list():
+    import sounddevice as sd
+
+    devices = sd.query_devices()
+    apis = sd.query_hostapis()
+    compatible = {}
+    for index, info in enumerate(devices):
+        if not info["max_input_channels"]:
+            continue
+        try:
+            sd.check_input_settings(device=index, channels=1, dtype="float32", samplerate=RATE)
+        except sd.PortAudioError:
+            continue
+        label = f"{info['name']} ({apis[info['hostapi']]['name']})"
+        compatible[index] = " ".join(label.split())
+    VOICE_DIR.mkdir(parents=True, exist_ok=True)
+    (VOICE_DIR / "microphones.txt").write_text(
+        "".join(f"{index}\t{label}\n" for index, label in compatible.items()), encoding="utf-8")
+    return compatible
+
+
+def set_voice_status(state):
+    temporary = VOICE_DIR / f"status-{os.getpid()}.tmp"
+    try:
+        temporary.write_text(state + "\n", encoding="utf-8")
+        for attempt in range(3):
+            try:
+                temporary.replace(VOICE_DIR / "status.txt")
+                return
+            except PermissionError:
+                if attempt == 2:
+                    raise
+                sleep(0.01)
+    except OSError as error:
+        print(f"Could not publish voice status: {error}", file=sys.stderr)
+
+
+def microphone_meter(directory):
+    path = directory / "mic-level.txt"
+    staging = directory / f"mic-level-{os.getpid()}.tmp"
+    active = True
+
+    def publish(level):
+        nonlocal active
+        if level is None and not active:
+            return
+        try:
+            staging.write_text(f"{monotonic_ns()} {level if level is not None else -1.0:.5f}\n", encoding="ascii")
+            staging.replace(path)
+            active = level is not None
+        except OSError:
+            # The next block retries. Meter updates must not interrupt speech capture.
+            pass
+
+    publish(None)
+    return publish
+
+
+def provider_keys():
+    deepseek = os.environ.get("DEEPSEEK_API_KEY", "").strip()
+    if not deepseek:
+        local = VOICE_DIR / "deepseek.key"
+        if local.is_file():
+            deepseek = local.read_text(encoding="utf-8-sig").strip()
+    fish = os.environ.get("FISH_API_KEY", "").strip()
+    if not fish:
+        readme = (PROJECT / "README.md").read_text(encoding="utf-8")
+        match = re.search(r"^Fish Audio test API key is `([^`\r\n]+)`\.", readme, re.MULTILINE)
+        if match:
+            fish = match[1]
+    if not deepseek or not fish:
+        raise RuntimeError("Set DEEPSEEK_API_KEY and FISH_API_KEY before starting voice chat.")
+    return dict(DEEPSEEK_API_KEY=deepseek, FISH_API_KEY=fish)
+
+
+def run(args):
+    with TemporaryDirectory(prefix="waifu-session-") as directory:
+        return run_session(args, Path(directory))
+
+
+def automatic_approval(path):
+    try:
+        return path.read_bytes() in (b"automatic\n", b"automatic\r\n")
+    except OSError:
+        return False
+
+
+def run_session(args, session_directory):
+    prompt_file = args.system_prompt.resolve(strict=True)
+    if not prompt_file.is_file():
+        raise ValueError("Choose a text file for Cissia's system prompt")
+    launcher = PROJECT / "build" / "Release" / "play_lipsync.mjs"
+    if not launcher.is_file():
+        raise RuntimeError("Build WaifuAI in Release before starting voice chat.")
+    viewer = args.viewer_exe.resolve(strict=True) if args.viewer_exe is not None else None
+    microphones = write_microphone_list()
+    publish_meter = microphone_meter(VOICE_DIR)
+    talk_state = VOICE_DIR / "talk.txt"
+    talk_state.write_text("0\n", encoding="utf-8")
+    set_voice_status("Starting")
+    if args.device is not None:
+        if args.device not in microphones:
+            raise RuntimeError("The requested microphone does not support 16 kHz mono input.")
+        settings = read_voice_settings()._replace(device=args.device)
+        (VOICE_DIR / "controls.cfg").write_text(" ".join(map(str, settings)) + "\n", encoding="utf-8")
+    command = ["node", str(launcher), "--deepseek-chat", "--settings",
+               str(PROJECT / "models" / "cissia-studio-render.cfg"),
+               "--voice-controls", str(VOICE_DIR),
+               str(PROJECT / "models" / "Cissia-Animations.glb")]
+    if args.live:
+        command.append("--live")
+    keys = provider_keys()
+    environment = {**os.environ, **keys, "WAIFU_SYSTEM_PROMPT_FILE": str(prompt_file),
+                   "WAIFU_OPERATING_PROMPT_FILE": str(OPERATING_PROMPT),
+                   "WAIFU_RESTORE_CHARACTER": "1" if prompt_file == SYSTEM_PROMPT else "0"}
+    environment.pop("WAIFU_VIEWER_EXECUTABLE", None)
+    if viewer is not None:
+        environment["WAIFU_VIEWER_EXECUTABLE"] = str(viewer)
+    environment.pop("WAIFU_DESKTOP_PERMISSION_FILE", None)
+    desktop = None
+    finished_agents = Queue()
+    if not args.chat_only:
+        # Kept between sessions: the Studio panel and --permission-mode both update this file.
+        permissions = VOICE_DIR / "desktop-permissions.txt"
+        mode = args.permission_mode or ("automatic" if automatic_approval(permissions) else "ask")
+        permissions.write_text(mode + "\n", encoding="ascii")
+        environment["WAIFU_DESKTOP_PERMISSION_FILE"] = str(permissions)
+        desktop = DesktopTools(args.workspace, VOICE_DIR / "desktop-actions.jsonl", keys.values(),
+                               auto_approve=lambda: automatic_approval(permissions),
+                               on_agent_finished=finished_agents.put,
+                               screen_allowed=lambda: bool(read_voice_settings().screen_access),
+                               clipboard_allowed=lambda: bool(read_voice_settings().clipboard_access))
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          encoding="utf-8", text=True, env=environment) as chat:
+        def send(event):
+            try:
+                chat.stdin.write(json.dumps(event) + "\n")
+                chat.stdin.flush()
+            except BrokenPipeError as error:
+                raise RuntimeError("WaifuAI closed.") from error
+
+        def turn(text, agent_report=None):
+            if agent_report:
+                outcome = "finished" if agent_report.get("ok") else "failed"
+                print(f"[{AGENTS.get(agent_report.get('agent'), 'Agent')} {outcome}: run "
+                      f"{agent_report.get('run_id')}]", flush=True)
+            else:
+                print(f"You: {text}", flush=True)
+            set_voice_status("Reading agent report" if agent_report else "Waiting for DeepSeek")
+            settings = read_voice_settings()
+            send({
+                "text": text, "agentReport": agent_report,
+                "replyDelayMs": max(0, min(3000, settings.delay_ms)),
+                "bufferReply": bool(settings.buffer_reply),
+                "fishModel": settings.fish_model,
+                "fishQuality": settings.fish_quality,
+                "fishSpeed": settings.fish_speed,
+                "fishVoiceReference": settings.fish_voice_reference,
+                "emotions": bool(settings.emotions),
+                "animationControl": bool(settings.animation_control),
+                "screenAccess": bool(settings.screen_access),
+                "clipboardAccess": bool(settings.clipboard_access),
+                "workspace": str(desktop.workspace) if desktop else None,
+            })
+            for line in chat.stdout:
+                event = json.loads(line)
+                if event.get("status"):
+                    set_voice_status(event["status"])
+                if event.get("reply"):
+                    print(f"Cissia: {event['reply']}", flush=True)
+                if request := event.get("toolRequest"):
+                    result = (desktop.execute(request["name"], request["args"], set_voice_status,
+                                              lambda: chat.poll() is not None)
+                              if desktop else {"error": "Desktop tools are disabled"})
+                    send({"toolResult": {"id": request["id"], "result": result}})
+                if event.get("error"):
+                    print(event["error"], file=sys.stderr, flush=True)
+                    return False
+                if event.get("done"):
+                    if event.get("interrupted"):
+                        print("[Interrupted by you]", flush=True)
+                        return True
+                    if event.get("speechError"):
+                        print(event["speechError"], file=sys.stderr, flush=True)
+                        return False
+                    return True
+            raise RuntimeError("WaifuAI closed.")
+
+        def claim(report):
+            # Each run's notification enters the conversation once, keyed by its run ID.
+            return bool(desktop and isinstance(report, dict)
+                        and desktop.delegates.claim_delivery(report.get("run_id")))
+
+        def next_report():
+            while True:
+                try:
+                    report = finished_agents.get_nowait()
+                except Empty:
+                    return None
+                if claim(report):
+                    return lambda: turn(None, report)
+
+        def listen_status(state):
+            if state in ("Listening", "Waiting for talk key", "Waiting for Corner Peek") and desktop and desktop.delegates.active():
+                state = "Waiting for coding agent"
+            set_voice_status(state)
+
+        try:
+            if args.text:
+                try:
+                    ok = turn(args.text)
+                    # Stay open until delegated agents report back, then summarize each one.
+                    while desktop and (desktop.delegates.active() or not finished_agents.empty()):
+                        try:
+                            report = finished_agents.get(timeout=0.5)
+                        except Empty:
+                            if chat.poll() is not None:
+                                break
+                            set_voice_status("Waiting for coding agent")
+                            continue
+                        if claim(report):
+                            ok = turn(None, report) and ok
+                    return 0 if ok else 1
+                finally:
+                    set_voice_status("Ready")
+            def input_controls():
+                settings = read_voice_settings()
+                device = settings.device if settings.device in microphones else None
+                mode = settings.talk_mode if settings.talk_mode in (1, 2) else 0
+                mode, active = read_talk_state(talk_state, mode)
+                return device, bool(settings.mute_mic), mode, active and not settings.mute_mic
+
+            listen(args, on_final=turn, should_stop=lambda: chat.poll() is not None,
+                   input_controls=input_controls, on_status=listen_status, on_meter=publish_meter,
+                   on_idle=next_report)
+            return chat.poll() or 0
+        finally:
+            try:
+                chat.stdin.close()
+            except BrokenPipeError:
+                pass
+            try:
+                chat.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                chat.terminate()
+
+
+def choose_character():
+    custom = os.environ.get("WAIFU_CHARACTER_DIRECTORY")
+    local = os.environ.get("LOCALAPPDATA")
+    library = (Path(custom).resolve() if custom else Path(local) / "WaifuAI" / "characters"
+               if local else PROJECT / "build" / "Release" / "characters")
+    entries = []
+    for folder in library.iterdir() if library.is_dir() else ():
+        if not folder.is_dir() or not re.fullmatch(r"[a-f0-9-]{1,64}", folder.name):
+            continue
+        try:
+            with (folder / "profile.cfg").open(encoding="utf-8") as profile:
+                if profile.readline().strip() not in ("waifu-character-1", "waifu-character-2"):
+                    continue
+                name = json.loads(profile.readline())
+            if isinstance(name, str) and name:
+                entries.append((name, folder.name))
+        except (OSError, ValueError):
+            continue
+
+    entries.sort(key=lambda entry: (entry[0].casefold(), entry[1]))
+    active = library / "active.txt"
+    previous = active.read_text(encoding="utf-8").strip() if active.is_file() else ""
+    if not entries:
+        print("No saved characters yet. Opening Studio with the default character.")
+        return True
+
+    print("Choose a WaifuAI character")
+    for number, (name, folder) in enumerate(entries, 1):
+        print(f"  {number}. {name}" + (" (last used)" if folder == previous else ""))
+    default = next((i for i, (_, folder) in enumerate(entries, 1) if folder == previous), 1)
+    while True:
+        try:
+            choice = input(f"Enter a number [{default}], or Q to quit: ").strip().lower()
+        except EOFError:
+            return False
+        if choice == "q":
+            return False
+        if not choice:
+            choice = str(default)
+        if choice in {str(i) for i in range(1, len(entries) + 1)}:
+            with TemporaryDirectory(prefix="selection-", dir=library) as staging:
+                marker = Path(staging) / "active.txt"
+                marker.write_text(entries[int(choice) - 1][1] + "\n", encoding="utf-8")
+                marker.replace(active)
+            return True
+        print("Choose one of the listed numbers.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--text", help="Send a single typed message instead of opening the microphone")
+    parser.add_argument("--choose-character", action="store_true", help="Pick a saved character before opening WaifuAI")
+    parser.add_argument("--viewer-exe", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--live", action="store_true", help="Start as a desktop overlay instead of opening Studio")
+    parser.add_argument("--workspace", type=Path, default=PROJECT, help="Folder Cissia can work in (default: this project)")
+    parser.add_argument("--chat-only", action="store_true", help="Disable desktop tools for this session")
+    parser.add_argument("--permission-mode", choices=("ask", "automatic"), default=None,
+                        help="Ask before desktop actions or approve them automatically. "
+                             "Remembered for later sessions; omit it to keep the last choice")
+    parser.add_argument("--system-prompt", type=Path, default=SYSTEM_PROMPT,
+                        help="UTF-8 prompt file (default: cissia-system-prompt.txt in the project)")
+    parser.add_argument("--agents-status", action="store_true", help="List detected coding CLIs and exit")
+    parser.add_argument("--engine", choices=ENGINES, default="parakeet")
+    parser.add_argument("--device", type=int, help="Microphone index from speech_to_text.py --devices")
+    parser.add_argument("--language", help="Whisper language code. Default is auto.")
+    parser.set_defaults(models=MODEL_DIR, threads=min(6, os.cpu_count() or 1),
+                        whisper_device="cpu", json=False)
+    args = parser.parse_args()
+    if args.agents_status:
+        for key, name in AGENTS.items():
+            print(f"{name}: {'available' if command_prefix(key) else 'missing from PATH'}")
+        return 0
+    try:
+        if args.choose_character and not choose_character():
+            return 0
+        return run(args)
+    except (OSError, RuntimeError, ValueError) as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

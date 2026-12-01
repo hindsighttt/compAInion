@@ -1,0 +1,155 @@
+#pragma once
+
+#include "shortcut.hpp"
+
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <string_view>
+
+struct GLFWwindow;
+
+namespace waifu {
+
+enum class PeekActivation { ToggleShortcut = 0, HoldAndHover = 1, HoldShortcut = 2 };
+
+struct ThoughtBubbleSettings {
+    static constexpr int interTypeface = 3;
+    static constexpr int maxOffsetX = 320;
+    static constexpr int maxRaise = 240;
+    static constexpr int maxLower = 640;
+    bool microphoneStyle = true;
+    bool enabled{};
+    bool tail = true;
+    int widthPercent = 72;
+    int textSize = 17;
+    int padding = 12;
+    int rounding = 18;
+    int gap = 6;
+    int borderWidth = 1;
+    int typeface = 0;
+    float opacity = 0.94f;
+    std::array<float, 3> background{0.09f, 0.11f, 0.16f};
+    std::array<float, 3> text{0.96f, 0.97f, 1.0f};
+    std::array<float, 3> border{0.53f, 0.63f, 0.84f};
+    // Moves the bubble from its default spot centered above the portrait, in overlay pixels. Positive x moves
+    // it right. Positive y raises it and adds room above the portrait; negative y lowers it over her.
+    int offsetX = 0;
+    int offsetY = 0;
+    bool operator==(const ThoughtBubbleSettings&) const = default;
+};
+
+struct CornerPeekSettings {
+    bool cornerPeek = false;
+    int corner = 3; // Top left, top right, bottom left, bottom right.
+    Shortcut peek{GLFW_KEY_F8, GLFW_MOD_CONTROL | GLFW_MOD_SHIFT};
+    int size = 440;
+    std::array<float, 3> centerColor{0.58f, 0.82f, 0.97f};
+    std::array<float, 3> edgeColor{0.34f, 0.59f, 0.85f};
+    float opacity = 0.66f;
+    float feather = 0.72f;
+    PeekActivation activation = PeekActivation::ToggleShortcut;
+    bool listenWithPeek = false;
+    float gradientSize = 1.0f;
+    float portraitZoom = 1.0f;
+    float portraitHeight = 0.0f;
+    float portraitBottomFade = 0.15f;
+    // Shapes the fading edge of the gradient. Below 1 the fade spreads inward, above 1 it hugs the rim.
+    float gradientAlphaFalloff = 1.0f;
+    // Shapes the center-to-edge color blend. Below 1 reaches the edge color sooner, above 1 holds the center color longer.
+    float gradientColorFalloff = 1.0f;
+    ThoughtBubbleSettings thoughtBubble;
+    bool operator==(const CornerPeekSettings&) const = default;
+
+    [[nodiscard]] static std::optional<CornerPeekSettings> load(const std::filesystem::path& path);
+    void save(const std::filesystem::path& path) const;
+};
+
+struct DesktopPresentation : CornerPeekSettings {
+    Shortcut openStudio{GLFW_KEY_F4, GLFW_MOD_CONTROL | GLFW_MOD_SHIFT};
+    std::array<Shortcut, studioActions.size()> studio = defaultStudioShortcuts;
+    bool operator==(const DesktopPresentation&) const = default;
+
+    [[nodiscard]] static DesktopPresentation load(const std::filesystem::path& path);
+    void save(const std::filesystem::path& path) const;
+};
+
+class DesktopOverlay {
+public:
+    enum class Action { None, OpenStudio, Exit };
+    struct Surface {
+        int width;
+        int height;
+        void* pixels;
+    };
+    struct CornerLayout {
+        int workWidth;
+        int workHeight;
+        int x;
+        int y;
+        int size;
+        int headroom{};
+    };
+
+    DesktopOverlay();
+    ~DesktopOverlay();
+    void open(GLFWwindow* studioWindow, const DesktopPresentation& presentation);
+    void close();
+    [[nodiscard]] Action takeAction();
+    // Mouse input on Cissia in Live mode. Dragging and scrolling are handled by the overlay itself; rotation
+    // (right-drag, in screen pixels) and a double-click reset are passed on for the camera.
+    struct ViewInput {
+        float rotateX = 0.0f;
+        float rotateY = 0.0f;
+        bool reset = false;
+    };
+    [[nodiscard]] ViewInput takeViewInput();
+    // Where she stands on screen (bottom center, in screen pixels) and her size, for saving between sessions.
+    struct Placement {
+        long x = 0;
+        long y = 0;
+        float scale = 1.0f;
+        bool operator==(const Placement&) const = default;
+    };
+    [[nodiscard]] std::optional<Placement> placement() const;
+    void restorePlacement(Placement placement);
+    // Keeps WaifuAI's windows (the Live overlay and Studio) out of screen captures while hidden is true, so
+    // Cissia's own screenshots show what is behind her. Other apps' captures are unaffected otherwise.
+    void setCaptureHidden(GLFWwindow* studioWindow, bool hidden);
+    [[nodiscard]] Surface surface(float elapsed, bool replying = false);
+    [[nodiscard]] std::optional<bool> cornerListening() const;
+    void present(std::string_view thought = {});
+    [[nodiscard]] static CornerLayout previewLayout(GLFWwindow* studioWindow, const DesktopPresentation& presentation);
+    static void composeCornerBackground(Surface surface, const DesktopPresentation& presentation);
+    static void composeThoughtBubble(Surface surface, int portraitSize, const ThoughtBubbleSettings& settings,
+                                     std::string_view thought);
+    // Where composeThoughtBubble draws the bubble body, in pixels from the top left of the overlay.
+    struct BubbleBounds {
+        int left;
+        int top;
+        int width;
+        int height;
+    };
+    [[nodiscard]] static std::optional<BubbleBounds> thoughtBubbleBounds(int width, int height, int portraitSize,
+                                                                         const ThoughtBubbleSettings& settings);
+    // Limits the offset to spots that keep the whole bubble inside an overlay with this portrait size.
+    static void clampThoughtOffset(ThoughtBubbleSettings& settings, int portraitSize);
+    [[nodiscard]] static bool globalShortcutDown(Shortcut shortcut);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+class MicrophoneOverlay {
+public:
+    explicit MicrophoneOverlay(std::filesystem::path levelFile);
+    ~MicrophoneOverlay();
+    void update(double now, bool enabled, GLFWwindow* studioWindow);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace waifu

@@ -1,0 +1,88 @@
+cmake_minimum_required(VERSION 3.24)
+project(WaifuAI VERSION 0.1.0 LANGUAGES C CXX)
+
+include(FetchContent)
+set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
+set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
+set(GLM_BUILD_LIBRARY OFF CACHE BOOL "" FORCE)
+set(GLM_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+
+FetchContent_Declare(glfw URL https://codeload.github.com/glfw/glfw/tar.gz/refs/tags/3.4)
+FetchContent_Declare(glm URL https://codeload.github.com/g-truc/glm/tar.gz/refs/tags/1.0.1)
+FetchContent_Declare(glad URL https://codeload.github.com/Dav1dde/glad/tar.gz/refs/tags/v2.0.8 SOURCE_SUBDIR cmake)
+FetchContent_Declare(cgltf URL https://codeload.github.com/jkuhlmann/cgltf/tar.gz/refs/tags/v1.15 SOURCE_SUBDIR unused)
+FetchContent_Declare(stb URL https://codeload.github.com/nothings/stb/tar.gz/6b5799bae8a1fe3792691ef4b72ae26434c3e799 SOURCE_SUBDIR unused)
+FetchContent_Declare(imgui URL https://codeload.github.com/ocornut/imgui/tar.gz/refs/tags/v1.92.8-docking SOURCE_SUBDIR unused)
+FetchContent_MakeAvailable(glfw glm glad cgltf stb imgui)
+glad_add_library(waifu_gl STATIC REPRODUCIBLE API gl:core=3.3 EXTENSIONS NONE)
+
+add_library(waifu_imgui STATIC
+    "${imgui_SOURCE_DIR}/imgui.cpp" "${imgui_SOURCE_DIR}/imgui_draw.cpp"
+    "${imgui_SOURCE_DIR}/imgui_tables.cpp" "${imgui_SOURCE_DIR}/imgui_widgets.cpp"
+    "${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp" "${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp")
+target_include_directories(waifu_imgui SYSTEM PUBLIC "${imgui_SOURCE_DIR}" "${imgui_SOURCE_DIR}/backends")
+target_link_libraries(waifu_imgui PRIVATE glfw ${CMAKE_DL_LIBS})
+
+add_executable(waifu_viewer
+    src/main.cpp src/character_profile.cpp src/avatar.cpp src/renderer.cpp src/render_settings.cpp src/tuning_panel.cpp src/new_menu/menu.cpp)
+set(shader_directory "${CMAKE_CURRENT_SOURCE_DIR}/shaders")
+set(shader_entries "")
+foreach(shader IN ITEMS avatar.vert mesh_inputs.glsl shadow.frag normals.frag outline.frag lighting.frag
+                        fullscreen.vert screen_inputs.glsl ao.frag ao_blur.frag composite.frag)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${shader_directory}/${shader}")
+    file(READ "${shader_directory}/${shader}" shader_source)
+    string(APPEND shader_entries "    {\"${shader}\", R\"waifu(${shader_source})waifu\"},\n")
+endforeach()
+configure_file(src/embedded_shaders.hpp.in generated/embedded_shaders.hpp @ONLY)
+target_include_directories(waifu_viewer PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_compile_features(waifu_viewer PRIVATE cxx_std_20)
+set_target_properties(waifu_viewer PROPERTIES CXX_EXTENSIONS OFF)
+target_compile_definitions(waifu_viewer PRIVATE GLFW_INCLUDE_NONE
+    WAIFU_SYSTEM_PROMPT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/cissia-system-prompt.txt")
+target_include_directories(waifu_viewer SYSTEM PRIVATE "${cgltf_SOURCE_DIR}" "${stb_SOURCE_DIR}")
+target_link_libraries(waifu_viewer PRIVATE glfw glm::glm-header-only waifu_gl waifu_imgui)
+if(WIN32)
+    FetchContent_Declare(miniaudio URL https://codeload.github.com/mackron/miniaudio/tar.gz/877ea4a7c2601c7b0f2a44e83dfac42e6470fea6 SOURCE_SUBDIR unused)
+    FetchContent_Declare(headaudio URL https://codeload.github.com/met4citizen/HeadAudio/tar.gz/9f7654914559cf3beaf731117d2efa91958ef640 SOURCE_SUBDIR unused)
+    FetchContent_MakeAvailable(miniaudio headaudio)
+    add_library(waifu_audio STATIC "${miniaudio_SOURCE_DIR}/miniaudio.c")
+    target_compile_definitions(waifu_audio PUBLIC MA_NO_DECODING MA_NO_ENCODING MA_NO_ENGINE)
+    target_include_directories(waifu_audio SYSTEM PUBLIC "${miniaudio_SOURCE_DIR}")
+    target_sources(waifu_viewer PRIVATE src/speech_stream.cpp src/desktop_overlay.cpp src/gpu_preference.cpp src/app_ducking.cpp)
+    target_link_libraries(waifu_viewer PRIVATE waifu_audio user32 gdi32 shell32 winmm ole32)
+    set(headaudio_modules processor.mjs parameters.mjs ringbuffer.mjs mfcc.mjs vadgate.mjs classifier.mjs training.mjs)
+    list(TRANSFORM headaudio_modules PREPEND "${headaudio_SOURCE_DIR}/modules/")
+    add_custom_target(waifu_speech_assets
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:waifu_viewer>/headaudio/modules"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            ${headaudio_modules} "$<TARGET_FILE_DIR:waifu_viewer>/headaudio/modules"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${headaudio_SOURCE_DIR}/dist/model-en-mixed.bin" "${headaudio_SOURCE_DIR}/LICENSE"
+            "$<TARGET_FILE_DIR:waifu_viewer>/headaudio"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/play_lipsync.mjs"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/desktop_agent.mjs"
+            "${CMAKE_CURRENT_SOURCE_DIR}/cissia-system-prompt.txt"
+            "${CMAKE_CURRENT_SOURCE_DIR}/cissia-operating-prompt.txt" "$<TARGET_FILE_DIR:waifu_viewer>"
+        VERBATIM)
+    add_dependencies(waifu_viewer waifu_speech_assets)
+endif()
+if(MSVC)
+    target_compile_options(waifu_viewer PRIVATE /W4 /permissive- /utf-8)
+else()
+    target_compile_options(waifu_viewer PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+add_custom_command(TARGET waifu_viewer POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_directory
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:waifu_viewer>/assets")
+
+add_custom_target(waifu_presets
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:waifu_viewer>/presets"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/models/cissia-render.cfg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/models/cissia-studio-render.cfg"
+        "$<TARGET_FILE_DIR:waifu_viewer>/presets")
+add_dependencies(waifu_viewer waifu_presets)

@@ -1,0 +1,91 @@
+#pragma once
+
+#include "render_settings.hpp"
+#ifdef _WIN32
+#include "desktop_overlay.hpp"
+#endif
+
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace waifu {
+
+inline constexpr std::size_t personalityByteLimit = 16 * 1024;
+inline constexpr auto cissiaFishVoice = "0fb05ca050cc458b975c322a2054084d";
+
+struct CharacterVoice {
+    int volume = 100;
+    int replyDelayMs = 400;
+    int replyTransitionPreset = 1;
+    int transitionMotion = 55;
+    int fishModel = 0;
+    int fishQuality = 0;
+    double fishSpeed = 1.0;
+    std::string fishVoiceReference = cissiaFishVoice;
+    bool bufferReply = true;
+    bool animateReplies = true;
+    bool waitForLoopEnd = true;
+    bool emotions = true;
+    bool animationControl = false;
+};
+
+struct CharacterEntry {
+    std::string id;
+    std::string name;
+};
+
+struct CharacterProfile {
+    CharacterEntry entry;
+    std::filesystem::path model;
+    std::vector<std::string> clips;
+    std::size_t clipIndex = 0;
+    std::string clip;
+    std::string idle;
+    std::string thinking;
+    float time = 0.0f;
+    bool paused = false;
+    bool looping = true;
+    int renderView = 0;
+    std::optional<CharacterVoice> voice;
+#ifdef _WIN32
+    std::optional<CornerPeekSettings> cornerPeek;
+#endif
+    RenderSettings rendering;
+};
+
+enum class CharacterAction { Open, Save, Create };
+
+struct CharacterRequest {
+    CharacterAction action;
+    std::string id;
+    std::string name;
+    std::string personality;
+};
+
+std::optional<std::string> readPersonality(const std::filesystem::path& path);
+void validatePersonality(std::string_view text);
+void writePersonality(const std::filesystem::path& path, std::string_view text);
+
+class CharacterLibrary {
+public:
+    explicit CharacterLibrary(std::filesystem::path directory);
+
+    [[nodiscard]] std::vector<CharacterEntry> entries() const;
+    [[nodiscard]] CharacterProfile load(std::string_view id) const;
+    [[nodiscard]] std::filesystem::path personalityPath(std::string_view id) const;
+#ifdef _WIN32
+    [[nodiscard]] std::filesystem::path cornerPeekPath(std::string_view id) const;
+#endif
+    [[nodiscard]] std::string lastSelected() const;
+    CharacterEntry create(CharacterProfile profile, std::string name, std::string_view personality);
+    void save(const CharacterProfile& profile) const;
+    void select(std::string_view id) const;
+
+private:
+    std::filesystem::path directory_;
+};
+
+} // namespace waifu
