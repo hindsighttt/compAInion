@@ -27,6 +27,8 @@ SKIP_SCAN = {".git", ".venv", "venv", "node_modules", "__pycache__", "build", "d
 TOKEN = re.compile(
     r"(?:\bsk-(?:fish-)?[\w-]{16,}|\bgh[pousr]_[A-Za-z0-9_]{16,}|"
     r"\bgithub_pat_[A-Za-z0-9_]{16,}|\bAKIA[A-Z0-9]{16}\b)", re.ASCII)
+# A local drive path such as C:\Users\me. UNC and device paths stay rejected.
+ABSOLUTE = re.compile(r"[A-Za-z]:[\\/]")
 
 
 def windows_approval(summary, cancelled):
@@ -52,7 +54,7 @@ def windows_approval(summary, cancelled):
 
 class DesktopTools:
     def __init__(self, workspace, log, credentials=(), approval=windows_approval, auto_approve=None,
-                 on_agent_finished=None, screen_allowed=None, clipboard_allowed=None):
+                 on_agent_finished=None, screen_allowed=None, clipboard_allowed=None, full_access=None):
         self.workspace = Path(workspace).resolve(strict=True)
         if not self.workspace.is_dir():
             raise ValueError("The desktop-agent workspace must be a folder")
@@ -61,7 +63,10 @@ class DesktopTools:
         self.approval = approval
         self.auto_approve = auto_approve
         self.plan = []
-        self.delegates = CodingDelegates(log.parent / "agent-runs", self.workspace, self.path, self.redact,
+        # Paths outside the workspace are off unless the user turns on "Let her use my whole computer".
+        # Read on every call, so turning it off also fails an action still waiting for approval.
+        self.full_access = full_access or (lambda: False)
+        self.delegates = CodingDelegates(log.parent / "agent-runs", self.workspace, self.confined_path, self.redact,
                                          on_finished=on_agent_finished)
         self.handlers = {
             name: getattr(self, name) for name in (
@@ -102,20 +107,48 @@ class DesktopTools:
         return value
 
     def path(self, name="."):
+        """Resolve a tool path. Absolute local paths are accepted only while full disk access is on."""
         if not isinstance(name, str) or len(name) > 1024:
             raise ValueError("Supply a workspace-relative path")
-        relative = Path(name)
-        if relative.anchor or ":" in name or relative.is_reserved():
-            raise ValueError("Supply a workspace-relative path")
+        if ABSOLUTE.match(name) and ":" not in name[2:]:
+            if not self.full_access():
+                raise ValueError("Full disk access is off. The user can turn on \"Let her use my whole "
+                                 "computer\" in settings. Otherwise supply a workspace-relative path.")
+            relative = Path(name)
+            parts = relative.parts[1:]
+        else:
+            relative = Path(name)
+            if relative.anchor or ":" in name or relative.is_reserved():
+                raise ValueError("Supply a workspace-relative path")
+            parts = relative.parts
         if any(part != ".." and (part.endswith((".", " ")) or Path(part).is_reserved())
-               for part in relative.parts):
+               for part in parts):
             raise ValueError("Invalid workspace path")
         target = (self.workspace / relative).resolve()
-        if not target.is_relative_to(self.workspace):
+        if target.is_relative_to(self.workspace):
+            inside = target.relative_to(self.workspace).parts
+        elif not relative.is_absolute():
             raise ValueError("Path is outside the workspace")
-        if any(self.private(part) for part in target.relative_to(self.workspace).parts):
+        else:
+            # Absolute path outside the workspace (full disk access is on).
+            # Deny check goes here later: raise ValueError for blocked locations.
+            inside = target.parts[1:]
+        if any(self.private(part) for part in inside):
             raise ValueError("Credential files and repository internals are excluded")
         return target
+
+    def confined_path(self, name="."):
+        """Workspace-only resolver for coding delegates, whatever the full disk access setting."""
+        target = self.path(name)
+        if not target.is_relative_to(self.workspace):
+            raise ValueError("Coding agents must stay inside the workspace")
+        return target
+
+    def display(self, target):
+        """Workspace-relative name for workspace files, the full path for anything else."""
+        if target.is_relative_to(self.workspace):
+            return target.relative_to(self.workspace).as_posix()
+        return str(target)
 
     @staticmethod
     def private(name):
@@ -218,7 +251,7 @@ class DesktopTools:
             for number, line in enumerate(lines, 1):
                 offset = line.lower().find(needle)
                 if offset >= 0:
-                    matches.append({"path": file.relative_to(self.workspace).as_posix(), "line": number,
+                    matches.append({"path": self.display(file), "line": number,
                                     "text": self.redact(line)[max(0, offset - 120):max(0, offset - 120) + 300]})
                     if len(matches) == 40:
                         return {"matches": matches, "truncated": True}
@@ -255,7 +288,7 @@ class DesktopTools:
         if not confirm(f"Apply this change?\n{path}\n\n{diff}"):
             return {"error": "User declined this change", "approved": False}
         # Recheck after approval so a long-running dialog cannot overwrite a user's edit.
-        if self.path(path.relative_to(self.workspace).as_posix()) != path or (
+        if self.path(self.display(path)) != path or (
                 (path.exists() if original is None else self.read_text(path) != original)):
             raise ValueError("The file changed while approval was pending")
         with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".waifu-", delete=False) as handle:
@@ -270,7 +303,7 @@ class DesktopTools:
                     temporary.replace(path)
             finally:
                 temporary.unlink(missing_ok=True)
-        return {"path": path.relative_to(self.workspace).as_posix(), "approved": True}
+        return {"path": self.display(path), "approved": True}
 
     def create_file(self, confirm, _cancel, path, content):
         target = self.path(path)

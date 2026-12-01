@@ -55,6 +55,10 @@ struct VoiceControls : CharacterVoice {
     bool muteMicrophone = false;
     bool muteVoice = false;
     int desktopPermissions = 0;
+    // Lets her desktop file tools use absolute paths anywhere on this computer, not just the workspace.
+    // Off unless turned on; saved to full-disk-access.txt and read by the tools on every call.
+    bool fullDiskAccess = false;
+    void setFullDiskAccess(bool enabled);
     bool microphoneOverlay = true;
     std::array<char, 65> fishVoiceDraft{};
     int talkMode = 0;

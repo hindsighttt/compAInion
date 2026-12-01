@@ -8,7 +8,7 @@ function tool(name, description, properties, required = []) {
 }
 
 export const desktopTools = [
-    tool("list_files", "List the immediate children of a workspace directory.", { path: text }),
+    tool("list_files", "List the immediate children of a workspace directory. Paths are workspace-relative; absolute paths such as C:\\Users work only if the user turned on full disk access.", { path: text }),
     tool("find_files", "Find workspace files by glob pattern, for example **/*.py.", { pattern: text }, ["pattern"]),
     tool("search_files", "Search workspace text for a literal phrase, case-insensitive.", { query: text, path: text }, ["query"]),
     tool("read_file", "Read a range from a UTF-8 workspace file with line numbers.", { path: text, start: integer, lines: integer }, ["path"]),

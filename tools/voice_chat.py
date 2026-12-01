@@ -187,6 +187,14 @@ def automatic_approval(path):
         return False
 
 
+def full_disk_access(path):
+    """The Studio panel's "Let her use my whole computer" toggle. Off when missing or unreadable."""
+    try:
+        return path.read_bytes() in (b"on\n", b"on\r\n")
+    except OSError:
+        return False
+
+
 def run_session(args, session_directory):
     prompt_file = args.system_prompt.resolve(strict=True)
     if not prompt_file.is_file():
@@ -231,7 +239,8 @@ def run_session(args, session_directory):
                                auto_approve=lambda: automatic_approval(permissions),
                                on_agent_finished=finished_agents.put,
                                screen_allowed=lambda: bool(read_voice_settings().screen_access),
-                               clipboard_allowed=lambda: bool(read_voice_settings().clipboard_access))
+                               clipboard_allowed=lambda: bool(read_voice_settings().clipboard_access),
+                               full_access=lambda: full_disk_access(VOICE_DIR / "full-disk-access.txt"))
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           encoding="utf-8", text=True, env=environment) as chat:
         def send(event):

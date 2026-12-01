@@ -226,6 +226,9 @@ VoiceControls::VoiceControls(const std::filesystem::path& directory, std::filesy
         std::string mode;
         if (std::getline(permissions, mode) && mode == "automatic") desktopPermissions = 1;
     }
+    std::ifstream fullAccess(directory / "full-disk-access.txt");
+    std::string fullAccessMode;
+    fullDiskAccess = fullAccess >> fullAccessMode && fullAccessMode == "on";
     // A request left over from an earlier session must not replay on startup.
     std::ifstream request(directory / "animation-request.txt");
     request >> animationRequestId_;
@@ -278,6 +281,13 @@ void VoiceControls::setDesktopPermissions(int mode) {
         out << (mode == 1 ? "automatic" : "ask") << '\n';
     });
     desktopPermissions = mode;
+}
+
+void VoiceControls::setFullDiskAccess(bool enabled) {
+    writeVoiceControl(settingsFile.parent_path() / "full-disk-access.txt", [&](auto& out) {
+        out << (enabled ? "on" : "off") << '\n';
+    });
+    fullDiskAccess = enabled;
 }
 
 void VoiceControls::save() const {
@@ -1137,6 +1147,17 @@ void TuningPanel::draw(RenderSettings& settings, RenderView& view, Renderer& ren
                     }
                     hint("Whether she asks before editing files, running commands or starting coding agents. "
                          "Remembered for future sessions.");
+                    if (bool fullAccess = voice->fullDiskAccess;
+                        menu::checkbox("Let her use my whole computer", &fullAccess)) {
+                        try {
+                            voice->setFullDiskAccess(fullAccess);
+                        } catch (const std::exception& error) {
+                            status_ = error.what();
+                        }
+                    }
+                    hint("Her file tools can open, read and edit files anywhere on this computer, not just the "
+                         "workspace. Coding agents stay in the workspace. Approvals follow Permissions above. "
+                         "Takes effect immediately and is remembered.");
                 }
             }
             if (voice && activeSection_ == Voice) {
