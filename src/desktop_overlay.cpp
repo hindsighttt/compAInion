@@ -438,7 +438,7 @@ struct DesktopOverlay::Impl {
     HKL peekHotkeyLayout{};
     float peekVisibility{};
     // Where she stands (bottom center of the window, in screen pixels) and how big she is. Set by dragging
-    // and scrolling; kept until WaifuAI closes or a double-click resets them.
+    // and scrolling; kept until compAInion closes or a double-click resets them.
     POINT anchor{};
     bool anchored{};
     float scale = 1.0f;
@@ -493,7 +493,7 @@ struct DesktopOverlay::Impl {
         if (!RegisterClassW(&description) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
             fail("Could not register the Live overlay window class");
         }
-        window = CreateWindowExW(avatarStyles, windowClass, L"WaifuAI Live",
+        window = CreateWindowExW(avatarStyles, windowClass, L"compAInion Live",
                                  WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, instance, this);
         if (!window) fail("Could not create the Live overlay");
     }
@@ -511,7 +511,7 @@ struct DesktopOverlay::Impl {
         icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
         icon.uCallbackMessage = trayMessage;
         icon.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
-        const auto tip = L"WaifuAI Live (" + wideShortcutName(presentation.openStudio) + L" opens Studio)";
+        const auto tip = L"compAInion Live (" + wideShortcutName(presentation.openStudio) + L" opens Studio)";
         lstrcpynW(icon.szTip, tip.c_str(), static_cast<int>(std::size(icon.szTip)));
         tray = Shell_NotifyIconW(NIM_ADD, &icon) != FALSE;
         if (tray) {
@@ -736,7 +736,7 @@ struct DesktopOverlay::Impl {
         if (!menu) return;
         const auto openLabel = L"Open Studio\t" + wideShortcutName(presentation.openStudio);
         AppendMenuW(menu, MF_STRING, 1, openLabel.c_str());
-        AppendMenuW(menu, MF_STRING, 2, L"Exit WaifuAI");
+        AppendMenuW(menu, MF_STRING, 2, L"Exit compAInion");
         SetForegroundWindow(window);
         switch (TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
                                cursor.x, cursor.y, 0, window, nullptr)) {
@@ -1116,7 +1116,7 @@ struct MicrophoneOverlay::Impl {
             if (!GetMonitorInfoW(monitor, &info)) return;
         }
         if (!window) {
-            window = CreateWindowExW(overlayStyles, L"STATIC", L"WaifuAI Microphone", WS_POPUP,
+            window = CreateWindowExW(overlayStyles, L"STATIC", L"compAInion Microphone", WS_POPUP,
                                      0, 0, 0, 0, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
             if (!window) fail("Could not create the microphone overlay");
         }

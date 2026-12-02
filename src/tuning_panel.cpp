@@ -42,10 +42,12 @@
 namespace waifu {
 
 #ifdef _WIN32
-// "Start with Windows" is the standard per-user sign-in entry. It runs "waifu_viewer.exe --startup", which
+// "Start with Windows" is the standard per-user sign-in entry. It runs "compAInion.exe --startup", which
 // opens the voice session straight into Live.
 constexpr const wchar_t* startupKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-constexpr const wchar_t* startupValue = L"WaifuAI";
+constexpr const wchar_t* startupValue = L"compAInion";
+// The entry's name before the project was renamed; moved to startupValue when found.
+constexpr const wchar_t* legacyStartupValue = L"WaifuAI";
 
 std::wstring startupCommand() {
     std::wstring path(32768, L'\0');
@@ -60,6 +62,19 @@ bool startupRegistered(bool refresh) {
     DWORD size = static_cast<DWORD>(value.size() * sizeof(wchar_t)), type{};
     const bool present = RegQueryValueExW(key, startupValue, nullptr, &type,
                                           reinterpret_cast<BYTE*>(value.data()), &size) == ERROR_SUCCESS && type == REG_SZ;
+    if (!present) {
+        size = static_cast<DWORD>(value.size() * sizeof(wchar_t));
+        if (RegQueryValueExW(key, legacyStartupValue, nullptr, &type, reinterpret_cast<BYTE*>(value.data()), &size) ==
+                ERROR_SUCCESS && type == REG_SZ) {
+            // Registered under the old name: register under the new one, pointing at this executable.
+            const auto command = startupCommand();
+            if (RegSetValueExW(key, startupValue, 0, REG_SZ, reinterpret_cast<const BYTE*>(command.c_str()),
+                               static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS)
+                RegDeleteValueW(key, legacyStartupValue);
+            RegCloseKey(key);
+            return true;
+        }
+    }
     if (present) {
         value.resize(size / sizeof(wchar_t));
         while (!value.empty() && value.back() == L'\0') value.pop_back();
@@ -86,6 +101,7 @@ void setStartupRegistered(bool enabled) {
     } else {
         result = RegDeleteValueW(key, startupValue);
         if (result == ERROR_FILE_NOT_FOUND) result = ERROR_SUCCESS;
+        RegDeleteValueW(key, legacyStartupValue);
     }
     RegCloseKey(key);
     if (result != ERROR_SUCCESS) throw std::runtime_error("Could not update the Windows startup list");
@@ -454,6 +470,10 @@ TuningPanel::TuningPanel(GLFWwindow* window, const std::filesystem::path& layout
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_DockingEnable;
     io.ConfigWindowsMoveFromTitleBarOnly = true;
     bui::setup(1.0f);
+#ifdef _WIN32
+    // Keeps the sign-in entry pointing at this executable, and moves one saved under the old project name.
+    startWithWindows_ = startupRegistered(true);
+#endif
     if (!ImGui_ImplGlfw_InitForOpenGL(window, true)) {
         ImGui::DestroyContext();
         throw std::runtime_error("Could not initialize the ImGui window backend");

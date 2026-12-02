@@ -1,4 +1,4 @@
-// Ask laptop graphics drivers to run WaifuAI on the dedicated GPU instead of the integrated one.
+// Ask laptop graphics drivers to run compAInion on the dedicated GPU instead of the integrated one.
 // NVIDIA Optimus and AMD switchable graphics look for these exported symbols in the executable.
 // Without them, Windows may pick the integrated GPU (seen in practice: Intel Iris Xe instead of an RTX).
 extern "C" {

@@ -19,9 +19,9 @@ const fishQualities = ["normal", "balanced", "low"];
 const cissiaFishVoice = "0fb05ca050cc458b975c322a2054084d";
 const fishTestText = "Hi, I'm Cissia. This is my voice and lip sync test. Pick a pair of purple peppers, then count to three. One, two, three.";
 const packagedPrompt = new URL("./cissia-system-prompt.txt", import.meta.url);
-// How WaifuAI works (speech rules, tools, toggles), kept apart from her personality and added after it.
+// How compAInion works (speech rules, tools, toggles), kept apart from her personality and added after it.
 const packagedOperatingPrompt = new URL("./cissia-operating-prompt.txt", import.meta.url);
-// The personality is user-written and capped like the Studio editor. The operating prompt ships with WaifuAI
+// The personality is user-written and capped like the Studio editor. The operating prompt ships with compAInion
 // and grows with its features, so it gets more room.
 const promptByteLimit = 16 * 1024;
 const operatingPromptByteLimit = 64 * 1024;
@@ -367,7 +367,7 @@ async function main() {
     const fishRequest = new AbortController();
     const speechFlag = fishTest || chat ? "--speech-stream-44100" : "--speech-stream";
     if (chat) viewerEnvironment.WAIFU_SYSTEM_PROMPT_FILE = promptFile || fileURLToPath(packagedPrompt);
-    const viewer = spawn(viewerExecutable || fileURLToPath(new URL("./waifu_viewer.exe", import.meta.url)),
+    const viewer = spawn(viewerExecutable || fileURLToPath(new URL("./compAInion.exe", import.meta.url)),
         [speechFlag, ...viewerArgs], { stdio: ["pipe", chat ? "pipe" : "inherit", "inherit"], env: viewerEnvironment });
     const viewerClosed = once(viewer, "close");
     let decoder;
@@ -403,7 +403,7 @@ async function main() {
                 process.exitCode = code ?? 1;
                 return;
             }
-            console.log("Fish Audio accepted the Cissia voice request. Streaming 44.1 kHz PCM into WaifuAI.");
+            console.log("Fish Audio accepted the Cissia voice request. Streaming 44.1 kHz PCM into compAInion.");
         } else if (input !== "--pcm") {
             decoder = spawn("ffmpeg", ["-nostdin", "-v", "error", "-i", input, "-vn",
                 "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1"],
@@ -849,7 +849,7 @@ async function runChat(viewer, viewerClosed, fishKey, deepseekKey, signal, readP
         sendStatus("Generating audio");
         const audio = replyAudio(text, fishKey, settings, signal, () => sendStatus("Waiting to speak"));
         const write = async packet => {
-            if (viewer.stdin.destroyed) throw new Error("WaifuAI closed during playback");
+            if (viewer.stdin.destroyed) throw new Error("compAInion closed during playback");
             if (!viewer.stdin.write(packet)) {
                 const playbackDeadline = AbortSignal.timeout(8000);
                 try {

@@ -1,4 +1,4 @@
-"""Bake saved Cissia tail poses into a matching WaifuAI animated GLB."""
+"""Bake saved Cissia tail poses into a matching compAInion animated GLB."""
 
 import argparse
 import json

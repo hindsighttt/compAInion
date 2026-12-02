@@ -51,9 +51,9 @@ gdi32.CreateDIBSection.restype = wintypes.HBITMAP
 gdi32.SelectObject.restype = wintypes.HGDIOBJ
 kernel32.OpenProcess.restype = wintypes.HANDLE
 
-# WaifuAI's own windows never show up in her view of the screen.
+# compAInion's own windows never show up in her view of the screen.
 OWN_WINDOW_CLASSES = {"WaifuAI.DesktopOverlay", "WaifuAI.MicrophoneOverlay"}
-OWN_TITLES = ("WaifuAI Studio", "WaifuAI Live", "WaifuAI Microphone")
+OWN_TITLES = ("compAInion Studio", "compAInion Live", "compAInion Microphone")
 MAX_IMAGE_SIDE = 1600
 WINDOW_LIMIT = 30
 
@@ -118,7 +118,7 @@ def is_own(hwnd):
 
 
 def own_windows():
-    """WaifuAI's visible windows (Studio, Live overlay), which show Cissia herself."""
+    """compAInion's visible windows (Studio, Live overlay), which show Cissia herself."""
     found = []
 
     @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
@@ -138,7 +138,7 @@ def describe(hwnd):
 
 
 def top_windows():
-    """Visible top-level app windows, front to back, excluding WaifuAI's own."""
+    """Visible top-level app windows, front to back, excluding compAInion's own."""
     found = []
 
     @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
@@ -228,12 +228,12 @@ def encode_png(rgb):
 
 class ScreenTools:
     def __init__(self, control_directory=None):
-        # The viewer watches this folder; it hides WaifuAI's windows from captures on request.
+        # The viewer watches this folder; it hides compAInion's windows from captures on request.
         self.control_directory = control_directory
 
     @contextmanager
     def without_cissia(self):
-        """Ask WaifuAI to keep its own windows out of the picture while a screenshot is taken.
+        """Ask compAInion to keep its own windows out of the picture while a screenshot is taken.
 
         The viewer applies the request within a frame or two and confirms it. Without a running viewer
         (or a confirmation within half a second), the screenshot is taken anyway.

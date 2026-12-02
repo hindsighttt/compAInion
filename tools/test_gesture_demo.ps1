@@ -1,4 +1,4 @@
-# Watchable demo of mid-speech gestures. Opens its own WaifuAI window with Cissia, speaks a scripted reply
+# Watchable demo of mid-speech gestures. Opens its own compAInion window with Cissia, speaks a scripted reply
 # through the real Fish Audio and gesture path (no DeepSeek call), and logs when each gesture fires.
 # It uses a throwaway controls folder, so your real settings and running session are untouched.
 param(
@@ -10,12 +10,12 @@ param(
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
 $launcher = Join-Path $project 'build/Release/play_lipsync.mjs'
-$viewer = if ($Viewer) { (Resolve-Path -LiteralPath $Viewer).Path } else { Join-Path $project 'build/Release/waifu_viewer.exe' }
+$viewer = if ($Viewer) { (Resolve-Path -LiteralPath $Viewer).Path } else { Join-Path $project 'build/Release/compAInion.exe' }
 $model = Join-Path $project 'models/Cissia-Animations.glb'
 $preset = Join-Path $project 'models/cissia-studio-render.cfg'
 $real = Join-Path $project 'build/voice-chat/controls.cfg'
 foreach ($path in $launcher, $viewer, $model, $preset, $real) {
-    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing $path. Build WaifuAI in Release first." }
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing $path. Build compAInion in Release first." }
 }
 
 $demo = Join-Path $project 'build/gesture-demo'
@@ -76,7 +76,7 @@ try {
         $status = Get-Content -LiteralPath (Join-Path $demo 'status.txt') -TotalCount 1 -ErrorAction SilentlyContinue
         if ($status -and $status -ne $lastStatus) { "$t status: $status"; $lastStatus = $status }
         $request = Get-Content -LiteralPath $requestFile -ErrorAction SilentlyContinue
-        $window = Get-CimInstance Win32_Process -Filter "Name = 'waifu_viewer.exe'" | Where-Object { $_.CommandLine -match 'gesture-demo' } | Select-Object -First 1
+        $window = Get-CimInstance Win32_Process -Filter "Name = 'compAInion.exe'" | Where-Object { $_.CommandLine -match 'gesture-demo' } | Select-Object -First 1
         if ($window) {
             $title = (Get-Process -Id $window.ProcessId -ErrorAction SilentlyContinue).MainWindowTitle
             $clip = ($title -split ' \| ')[2]

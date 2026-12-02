@@ -95,7 +95,7 @@ struct VoiceControls : CharacterVoice {
     bool clipboardAccess = false;
     // The clip Cissia asked for since the last call, if animation control is on.
     [[nodiscard]] std::optional<std::string> takeAnimationRequest() { return std::exchange(animationRequest_, std::nullopt); }
-    // Her screen capture asks to hide WaifuAI's windows from the picture: id and whether to hide.
+    // Her screen capture asks to hide compAInion's windows from the picture: id and whether to hide.
     struct CaptureRequest {
         std::uint64_t id;
         bool hide;

@@ -925,7 +925,7 @@ struct StudioUi {
                     t.desktopSettingsError_ = error.what();
                 }
             }
-            bui::hint("Starts WaifuAI when you sign in, directly in Live mode.");
+            bui::hint("Starts compAInion when you sign in, directly in Live mode.");
             int pressed = -1;
             if (bui::propButtons("Save", "Save and Go Live", "Revert", &pressed)) {
                 if (pressed == 0) t.saveDesktopDraft(false, true);
@@ -1126,11 +1126,6 @@ struct StudioUi {
         if (tab == TabDesktop || tab == TabShortcuts) return false;
 #endif
         return true;
-    }
-
-    static void propertiesEditor(TuningPanel& t, const char* areaName) {
-        areaTitle(Icon::Properties, "Properties");
-        (void)areaName;
     }
 
     static void drawProperties(TuningPanel& t) {

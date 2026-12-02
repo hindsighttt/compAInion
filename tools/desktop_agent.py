@@ -40,7 +40,7 @@ def windows_approval(summary, cancelled):
         # Yes/No, default No, foreground, topmost so it also works in Live mode.
         try:
             accepted = ctypes.windll.user32.MessageBoxW(
-                None, summary, "WaifuAI — Approve desktop action", 0x00040000 | 0x00010000 | 0x00000100 | 0x00000024
+                None, summary, "compAInion — Approve desktop action", 0x00040000 | 0x00010000 | 0x00000100 | 0x00000024
             ) == 6
         finally:
             ready.set()

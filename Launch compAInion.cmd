@@ -2,7 +2,7 @@
 setlocal
 cd /d "%~dp0"
 if not exist "build\stt-venv\Scripts\python.exe" (
-    echo WaifuAI voice setup is missing. See the speech-to-text setup in README.md.
+    echo compAInion voice chat isn't set up yet. Run Setup.cmd in this folder first.
     pause
     exit /b 1
 )

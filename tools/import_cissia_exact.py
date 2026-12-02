@@ -1,4 +1,4 @@
-"""Convert Exact Maker exports for Cissia, Velina, or Jane Doe into a playable WaifuAI GLB."""
+"""Convert Exact Maker exports for Cissia, Velina, or Jane Doe into a playable compAInion GLB."""
 
 import argparse
 import json

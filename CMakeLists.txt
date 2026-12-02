@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(WaifuAI VERSION 0.1.0 LANGUAGES C CXX)
+project(compAInion VERSION 0.1.0 LANGUAGES C CXX)
 
 include(FetchContent)
 set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
@@ -44,6 +44,14 @@ target_compile_definitions(waifu_viewer PRIVATE GLFW_INCLUDE_NONE
     WAIFU_SYSTEM_PROMPT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/cissia-system-prompt.txt")
 target_include_directories(waifu_viewer SYSTEM PRIVATE "${cgltf_SOURCE_DIR}" "${stb_SOURCE_DIR}")
 target_link_libraries(waifu_viewer PRIVATE glfw glm::glm-header-only waifu_gl waifu_imgui)
+if(WIN32)
+    # A windowed app, so launching it opens no console. main() attaches to the parent console when run from
+    # a terminal, and pipes from a parent process (such as the voice session) still work.
+    set_target_properties(waifu_viewer PROPERTIES WIN32_EXECUTABLE TRUE OUTPUT_NAME compAInion)
+    if(MSVC)
+        target_link_options(waifu_viewer PRIVATE /ENTRY:mainCRTStartup)
+    endif()
+endif()
 if(WIN32)
     FetchContent_Declare(miniaudio URL https://codeload.github.com/mackron/miniaudio/tar.gz/877ea4a7c2601c7b0f2a44e83dfac42e6470fea6 SOURCE_SUBDIR unused)
     FetchContent_Declare(headaudio URL https://codeload.github.com/met4citizen/HeadAudio/tar.gz/9f7654914559cf3beaf731117d2efa91958ef640 SOURCE_SUBDIR unused)

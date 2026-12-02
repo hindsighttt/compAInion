@@ -130,58 +130,111 @@ fs::path environmentPath(const char* variable) {
 fs::path runningExecutable() {
     std::wstring name(32768, L'\0');
     const auto length = GetModuleFileNameW(nullptr, name.data(), static_cast<DWORD>(name.size()));
-    if (!length || length == name.size()) throw std::runtime_error("Could not locate waifu_viewer.exe");
+    if (!length || length == name.size()) throw std::runtime_error("Could not locate compAInion.exe");
     name.resize(length);
     return fs::path(name);
 }
 
-// startup: launched by the Windows sign-in entry, so open straight into Live with no console window.
+// The viewer is a windowed app, so it has no console of its own. When started from a terminal without
+// redirection, print there; when a parent process passed pipes or files, those are already in place.
+void attachParentConsole() {
+    const auto redirected = [](DWORD id) {
+        const HANDLE handle = GetStdHandle(id);
+        return handle && handle != INVALID_HANDLE_VALUE && GetFileType(handle) != FILE_TYPE_UNKNOWN;
+    };
+    if (redirected(STD_OUTPUT_HANDLE) || redirected(STD_ERROR_HANDLE)) return;
+    if (!AttachConsole(ATTACH_PARENT_PROCESS)) return;
+    FILE* stream = nullptr;
+    freopen_s(&stream, "CONOUT$", "w", stdout);
+    freopen_s(&stream, "CONOUT$", "w", stderr);
+    std::cout.clear();
+    std::cerr.clear();
+}
+
+// The last part of the voice session log, for the error dialog.
+std::wstring logTail(const fs::path& file, std::size_t bytes = 1200) {
+    std::ifstream in(file, std::ios::binary);
+    if (!in) return {};
+    in.seekg(0, std::ios::end);
+    const auto size = static_cast<std::size_t>(in.tellg());
+    in.seekg(static_cast<std::streamoff>(size > bytes ? size - bytes : 0));
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const int length = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+    std::wstring wide(static_cast<std::size_t>(std::max(length, 0)), L'\0');
+    if (length > 0) MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), wide.data(), length);
+    return wide;
+}
+
+// Starts the voice session without a console window. Its output goes to build\voice-chat\session.log, and
+// the end of that log is shown if it stops with an error. startup: launched at sign-in, so open in Live.
 int startVoiceSession(const fs::path& executable, bool startup = false) {
-    const auto fail = [](const wchar_t* message) {
-        MessageBoxW(nullptr, message, L"WaifuAI voice chat", MB_OK | MB_ICONERROR);
+    const auto fail = [](const std::wstring& message) {
+        MessageBoxW(nullptr, message.c_str(), L"compAInion voice chat", MB_OK | MB_ICONERROR);
         return 1;
     };
+    // Prefer the folder this executable lives in, so an installed copy uses its own files. Fall back to the
+    // source folder it was built from.
     const auto launcher = fs::path("tools") / "voice_chat.py";
-    auto project = pathFromUtf8(WAIFU_SYSTEM_PROMPT_PATH).parent_path();
-    if (!fs::is_regular_file(project / launcher)) {
-        for (auto candidate = executable.parent_path(); !candidate.empty(); candidate = candidate.parent_path()) {
-            if (fs::is_regular_file(candidate / launcher) && fs::is_regular_file(candidate / "Launch WaifuAI.cmd")) {
-                project = candidate;
-                break;
-            }
-            if (candidate == candidate.root_path()) break;
+    fs::path project;
+    for (auto candidate = executable.parent_path(); !candidate.empty(); candidate = candidate.parent_path()) {
+        if (fs::is_regular_file(candidate / launcher)) {
+            project = candidate;
+            break;
         }
+        if (candidate == candidate.root_path()) break;
     }
+    if (project.empty()) project = pathFromUtf8(WAIFU_SYSTEM_PROMPT_PATH).parent_path();
 
     const auto python = project / "build" / "stt-venv" / "Scripts" / "python.exe";
     const auto script = project / launcher;
     if (!fs::is_regular_file(python) || !fs::is_regular_file(script)) {
-        return fail(L"Voice chat setup is missing. Follow the speech-to-text setup in README.md, "
-                    L"or run waifu_viewer.exe --viewer-only to open the model viewer.");
+        return fail(L"Voice chat isn't set up yet. Run \"Setup.cmd\" in the compAInion folder once, "
+                    L"or start compAInion.exe --viewer-only to open Studio without voice.");
     }
 
-    // Keep the normal voice-session console available for errors and transcript output.
+    const auto logFile = project / "build" / "voice-chat" / "session.log";
+    std::error_code ignored;
+    fs::create_directories(logFile.parent_path(), ignored);
+    SECURITY_ATTRIBUTES inheritable{sizeof(inheritable), nullptr, TRUE};
+    const HANDLE log = CreateFileW(logFile.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inheritable,
+                                   CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    const HANDLE input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inheritable,
+                                     OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    const auto closeHandles = [&] {
+        if (log != INVALID_HANDLE_VALUE) CloseHandle(log);
+        if (input != INVALID_HANDLE_VALUE) CloseHandle(input);
+    };
+
     const auto quote = [](const fs::path& file) { return L"\"" + file.native() + L"\""; };
-    auto command = quote(python) + L" " + quote(script) + L" --viewer-exe " + quote(executable);
+    // -u: unbuffered, so the log is complete even if the session is killed.
+    auto command = quote(python) + L" -u " + quote(script) + L" --viewer-exe " + quote(executable);
     if (startup) command += L" --live";
     STARTUPINFOW info{};
     info.cb = sizeof(info);
-    if (startup) {
-        info.dwFlags = STARTF_USESHOWWINDOW;
-        info.wShowWindow = SW_HIDE;
+    if (log != INVALID_HANDLE_VALUE && input != INVALID_HANDLE_VALUE) {
+        info.dwFlags = STARTF_USESTDHANDLES;
+        info.hStdInput = input;
+        info.hStdOutput = log;
+        info.hStdError = log;
     }
     PROCESS_INFORMATION process{};
-    if (!CreateProcessW(python.c_str(), command.data(), nullptr, nullptr, FALSE, startup ? CREATE_NO_WINDOW : 0,
+    // CREATE_NO_WINDOW gives the session a hidden console that its Node and viewer children share.
+    if (!CreateProcessW(python.c_str(), command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
                         nullptr, project.c_str(), &info, &process)) {
-        return fail(L"Could not start the WaifuAI voice environment. Check the speech-to-text setup in README.md.");
+        closeHandles();
+        return fail(L"Could not start the compAInion voice environment. Run \"Setup.cmd\" in the compAInion folder again.");
     }
+    closeHandles();
     CloseHandle(process.hThread);
     WaitForSingleObject(process.hProcess, INFINITE);
     DWORD code = 1;
     const bool finished = GetExitCodeProcess(process.hProcess, &code) != FALSE;
     CloseHandle(process.hProcess);
     if (!finished || code != 0) {
-        return fail(L"The voice session stopped with an error. See the WaifuAI console for details.");
+        std::wstring message = L"The voice session stopped with an error.\n\n";
+        if (const auto tail = logTail(logFile); !tail.empty()) message += L"..." + tail + L"\n\n";
+        message += L"Full log: " + logFile.native();
+        return fail(message);
     }
     return 0;
 }
@@ -190,8 +243,15 @@ int startVoiceSession(const fs::path& executable, bool startup = false) {
 fs::path systemPromptFile(const fs::path& executableDirectory) {
     const auto selected = environmentPath("WAIFU_SYSTEM_PROMPT_FILE");
     if (!selected.empty()) return selected;
-    const auto projectFile = pathFromUtf8(WAIFU_SYSTEM_PROMPT_PATH);
-    return fs::is_regular_file(projectFile) ? projectFile : executableDirectory / "cissia-system-prompt.txt";
+    // The project folder this executable belongs to comes first, so an installed copy uses its own prompt.
+    for (auto candidate = executableDirectory; !candidate.empty(); candidate = candidate.parent_path()) {
+        if (fs::is_regular_file(candidate / "tools" / "voice_chat.py") &&
+            fs::is_regular_file(candidate / "cissia-system-prompt.txt"))
+            return candidate / "cissia-system-prompt.txt";
+        if (candidate == candidate.root_path()) break;
+    }
+    if (const auto local = executableDirectory / "cissia-system-prompt.txt"; fs::is_regular_file(local)) return local;
+    return pathFromUtf8(WAIFU_SYSTEM_PROMPT_PATH);
 }
 
 fs::path characterDirectory(const fs::path& executableDirectory) {
@@ -648,7 +708,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
     glfwWindowHint(GLFW_VISIBLE, smokeTest || startLive ? GLFW_FALSE : GLFW_TRUE);
     glfwWindowHint(GLFW_SCALE_TO_MONITOR, smokeTest ? GLFW_FALSE : GLFW_TRUE);
     const std::unique_ptr<GLFWwindow, decltype(&glfwDestroyWindow)> window(
-        glfwCreateWindow(smokeTest ? 640 : 1100, smokeTest ? 480 : 760, "WaifuAI Studio", nullptr, nullptr),
+        glfwCreateWindow(smokeTest ? 640 : 1100, smokeTest ? 480 : 760, "compAInion Studio", nullptr, nullptr),
         glfwDestroyWindow);
     if (!window) throw std::runtime_error("Could not create an OpenGL 3.3 core window");
     auto* handle = window.get();
@@ -923,7 +983,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         }
     };
     const auto setTitle = [&] {
-        std::string title = "WaifuAI Studio | " + modelName;
+        std::string title = "compAInion Studio | " + modelName;
         if (!loadError.empty()) {
             title += " | " + loadError;
         } else {
@@ -1112,7 +1172,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         bool seeked = false;
         if (voice) voice->sampleStatus(glfwGetTime());
 #ifdef _WIN32
-        // Her own screenshots should show what is behind her, so the capture side asks to hide WaifuAI's
+        // Her own screenshots should show what is behind her, so the capture side asks to hide compAInion's
         // windows for a moment. A hide that is never undone (say the chat crashed) expires after 3 seconds.
         if (voice) {
             if (const auto request = voice->takeCaptureRequest()) {
@@ -1386,6 +1446,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
 int main(int argc, char** argv) {
     try {
 #ifdef _WIN32
+        attachParentConsole();
         const auto executable = runningExecutable();
         if (argc == 1) return startVoiceSession(executable);
         if (argc == 2 && std::string_view(argv[1]) == "--startup") return startVoiceSession(executable, true);
@@ -1403,7 +1464,7 @@ int main(int argc, char** argv) {
         for (int i = 1; i < argc; ++i) {
             const std::string_view arg(argv[i]);
             if (arg == "--help" || arg == "-h") {
-                std::cout << "Usage: waifu_viewer [--viewer-only] [--startup] [--studio|--live] [--smoke-test] [--restore-character] [--settings file] [--shader-dir folder] [model.glb|model.gltf]\n"
+                std::cout << "Usage: compAInion [--viewer-only] [--startup] [--studio|--live] [--smoke-test] [--restore-character] [--settings file] [--shader-dir folder] [model.glb|model.gltf]\n"
 #ifdef _WIN32
                              "Run with no arguments to start voice chat with the last-used character.\n"
 #endif
@@ -1442,12 +1503,30 @@ int main(int argc, char** argv) {
         if (model.empty()) model = directory / "assets" / "CesiumMan.glb";
         const bool optionalSettings = settings.empty();
         if (optionalSettings) settings = directory / "render.cfg";
+        // Watch the shaders of the project folder this executable belongs to, so an installed copy edits its
+        // own files. Without one, the renderer falls back to the source folder it was built from.
+        for (auto candidate = directory; shaderDirectory.empty() && !candidate.empty(); candidate = candidate.parent_path()) {
+            if (fs::is_regular_file(candidate / "tools" / "voice_chat.py") &&
+                fs::is_regular_file(candidate / "shaders" / "lighting.frag"))
+                shaderDirectory = candidate / "shaders";
+            if (candidate == candidate.root_path()) break;
+        }
         runViewer(model, smokeTest, settings, optionalSettings, directory / "presets", speechSampleRate,
                   voiceDirectory, shaderDirectory, startLive, systemPromptFile(directory), characterDirectory(directory),
                   restoreCharacter);
         return 0;
     } catch (const std::exception& error) {
-        std::cerr << "WaifuAI: " << error.what() << '\n';
+        std::cerr << "compAInion: " << error.what() << '\n';
+#ifdef _WIN32
+        // Launched by double-click there is no console to read, so show the error.
+        if (!GetConsoleWindow()) {
+            const std::string text = error.what();
+            const int length = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+            std::wstring wide(static_cast<std::size_t>(std::max(length, 0)), L'\0');
+            if (length > 0) MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), wide.data(), length);
+            MessageBoxW(nullptr, wide.c_str(), L"compAInion", MB_OK | MB_ICONERROR);
+        }
+#endif
         return 1;
     }
 }

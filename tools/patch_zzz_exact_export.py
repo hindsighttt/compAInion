@@ -97,7 +97,7 @@ def patch(source, helpers):
 
 
 def fetch_source(path):
-    request = Request(SITE + path, headers={"User-Agent": "WaifuAI-ZZZ-Override/1.0"})
+    request = Request(SITE + path, headers={"User-Agent": "compAInion-ZZZ-Override/1.0"})
     with urlopen(request, timeout=30) as response:
         return response.read().decode("utf-8-sig")
 

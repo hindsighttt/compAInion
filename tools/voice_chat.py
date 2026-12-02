@@ -20,7 +20,7 @@ from speech_to_text import CORNER_PEEK_TALK_MODE, ENGINES, MODEL_DIR, RATE, list
 PROJECT = Path(__file__).resolve().parents[1]
 VOICE_DIR = PROJECT / "build" / "voice-chat"
 SYSTEM_PROMPT = PROJECT / "cissia-system-prompt.txt"
-# How WaifuAI works (speech rules, tools, settings). Added after her personality on every turn.
+# How compAInion works (speech rules, tools, settings). Added after her personality on every turn.
 OPERATING_PROMPT = PROJECT / "cissia-operating-prompt.txt"
 
 
@@ -200,7 +200,7 @@ def run_session(args, session_directory):
         raise ValueError("Choose a text file for Cissia's system prompt")
     launcher = PROJECT / "build" / "Release" / "play_lipsync.mjs"
     if not launcher.is_file():
-        raise RuntimeError("Build WaifuAI in Release before starting voice chat.")
+        raise RuntimeError("Build compAInion in Release before starting voice chat.")
     viewer = args.viewer_exe.resolve(strict=True) if args.viewer_exe is not None else None
     microphones = write_microphone_list()
     publish_meter = microphone_meter(VOICE_DIR)
@@ -247,7 +247,7 @@ def run_session(args, session_directory):
                 chat.stdin.write(json.dumps(event) + "\n")
                 chat.stdin.flush()
             except BrokenPipeError as error:
-                raise RuntimeError("WaifuAI closed.") from error
+                raise RuntimeError("compAInion closed.") from error
 
         def turn(text, agent_report=None):
             if agent_report:
@@ -294,7 +294,7 @@ def run_session(args, session_directory):
                         print(event["speechError"], file=sys.stderr, flush=True)
                         return False
                     return True
-            raise RuntimeError("WaifuAI closed.")
+            raise RuntimeError("compAInion closed.")
 
         def claim(report):
             # Each run's notification enters the conversation once, keyed by its run ID.
@@ -381,7 +381,7 @@ def choose_character():
         print("No saved characters yet. Opening Studio with the default character.")
         return True
 
-    print("Choose a WaifuAI character")
+    print("Choose a compAInion character")
     for number, (name, folder) in enumerate(entries, 1):
         print(f"  {number}. {name}" + (" (last used)" if folder == previous else ""))
     default = next((i for i, (_, folder) in enumerate(entries, 1) if folder == previous), 1)
@@ -406,7 +406,7 @@ def choose_character():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--text", help="Send a single typed message instead of opening the microphone")
-    parser.add_argument("--choose-character", action="store_true", help="Pick a saved character before opening WaifuAI")
+    parser.add_argument("--choose-character", action="store_true", help="Pick a saved character before opening compAInion")
     parser.add_argument("--viewer-exe", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--live", action="store_true", help="Start as a desktop overlay instead of opening Studio")
     parser.add_argument("--workspace", type=Path, default=PROJECT, help="Folder Cissia can work in (default: this project)")

@@ -113,7 +113,7 @@ public:
     };
     [[nodiscard]] std::optional<Placement> placement() const;
     void restorePlacement(Placement placement);
-    // Keeps WaifuAI's windows (the Live overlay and Studio) out of screen captures while hidden is true, so
+    // Keeps compAInion's windows (the Live overlay and Studio) out of screen captures while hidden is true, so
     // Cissia's own screenshots show what is behind her. Other apps' captures are unaffected otherwise.
     void setCaptureHidden(GLFWwindow* studioWindow, bool hidden);
     [[nodiscard]] Surface surface(float elapsed, bool replying = false);

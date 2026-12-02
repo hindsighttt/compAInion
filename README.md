@@ -1,9 +1,11 @@
-# WaifuAI
+# compAInion
 
-WaifuAI is a real-time desktop companion. A toon-shaded 3D character renders in C++ and OpenGL. She listens through local speech-to-text, answers with DeepSeek, speaks with a Fish Audio voice and lip sync, and can act on your computer with your approval. Her look is tuned in **Studio**, a Blender-style editor. **Live** puts her on your desktop as a transparent overlay.
+compAInion is a real-time desktop companion. A toon-shaded 3D character renders in C++ and OpenGL. She listens through local speech-to-text, answers with DeepSeek, speaks with a Fish Audio voice and lip sync, and can act on your computer with your approval. Her look is tuned in **Studio**, a Blender-style editor. **Live** puts her on your desktop as a transparent overlay.
 
+- [Install from a release](#install-from-a-release)
 - [Build and run](#build-and-run-on-windows)
 - [API keys](#api-keys)
+- [Troubleshooting](#troubleshooting)
 - [Studio](#studio)
 - [Live mode and Corner Peek](#live-mode-and-corner-peek)
 - [Rendering](#rendering)
@@ -17,6 +19,23 @@ WaifuAI is a real-time desktop companion. A toon-shaded 3D character renders in 
 - [ZZZ Studio pose tools](#zzz-studio-pose-tools)
 - [Avatar format](#avatar-format)
 - [Project layout](#project-layout)
+
+## Install from a release
+
+You need Windows 10 or 11 (64-bit) with an OpenGL 3.3 graphics driver, a microphone, and an internet connection for the first setup.
+
+1. Install [Python 3.10+](https://www.python.org/downloads/windows/) (tick **Add python.exe to PATH**) and [Node.js 20+ LTS](https://nodejs.org).
+2. Download `compAInion-<version>-windows-x64.zip` from the release and extract the whole folder, for example to `C:\compAInion`. Keep the folder structure as it is.
+3. Double-click **Setup.cmd** once. It:
+   - Checks Python and Node.js.
+   - Installs local speech-to-text (Parakeet, about 650 MB).
+   - Asks for your DeepSeek and Fish Audio API keys and saves them only on this PC.
+   - Offers a desktop shortcut.
+4. Double-click **build\Release\compAInion.exe**, or the desktop shortcut. Studio opens with Cissia and starts listening.
+
+No console window appears. Talk to her with your push-to-talk key (**V** by default, set under **Properties → Microphone**), or switch **Mic Mode** to **Always**. Click **Go Live** in the top bar to put her on your desktop, and press **Ctrl+Shift+F4** to come back.
+
+To open Studio without voice chat (no setup needed), run `build\Release\compAInion.exe --viewer-only`.
 
 ## Build and run on Windows
 
@@ -39,12 +58,12 @@ cmake --build build --config Release --parallel
 
 | Command | What it does |
 | --- | --- |
-| `.\build\Release\waifu_viewer.exe` | Opens the last-used character in Studio with voice chat |
-| `.\build\Release\waifu_viewer.exe --viewer-only` | Opens Studio without starting voice chat |
-| `.\build\Release\waifu_viewer.exe "C:\path\to\avatar.glb"` | Opens a specific model |
-| `.\build\Release\waifu_viewer.exe --live` | Starts directly in Live mode |
-| `.\build\Release\waifu_viewer.exe --startup` | Starts voice chat in Live with no console window (used by **Start with Windows**) |
-| `.\build\Release\waifu_viewer.exe --smoke-test` | Checks rendering, animation and the Studio layout in a hidden window |
+| `.\build\Release\compAInion.exe` | Opens the last-used character in Studio with voice chat |
+| `.\build\Release\compAInion.exe --viewer-only` | Opens Studio without starting voice chat |
+| `.\build\Release\compAInion.exe "C:\path\to\avatar.glb"` | Opens a specific model |
+| `.\build\Release\compAInion.exe --live` | Starts directly in Live mode |
+| `.\build\Release\compAInion.exe --startup` | Starts voice chat in Live with no console window (used by **Start with Windows**) |
+| `.\build\Release\compAInion.exe --smoke-test` | Checks rendering, animation and the Studio layout in a hidden window |
 | `--settings preset.cfg` | Loads and saves a named render preset |
 | `--shader-dir folder` | Loads shaders from another folder |
 | `--restore-character` | Reopens the last saved character |
@@ -52,14 +71,14 @@ cmake --build build --config Release --parallel
 Open Cissia's imported animations with the Studio lighting preset:
 
 ```powershell
-.\build\Release\waifu_viewer.exe --settings .\models\cissia-studio-render.cfg .\models\Cissia-Animations.glb
+.\build\Release\compAInion.exe --settings .\models\cissia-studio-render.cfg .\models\Cissia-Animations.glb
 ```
 
-Use **Launch WaifuAI.cmd** to choose a character before opening Studio. With a single-config generator such as Ninja, set `-DCMAKE_BUILD_TYPE=Release` and look for the executable directly in `build`. Studio opens with the bundled Cesium Man sample. Drop a `.glb` or `.gltf` file onto the window to load a different model.
+Use **Launch compAInion.cmd** to choose a character before opening Studio. With a single-config generator such as Ninja, set `-DCMAKE_BUILD_TYPE=Release` and look for the executable directly in `build`. Studio opens with the bundled Cesium Man sample. Drop a `.glb` or `.gltf` file onto the window to load a different model.
 
 ## API keys
 
-Voice chat uses two services: DeepSeek for replies and Fish Audio for her voice. Keys are never stored in the repository. Provide them in either of two ways.
+Voice chat uses two services: DeepSeek for replies and Fish Audio for her voice. Get keys at [platform.deepseek.com](https://platform.deepseek.com/api_keys) and [fish.audio](https://fish.audio/app/api-keys/). Keys are never stored in the repository. **Setup.cmd** asks for them and saves them for you, or you can provide them yourself in either of two ways.
 
 1. **Environment variables:** set `DEEPSEEK_API_KEY` and `FISH_API_KEY`.
 2. **Local key files:** put one key per file in `build\voice-chat\deepseek.key` and `build\voice-chat\fish.key`.
@@ -71,6 +90,18 @@ Set-Content build\voice-chat\fish.key 'your-fish-audio-key'
 ```
 
 Git ignores `build/` and every `*.key`, `.env`, `*secret*` and `*token*` file, so neither method can be committed by accident. Environment variables take priority over the files. Delegated coding agents never receive these keys, and her file and clipboard tools redact known API keys from what they return.
+
+## Troubleshooting
+
+| Problem | Fix |
+| --- | --- |
+| "Voice chat isn't set up yet" | Run **Setup.cmd** in the compAInion folder |
+| "The voice session stopped with an error" | The dialog shows the end of `build\voice-chat\session.log`, which holds the voice session's full output. Missing keys, a missing Node.js, or no microphone are the usual causes |
+| She doesn't answer | Check the status bar: it should go Recording → Transcribing → Waiting for DeepSeek → Speaking. If it returns to waiting right after transcribing, check `session.log` for an error from DeepSeek or Fish Audio, such as a wrong key or no credit |
+| Nothing is heard while you talk | Pick the right **Device** under **Properties → Microphone**, and check that the microphone isn't muted |
+| No window, or a graphics error | Update your graphics driver; compAInion needs OpenGL 3.3 |
+
+Your characters and settings are stored in `%LOCALAPPDATA%\WaifuAI` (the folder keeps its original name so existing setups carry over). Delete that folder to start fresh.
 
 ## Studio
 
@@ -149,11 +180,11 @@ Change any of these under **Properties → Shortcuts**. Click a binding and pres
 
 **Go Live** hides Studio and places her in a transparent, click-through overlay above ordinary windows, on the display that holds Studio. The current animation, render settings and voice session carry over. Live runs at up to 30 FPS. Right-drag on her to turn her, and double-click to reset the view.
 
-Press **Ctrl+Shift+F4** to return to Studio, or use **Open Studio** or **Exit WaifuAI** from the WaifuAI icon in the notification area.
+Press **Ctrl+Shift+F4** to return to Studio, or use **Open Studio** or **Exit compAInion** from the compAInion icon in the notification area.
 
 Under **Properties → Desktop**:
 
-- **Start with Windows** launches WaifuAI in Live when you sign in.
+- **Start with Windows** launches compAInion in Live when you sign in.
 - **Save** keeps your changes. **Save and Go Live** keeps them and goes live straight away. **Revert** drops unsaved edits. The panel says which character receives the changes.
 - **Corner Peek** shows her as a framed portrait in a screen corner instead of always on screen:
   - **Activation:** with **Toggle Shortcut**, each press shows or hides her. With **Hold Shortcut**, she shows while held. With **Hold and Hover**, you must also hold the pointer in the corner. The default shortcut is **Ctrl+Shift+F8**.
@@ -182,7 +213,7 @@ Changes apply immediately. **Save** writes `render.cfg` beside the executable, o
 
 ### Live shader editing
 
-Edit and save the GLSL files in `shaders/` while WaifuAI runs. Start with `lighting.frag` for materials and toon shading, `outline.frag` for outlines, or `composite.frag` for tone mapping. Saved changes apply within about half a second, with all passes switched together after they compile. If compiling fails, the last working set stays active and **Diagnostics** shows the error. **Reload Shaders** retries straight away and **F5** reloads shaders and settings together. If the shader folder can't load at startup, the viewer uses the copies built into the executable.
+Edit and save the GLSL files in `shaders/` while compAInion runs. Start with `lighting.frag` for materials and toon shading, `outline.frag` for outlines, or `composite.frag` for tone mapping. Saved changes apply within about half a second, with all passes switched together after they compile. If compiling fails, the last working set stays active and **Diagnostics** shows the error. **Reload Shaders** retries straight away and **F5** reloads shaders and settings together. If the shader folder can't load at startup, the viewer uses the copies built into the executable.
 
 ### Toon data textures
 
@@ -215,7 +246,7 @@ A character stores the model path, the clip selections, the render settings, the
 
 Edit the personality in **Properties → Personality** or in the **Companion** workspace's text editor. It can be up to 16 KiB and takes effect on her next reply. **Reload From Disk** discards unsaved edits. Use `--system-prompt path\to\prompt.txt` to override it for one session.
 
-`cissia-operating-prompt.txt` holds WaifuAI's own instructions, added after the personality on every turn: speaking for text-to-speech, reply length, tools, web search, coding agents, emotion tags, animations, interruptions and agent reports. It is split into `[section]` blocks that are included only when they apply, for example `[emotions]` only while Emotions is on. Placeholders such as `{workspace}` and `{name}` are filled in, and lines starting with `#` are comments. It can be up to 64 KiB. If a save leaves either file unreadable, the session keeps the last valid version.
+`cissia-operating-prompt.txt` holds compAInion's own instructions, added after the personality on every turn: speaking for text-to-speech, reply length, tools, web search, coding agents, emotion tags, animations, interruptions and agent reports. It is split into `[section]` blocks that are included only when they apply, for example `[emotions]` only while Emotions is on. Placeholders such as `{workspace}` and `{name}` are filled in, and lines starting with `#` are comments. It can be up to 64 KiB. If a save leaves either file unreadable, the session keeps the last valid version.
 
 The default personality draws on Cissia's official teaser and demo, her in-game agent profile, and her trust story. [Official teaser](https://www.youtube.com/watch?v=tN0ibny9Ans) · [Official demo](https://www.youtube.com/watch?v=7FbKuJv0e1I) · [In-game profile](https://zzz.gachabase.net/agents/1521/cissia/release/3.2.0/18404427?lang=en#profile) · [Miss Cissiboo trust dialogue](https://zenless-zone-zero.fandom.com/wiki/Miss_Cissiboo)
 
@@ -270,7 +301,7 @@ Under **Properties → Personality → Capabilities**:
 | **Gestures mid-speech** | A tag such as `[surprised]` or `[shy]` plays a matching gesture when her voice reaches it, at least 2.5 s apart. Needs the two settings above |
 | **Hold gestures until done** | A gesture loops until she stops talking or picks another |
 | **Lower other apps while speaking** | Other apps get quieter while she talks (**Lower By** 0 to 100%) and are restored about 0.7 s later. Original volumes are saved so a crash can't leave apps quiet |
-| **Let her see my screen** | When asked, she can check the cursor and open windows, and look at the screen or one window. DeepSeek describes the screenshot separately, and the image is deleted right away. WaifuAI's own windows are hidden from her captures |
+| **Let her see my screen** | When asked, she can check the cursor and open windows, and look at the screen or one window. DeepSeek describes the screenshot separately, and the image is deleted right away. compAInion's own windows are hidden from her captures |
 | **Let her read my clipboard** | When asked, she can read copied text (about 12,000 characters, with keys redacted), have a copied image described, or list copied files |
 
 All are off by default except Emotions.

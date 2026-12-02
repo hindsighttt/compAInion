@@ -120,7 +120,7 @@ def decode_body(headers, body):
         return body.decode("utf-8", errors="replace")
 
 
-WIKI_AGENT = "WaifuAI/1.0 (local desktop assistant)"
+WIKI_AGENT = "compAInion/1.0 (local desktop assistant)"
 EXA_ENDPOINT = "https://mcp.exa.ai/mcp"
 
 

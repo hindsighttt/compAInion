@@ -6,7 +6,7 @@ $launcher = Join-Path $project 'build/Release/play_lipsync.mjs'
 $model = Join-Path $project 'models/Cissia-Animations.glb'
 $preset = Join-Path $project 'models/cissia-studio-render.cfg'
 if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) {
-    throw 'Build WaifuAI in Release before running the voice test.'
+    throw 'Build compAInion in Release before running the voice test.'
 }
 
 $previousKey = $env:FISH_API_KEY
