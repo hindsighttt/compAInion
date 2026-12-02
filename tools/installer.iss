@@ -51,6 +51,9 @@ Filename: "{app}\build\Release\compAInion.exe"; Description: "Start compAInion";
 [UninstallDelete]
 ; Created after installation: the downloaded speech model, API keys, logs and settings.
 Type: filesandordirs; Name: "{app}\build"
+; Python and Node write bytecode caches at run time; remove them so no folders are left behind.
+Type: filesandordirs; Name: "{app}\tools"
+Type: filesandordirs; Name: "{app}\runtime"
 Type: dirifempty; Name: "{app}"
 
 [Code]
