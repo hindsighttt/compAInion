@@ -33,10 +33,11 @@ $voice = $f[15]
 
 $key = $env:FISH_API_KEY
 if ([string]::IsNullOrWhiteSpace($key)) {
-    $readme = Get-Content -LiteralPath (Join-Path $project 'README.md') -Raw
-    $entry = [regex]::Match($readme, '(?m)^Fish Audio test API key is `([^`\r\n]+)`\.')
-    if (-not $entry.Success) { throw 'Set FISH_API_KEY to run the demo.' }
-    $key = $entry.Groups[1].Value
+    $keyFile = Join-Path $project 'build/voice-chat/fish.key'
+    if (-not (Test-Path -LiteralPath $keyFile -PathType Leaf)) {
+        throw 'Set FISH_API_KEY or create build/voice-chat/fish.key to run the demo.'
+    }
+    $key = (Get-Content -LiteralPath $keyFile -Raw).Trim()
 }
 
 $info = New-Object System.Diagnostics.ProcessStartInfo

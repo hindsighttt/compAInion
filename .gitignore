@@ -35,6 +35,3 @@ __pycache__/
 *.pyc
 .venv/
 venv/
-
-# README.md currently contains a hardcoded API key; untracked until it is redacted
-/README.md

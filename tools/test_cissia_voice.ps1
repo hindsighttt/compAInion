@@ -12,10 +12,11 @@ if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) {
 $previousKey = $env:FISH_API_KEY
 try {
     if ([string]::IsNullOrWhiteSpace($env:FISH_API_KEY)) {
-        $readme = Get-Content -LiteralPath (Join-Path $project 'README.md') -Raw
-        $keyEntry = [regex]::Match($readme, '(?m)^Fish Audio test API key is `([^`\r\n]+)`\.')
-        if (-not $keyEntry.Success) { throw 'Set FISH_API_KEY to run the voice test.' }
-        $env:FISH_API_KEY = $keyEntry.Groups[1].Value
+        $keyFile = Join-Path $project 'build/voice-chat/fish.key'
+        if (-not (Test-Path -LiteralPath $keyFile -PathType Leaf)) {
+            throw 'Set FISH_API_KEY or create build/voice-chat/fish.key to run the voice test.'
+        }
+        $env:FISH_API_KEY = (Get-Content -LiteralPath $keyFile -Raw).Trim()
     }
     $mode = if ($Pro) { '--fish-test-pro' } else { '--fish-test' }
     & node $launcher $mode --settings $preset $model

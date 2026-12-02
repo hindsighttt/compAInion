@@ -1,0 +1,387 @@
+# WaifuAI
+
+WaifuAI is a real-time desktop companion. A toon-shaded 3D character renders in C++ and OpenGL. She listens through local speech-to-text, answers with DeepSeek, speaks with a Fish Audio voice and lip sync, and can act on your computer with your approval. Her look is tuned in **Studio**, a Blender-style editor. **Live** puts her on your desktop as a transparent overlay.
+
+- [Build and run](#build-and-run-on-windows)
+- [API keys](#api-keys)
+- [Studio](#studio)
+- [Live mode and Corner Peek](#live-mode-and-corner-peek)
+- [Rendering](#rendering)
+- [Animation, hair and cloth](#animation-hair-and-cloth)
+- [Characters and personality](#characters-and-personality)
+- [Voice chat](#voice-chat)
+- [Companion capabilities](#companion-capabilities)
+- [Desktop agent](#desktop-agent)
+- [Speech-to-text tools](#speech-to-text-tools)
+- [Lip sync](#lip-sync)
+- [ZZZ Studio pose tools](#zzz-studio-pose-tools)
+- [Avatar format](#avatar-format)
+- [Project layout](#project-layout)
+
+## Build and run on Windows
+
+Requirements:
+- CMake 3.24 or newer.
+- Visual Studio with the **Desktop development with C++** workload.
+- Python 3 with Jinja2.
+- An OpenGL 3.3 graphics driver.
+- Voice chat also needs Node.js 20+.
+
+CMake fetches its versioned dependencies on the first configure: GLFW, Dear ImGui (docking), glad, glm, cgltf, stb, miniaudio and HeadAudio.
+
+From a Visual Studio Developer PowerShell at the project root:
+
+```powershell
+python -m pip install Jinja2
+cmake -S . -B build
+cmake --build build --config Release --parallel
+```
+
+| Command | What it does |
+| --- | --- |
+| `.\build\Release\waifu_viewer.exe` | Opens the last-used character in Studio with voice chat |
+| `.\build\Release\waifu_viewer.exe --viewer-only` | Opens Studio without starting voice chat |
+| `.\build\Release\waifu_viewer.exe "C:\path\to\avatar.glb"` | Opens a specific model |
+| `.\build\Release\waifu_viewer.exe --live` | Starts directly in Live mode |
+| `.\build\Release\waifu_viewer.exe --startup` | Starts voice chat in Live with no console window (used by **Start with Windows**) |
+| `.\build\Release\waifu_viewer.exe --smoke-test` | Checks rendering, animation and the Studio layout in a hidden window |
+| `--settings preset.cfg` | Loads and saves a named render preset |
+| `--shader-dir folder` | Loads shaders from another folder |
+| `--restore-character` | Reopens the last saved character |
+
+Open Cissia's imported animations with the Studio lighting preset:
+
+```powershell
+.\build\Release\waifu_viewer.exe --settings .\models\cissia-studio-render.cfg .\models\Cissia-Animations.glb
+```
+
+Use **Launch WaifuAI.cmd** to choose a character before opening Studio. With a single-config generator such as Ninja, set `-DCMAKE_BUILD_TYPE=Release` and look for the executable directly in `build`. Studio opens with the bundled Cesium Man sample. Drop a `.glb` or `.gltf` file onto the window to load a different model.
+
+## API keys
+
+Voice chat uses two services: DeepSeek for replies and Fish Audio for her voice. Keys are never stored in the repository. Provide them in either of two ways.
+
+1. **Environment variables:** set `DEEPSEEK_API_KEY` and `FISH_API_KEY`.
+2. **Local key files:** put one key per file in `build\voice-chat\deepseek.key` and `build\voice-chat\fish.key`.
+
+```powershell
+New-Item -ItemType Directory -Force build\voice-chat | Out-Null
+Set-Content build\voice-chat\deepseek.key 'your-deepseek-key'
+Set-Content build\voice-chat\fish.key 'your-fish-audio-key'
+```
+
+Git ignores `build/` and every `*.key`, `.env`, `*secret*` and `*token*` file, so neither method can be committed by accident. Environment variables take priority over the files. Delegated coding agents never receive these keys, and her file and clipboard tools redact known API keys from what they return.
+
+## Studio
+
+Studio is a Blender-style editor built with Dear ImGui. The 3D viewport sits in the middle, with dockable editors around it.
+
+### Workspaces
+
+Switch with the tabs in the top bar or **Window** in the top menu. Each workspace remembers its own layout.
+
+| Workspace | Editors | Opens on |
+| --- | --- | --- |
+| **Layout** | Viewport, Properties, Timeline | Last used tab |
+| **Look Dev** | Viewport and a wide Properties editor | Toon Style |
+| **Animation** | Clip library, viewport, Properties, Timeline | Animation |
+| **Companion** | Personality text editor, viewport, Properties | Personality |
+
+Drag an editor's tab to move it, or drop it on a docking target to split or group editors. Drag a divider to resize. **Window → Reset Layout** restores the current workspace's default.
+
+### Top bar
+
+- **File:** Save Character, Save As New Character, Save Rendering Settings, Reload Settings and Quit.
+- **Edit:** jumps to the Shortcuts, Desktop or Render tab.
+- **Window:** workspaces, Reset Layout, and toggles for the performance overlay, the timeline and the panels.
+- On the right, the character switcher changes or saves characters, and **Go Live** sends her to the desktop.
+
+### Viewport
+
+| Input | Action |
+| --- | --- |
+| Left drag | Orbit |
+| Right drag | Pan |
+| Scroll | Zoom |
+| Frame Model button or **R** | Reframe the model |
+
+The viewport header has **View** (Frame Model, Performance Overlay), **Character** (save, reload, switch) and **Render** (render pass, Reload Shaders, VSync). On the right are the overlay toggle and five render-pass buttons: Final, Ambient Occlusion, View Normals, Scene Depth and Shadow Depth. The status bar shows mouse hints for whatever is under the pointer, the last action's result, the voice status, the character, the triangle count and the FPS.
+
+### Properties
+
+The vertical tab strip groups every setting. The search field at the top filters all panels on the current tab.
+
+| Tab | Contents |
+| --- | --- |
+| **Render** | Render pass, lighting preset, VSync, Save/Reload/Reset, ambient occlusion, shadows, anti-aliasing, floor |
+| **Lighting** | Toon shading, ambient, key and fill lights, exposure and background |
+| **Toon Style** | Shading, palette, highlights, outline and rim light |
+| **Personality** | Active character, save buttons, personality prompt, companion capabilities, desktop actions, MCP servers |
+| **Voice** | Fish Audio model, quality, speed and voice ID, plus playback volume, mute and reply buffering |
+| **Microphone** | Input device, mute, microphone overlay, mic mode and push-to-talk |
+| **Animation** | Playback bar, reply animations, idle and thinking roles, hair motion or cloth physics |
+| **Desktop** | Live mode, Start with Windows, Corner Peek, portrait, gradient, live preview and thought bubble |
+| **Shortcuts** | Every Studio and desktop shortcut |
+| **Diagnostics** | Frame-time graph, GPU, memory, viewport, MSAA, shadow map, shader status and reload |
+
+Each panel can be collapsed. Panels with a checkbox in the header turn the whole feature on or off. Drag a number to change it, click it to type a value, or hold **Shift** while dragging for fine steps.
+
+### Timeline and clip library
+
+The Timeline has a clip picker, looping, and transport buttons (stop, step back, play/pause, step forward, jump to end). It also has a frame field and a scrubbable frame ruler. Drag or scroll over the ruler to scrub. In the Animation workspace, the clip library lists every body clip with its length and role badges (**IDLE**, **THINKING**). Click a clip to select it, and double-click to play it.
+
+### Default Studio shortcuts
+
+| Key | Action |
+| --- | --- |
+| F1 | Show or hide Studio panels (full-window viewport) |
+| F2 | Show or hide the performance overlay |
+| F3 | Show or hide the timeline |
+| F5 | Reload render settings and shaders |
+| R | Frame model |
+| Space | Pause or resume animation |
+| Tab | Next animation |
+| Esc | Exit Studio |
+
+Change any of these under **Properties → Shortcuts**. Click a binding and press the new key or chord. Tap and release a modifier to bind it alone. Duplicates and unusable keys are rejected. Click **Save Shortcuts** to keep the changes.
+
+## Live mode and Corner Peek
+
+**Go Live** hides Studio and places her in a transparent, click-through overlay above ordinary windows, on the display that holds Studio. The current animation, render settings and voice session carry over. Live runs at up to 30 FPS. Right-drag on her to turn her, and double-click to reset the view.
+
+Press **Ctrl+Shift+F4** to return to Studio, or use **Open Studio** or **Exit WaifuAI** from the WaifuAI icon in the notification area.
+
+Under **Properties → Desktop**:
+
+- **Start with Windows** launches WaifuAI in Live when you sign in.
+- **Save** keeps your changes. **Save and Go Live** keeps them and goes live straight away. **Revert** drops unsaved edits. The panel says which character receives the changes.
+- **Corner Peek** shows her as a framed portrait in a screen corner instead of always on screen:
+  - **Activation:** with **Toggle Shortcut**, each press shows or hides her. With **Hold Shortcut**, she shows while held. With **Hold and Hover**, you must also hold the pointer in the corner. The default shortcut is **Ctrl+Shift+F8**.
+  - **Listen while peek is open:** opening the portrait starts recording and closing it sends what you said. Microphone mute still applies.
+  - **Overlay Size**, **Portrait** (zoom and crop, height, bottom fade) and **Gradient** (size, center and edge colors, opacity, softness, edge and color falloff).
+  - She shows automatically while she prepares or speaks a reply. She hides while a coding agent works, and returns when she reads its report.
+- **Corner Peek Preview** draws the overlay in Studio as you edit. Use **Show Close-up** or **Show Screen**, and **Light backdrop** to check the fade on a light background.
+- **Thought Bubble** shows short progress messages while she thinks. Choose the **Microphone Overlay** look or **Custom**, then set typeface (including Inter), width, text size, padding, rounding, spacing, dots, opacity and colors. Drag the bubble in the preview, or use the offsets, to place it. **Reset Position** centers it again.
+
+Each character stores its own desktop mode, Corner Peek look and bubble style in `corner-peek.cfg`. The peek shortcut, activation and listening option are shared across characters in `%LOCALAPPDATA%\WaifuAI\desktop.cfg`.
+
+## Rendering
+
+Changes apply immediately. **Save** writes `render.cfg` beside the executable, or the active character's settings. **Reload** reads them back, and **Reset Defaults** restores the built-in values. A preset file only needs the keys it overrides. Colors are linear RGB and light directions point from the model toward the light.
+
+| Section | Controls |
+| --- | --- |
+| Lighting | Master switch, toon bands, softness and diffuse, shadow tint, sky and ground ambient, key and fill direction, color and intensity, specular, exposure, tone mapping, background |
+| Toon Style | Studio toon mode, face shadow map, toon map and matcap strength, palette strength, midpoint, shadow band and softness, toon highlights, outline width, color and tint, rim light color, strength, power and depth sampling |
+| Ambient Occlusion | Samples, resolution scale, radius, bias, strength, power, blur radius, depth and normal sharpness |
+| Shadows | Map resolution (128 to 8192), strength, bias and slope bias, filter radius and spacing, padding, alpha-blended casters |
+| Anti-Aliasing | MSAA off, 2×, 4×, 8× or 16× (GPU permitting), plus FXAA contrast, threshold, strength and span |
+| Floor | Shadow-only mode, contact and cast shadow strength, color, radius, offset, fade, roughness |
+
+**Lighting preset** applies **Cissia Web Toon (01:58:26)** or **Cissia Studio Toon (02:10:36)**. Each replaces the whole look and keeps your VSync choice. Switch off **Toon Shading** for glTF metallic-roughness lighting, or switch off **Lighting** for flat base color. The renderer supports base color, metallic-roughness, normal maps, baked occlusion, matcaps and morph targets.
+
+### Live shader editing
+
+Edit and save the GLSL files in `shaders/` while WaifuAI runs. Start with `lighting.frag` for materials and toon shading, `outline.frag` for outlines, or `composite.frag` for tone mapping. Saved changes apply within about half a second, with all passes switched together after they compile. If compiling fails, the last working set stays active and **Diagnostics** shows the error. **Reload Shaders** retries straight away and **F5** reloads shaders and settings together. If the shader folder can't load at startup, the viewer uses the copies built into the executable.
+
+### Toon data textures
+
+The Cissia GLB embeds normal maps, packed shading data and matcaps:
+- `WaifuAI toon data v2/<material>` in the occlusion slot stores baked occlusion in red, toon ramp bias in green and matcap coverage in blue. Alpha holds the palette row times four plus the matcap slot.
+- `WaifuAI toon data v3/<material>` uses the same channels, with alpha holding the palette row times eight plus the slot.
+- `WaifuAI toon palette v1` holds the shallow and deep shadow colors.
+- `WaifuAI matcap atlas v1` holds three square matcaps side by side.
+
+## Animation, hair and cloth
+
+The **Animation** tab controls:
+- **Show playback bar.**
+- **While She Talks:** switch to a thinking pose while she prepares an answer. **Wait for loop end** finishes the current loop before blending. **Transition** is **Softer** (1.0 s in, 0.85 s out) or **Smooth** (0.65 s in, 0.55 s out). **Transition Motion** sets the small head and upper-body corrections (default 55%).
+- **Animation Roles:** choose the idle and thinking clips.
+
+**Cloth & Hair Physics** adds spring-bone motion to rigs that follow the ZZZ naming convention. Hair, skirt, tail and accessory bones trail behind the animated pose, bounce off capsule colliders built from the body skeleton, and stay inside a bend limit. Each group has its own stiffness, drag and max bend, and the colliders have an on/off switch and a scale. The animated pose is the rest target, so a still character settles exactly onto the clip. Clips that already key these bones keep their motion, and the simulation adds on top of it.
+
+Rigs without cloth bones use **Hair Motion**: a simpler head-driven spring with frequency, damping, max bend and a **Preview Head Sway** test.
+
+`models/Cissia-Animations.glb` combines ten City clips, seven Story/Scenes clips and seven 0.52-second blink clips (Angry, Happy, Idle, Sad, Shy, Surprise, Think). The camera follows root motion in clips such as Run Start, and loose props stay out of the framing.
+
+## Characters and personality
+
+A character stores the model path, the clip selections, the render settings, the desktop look and a personality prompt. Characters live in `%LOCALAPPDATA%\WaifuAI\characters`, and the voice launcher reopens the last one used.
+
+1. Drop a GLB or glTF into Studio and adjust its look, animations and voice.
+2. Choose **Save As New Character**, enter a name and a personality prompt, then click **Save**.
+3. Use **Save Character** to update it later. Switch characters from the top bar, the **Character** menu or the **Personality** tab.
+
+Edit the personality in **Properties → Personality** or in the **Companion** workspace's text editor. It can be up to 16 KiB and takes effect on her next reply. **Reload From Disk** discards unsaved edits. Use `--system-prompt path\to\prompt.txt` to override it for one session.
+
+`cissia-operating-prompt.txt` holds WaifuAI's own instructions, added after the personality on every turn: speaking for text-to-speech, reply length, tools, web search, coding agents, emotion tags, animations, interruptions and agent reports. It is split into `[section]` blocks that are included only when they apply, for example `[emotions]` only while Emotions is on. Placeholders such as `{workspace}` and `{name}` are filled in, and lines starting with `#` are comments. It can be up to 64 KiB. If a save leaves either file unreadable, the session keeps the last valid version.
+
+The default personality draws on Cissia's official teaser and demo, her in-game agent profile, and her trust story. [Official teaser](https://www.youtube.com/watch?v=tN0ibny9Ans) · [Official demo](https://www.youtube.com/watch?v=7FbKuJv0e1I) · [In-game profile](https://zzz.gachabase.net/agents/1521/cissia/release/3.2.0/18404427?lang=en#profile) · [Miss Cissiboo trust dialogue](https://zenless-zone-zero.fandom.com/wiki/Miss_Cissiboo)
+
+## Voice chat
+
+Run the viewer with no arguments, or start the launcher directly:
+
+```powershell
+.\build\stt-venv\Scripts\python.exe .\tools\voice_chat.py
+```
+
+The pipeline:
+1. She listens with local Parakeet speech-to-text. No microphone audio leaves your computer.
+2. DeepSeek receives the transcript and recent turns.
+3. Fish Audio speaks the reply while lip sync animates her mouth.
+
+The microphone pauses while she talks. Close the viewer or press Ctrl+C to end the session.
+
+| Option | Effect |
+| --- | --- |
+| `--live` | Start in Live mode |
+| `--text "Hello"` | Send one typed message instead of using the microphone |
+| `--engine parakeet\|whisper\|whisper-base\|zipformer` | Choose the recognizer |
+| `--device N` | Choose the microphone |
+| `--choose-character` | Pick a saved character first |
+| `--workspace folder` | Folder her tools work in (default: this project) |
+| `--chat-only` | Disable desktop tools |
+| `--permission-mode ask\|automatic` | Set desktop approvals (remembered) |
+| `--agents-status` | List detected coding CLIs |
+
+**Voice tab**
+- **TTS Model** and **Quality:** High, Balanced or Fast trade quality against latency. Paid models use Fish Audio Developer API credits, and **S2.1 Pro (Free)** costs nothing.
+- **Speech Speed:** 0.5× to 2.0×.
+- **Voice ID:** paste a 32-character Fish Audio voice ID, or use **Use Cissia's Voice** (`0fb05ca050cc458b975c322a2054084d`).
+- **Playback:** volume, mute, a mute shortcut, reply delay and **Buffer full reply**. Full buffering is on by default and waits for all the audio so there are no gaps.
+
+**Microphone tab**
+- Input device, mute, and an optional on-screen microphone level overlay.
+- **Mic Mode:** **Always** listens after each pause. **Hold** records while you hold the push-to-talk key. **Toggle** starts and stops recording with each press. Hold and Toggle also let you interrupt her mid-sentence.
+- Recordings have no length limit. Long speech is decoded in pieces at its quietest moments, and in Always mode it is sent only once you actually pause.
+
+Settings are saved in `build/voice-chat/controls.cfg` and apply to the next reply. The status bar and **Diagnostics** show the live voice state: listening, recording, transcribing, waiting for DeepSeek, generating audio or speaking.
+
+## Companion capabilities
+
+Under **Properties → Personality → Capabilities**:
+
+| Setting | Effect |
+| --- | --- |
+| **Emotions** | Her voice carries emotion and her face shows it while she talks |
+| **Let her change animations** | She can sit, sleep, react and so on by choosing her own clip |
+| **Gestures mid-speech** | A tag such as `[surprised]` or `[shy]` plays a matching gesture when her voice reaches it, at least 2.5 s apart. Needs the two settings above |
+| **Hold gestures until done** | A gesture loops until she stops talking or picks another |
+| **Lower other apps while speaking** | Other apps get quieter while she talks (**Lower By** 0 to 100%) and are restored about 0.7 s later. Original volumes are saved so a crash can't leave apps quiet |
+| **Let her see my screen** | When asked, she can check the cursor and open windows, and look at the screen or one window. DeepSeek describes the screenshot separately, and the image is deleted right away. WaifuAI's own windows are hidden from her captures |
+| **Let her read my clipboard** | When asked, she can read copied text (about 12,000 characters, with keys redacted), have a copied image described, or list copied files |
+
+All are off by default except Emotions.
+
+## Desktop agent
+
+With tools enabled, she can work in her workspace folder:
+- List, find, read and search files.
+- Keep a task plan.
+- Create and edit text files.
+- Run PowerShell commands such as builds and tests.
+- Open files and apps.
+
+By default, file edits show a diff for approval, and commands and launches ask first, in Studio and in Live. Under **Desktop Actions**:
+- **Permissions:** **Ask Each Time** or **Approve Automatically**. This is remembered in `build/voice-chat/desktop-permissions.txt`.
+- **Let her use my whole computer:** lets her file tools accept paths anywhere on the computer, not just the workspace. Approvals still apply and coding agents stay in the workspace.
+
+Credential files are excluded from her file tools. Every action is logged to `build/voice-chat/desktop-actions.jsonl`.
+
+### MCP servers
+
+Turn on **Let her use MCP servers** to give her tools from [MCP](https://modelcontextprotocol.io) servers listed in `%LOCALAPPDATA%\WaifuAI\mcp.json` (override the path with `WAIFU_MCP_CONFIG`):
+
+```json
+{ "mcpServers": { "files": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "C:\\Users\\me\\Documents"] } } }
+```
+
+Studio lists each server with an on/off switch, its state and tool count, and **Approve calls automatically**. **Open mcp.json** edits the file. Local stdio servers are supported, but remote servers, resources and prompts are not. She can add or remove servers when you ask, and always shows the full command and waits for your approval. Only add servers you trust. Run the tests with `node tools/test_mcp_client.mjs`.
+
+### Claude Code, Codex and OpenCode
+
+She can hand tasks to installed coding CLIs, read their reports and continue their sessions:
+- "Ask Claude Code to review the shader loader and report its top findings."
+- "Give Codex the failing test and have it report what it changed."
+- "Continue the latest Codex run and ask it to verify the remaining test."
+
+**Review** mode uses each CLI's review permissions, and **Work** mode allows edits and commands. Reports are saved in `build/voice-chat/agent-runs/` and survive restarts. Closing the viewer cancels a running agent.
+
+## Speech-to-text tools
+
+Install the runtime and models under `build`:
+
+```powershell
+.\tools\setup_speech_to_text.ps1
+```
+
+Add `-Engine parakeet`, `whisper`, `whisper-base` or `zipformer` to download only one model. To try a recognizer on its own:
+
+```powershell
+$stt = '.\build\stt-venv\Scripts\python.exe'
+& $stt .\tools\speech_to_text.py --mic --engine parakeet
+& $stt .\tools\speech_to_text.py --file 'C:\path\to\speech.wav' --reference 'C:\path\to\transcript.txt'
+```
+
+- **Recognizers:** Parakeet TDT v3, Whisper large-v3-turbo and Whisper Base give a transcript after each utterance. The English Zipformer also streams partial results.
+- **Comparing files:** `--file` needs FFmpeg on your PATH and reports decode time, and `--reference` adds a word error rate.
+- **Other options:** `--devices` lists microphones and `--json` emits JSON lines. `--whisper-device cuda` needs CUDA and cuDNN.
+
+## Lip sync
+
+She has five speech morphs. The viewer classifies the audio with the bundled English HeadAudio model, maps vowels directly, approximates consonants, and blends those weights over the current clip.
+
+To test Cissia's voice and lip sync, build Release first, and make sure your Fish Audio key is set (see [API keys](#api-keys)):
+
+```powershell
+.\tools\test_cissia_voice.ps1          # free s2.1-pro-free model
+.\tools\test_cissia_voice.ps1 -Pro     # s2.1-pro, uses Developer API credits
+.\tools\test_gesture_demo.ps1          # gestures mid-speech demo
+```
+
+To lip-sync a speech file (needs Node.js 20+ and FFmpeg):
+
+```powershell
+node .\build\Release\play_lipsync.mjs "C:\path\to\speech.wav" --settings .\models\cissia-studio-render.cfg .\models\Cissia-Animations.glb
+```
+
+Pass `--pcm` instead of a file to stream mono 16 kHz 16-bit PCM through stdin.
+
+## ZZZ Studio pose tools
+
+- **Exact export override:** `python .\tools\patch_zzz_exact_export.py --refresh` adds a **JSON** button to each clip in ZZZ Studio's Animations drawer. It works through Chrome DevTools Local Overrides in `build/zzz-chrome-overrides`. [Chrome Local Overrides](https://developer.chrome.com/docs/devtools/overrides)
+- **Import an Exact export:** `python -B .\tools\import_cissia_exact.py .\models\Cissia-ZZZ.glb maker.json output.glb` converts full-rig samples, including the tail and facial weights, into a GLB. Add `--clip other.json` for more clips and `--hide-items` for clips that park props offscreen. Needs NumPy and SciPy.
+- **Custom tail poses:**
+  1. Save poses in ZZZ Studio's Pro Pose as `Tail @ <seconds>`.
+  2. Run `tools/merge-zzz-tail-poses.js` in the DevTools console on your Animation Maker JSON.
+  3. Apply the result with `python .\tools\apply_zzz_tail.py input.glb idle-tail.json output.glb`.
+
+## Avatar format
+
+Use **glTF 2.0 Binary (`.glb`)**. Separate `.gltf` files work too, with their buffers and images beside them. For best results:
+- Triangle meshes.
+- PNG or JPEG textures.
+- Up to four joint influences per vertex.
+- Clearly named actions.
+- No mesh compression.
+
+The viewer supports skeletal and node animation, morph targets, vertex colors, 32-bit indices, and opaque, alpha-masked and blended materials. [glTF 2.0 specification](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html)
+
+## Project layout
+
+| Path | Contents |
+| --- | --- |
+| `src/main.cpp` | Window, camera, input, playback clock, Studio/Live switching |
+| `src/avatar.*`, `src/cloth_physics.*` | Model import, animation, hair and cloth simulation |
+| `src/renderer.*`, `shaders/` | OpenGL passes and live-editable GLSL |
+| `src/render_settings*` | Render settings, presets and the field list the UI is built from |
+| `src/tuning_panel.*` | Studio state, voice controls and input handling |
+| `src/studio_ui/` | The Studio interface (`studio.cpp`) and its widget library (`bui.cpp`) |
+| `src/desktop_overlay.*` | Live overlay, Corner Peek, thought bubble, microphone overlay |
+| `src/character_profile.*` | Character save and load |
+| `tools/voice_chat.py`, `tools/speech_to_text.py` | Voice session and local recognizers |
+| `tools/play_lipsync.mjs` | DeepSeek chat, Fish Audio speech and lip-sync streaming |
+| `tools/desktop_agent.py`, `tools/mcp_client.mjs`, `tools/coding_delegates.py` | Desktop tools, MCP client, coding-agent delegation |
+| `assets/` | Cesium Man sample (CC BY 4.0, [source](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CesiumMan)) and font licenses |

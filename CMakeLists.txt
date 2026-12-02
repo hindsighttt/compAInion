@@ -88,8 +88,3 @@ add_custom_target(waifu_presets
         "${CMAKE_CURRENT_SOURCE_DIR}/models/cissia-studio-render.cfg"
         "$<TARGET_FILE_DIR:waifu_viewer>/presets")
 add_dependencies(waifu_viewer waifu_presets)
-
-option(WAIFU_BUILD_PROTOTYPES "Build UI prototypes" ON)
-if(WAIFU_BUILD_PROTOTYPES)
-    add_subdirectory(prototypes/studio_ui)
-endif()

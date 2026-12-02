@@ -166,10 +166,9 @@ def provider_keys():
             deepseek = local.read_text(encoding="utf-8-sig").strip()
     fish = os.environ.get("FISH_API_KEY", "").strip()
     if not fish:
-        readme = (PROJECT / "README.md").read_text(encoding="utf-8")
-        match = re.search(r"^Fish Audio test API key is `([^`\r\n]+)`\.", readme, re.MULTILINE)
-        if match:
-            fish = match[1]
+        local = VOICE_DIR / "fish.key"
+        if local.is_file():
+            fish = local.read_text(encoding="utf-8-sig").strip()
     if not deepseek or not fish:
         raise RuntimeError("Set DEEPSEEK_API_KEY and FISH_API_KEY before starting voice chat.")
     return dict(DEEPSEEK_API_KEY=deepseek, FISH_API_KEY=fish)
