@@ -1,0 +1,150 @@
+# Builds the compAInion installer: a per-user Windows setup program that carries its own Python, Node.js and
+# FFmpeg, so the person installing it needs nothing else. The speech model is downloaded on first run.
+#
+#   .\tools\package.ps1 -Version 1.0.0
+#
+# Output: build\package\compAInion-Setup-<version>.exe (and the staged folder in build\package\stage).
+# Needs: Visual Studio C++ tools, Python 3 with Jinja2 and pip, internet access, and Inno Setup 6 (winget install JRSoftware.InnoSetup).
+param(
+    [string]$Version = '0.1.0',
+    [switch]$SkipBuild,        # Reuse build\package\cmake from an earlier run.
+    [switch]$IncludeModels     # Also bundle the character models in models\. Only do this for models you may redistribute.
+)
+
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$project = Split-Path -Parent $PSScriptRoot
+$work = Join-Path $project 'build/package'
+$stage = Join-Path $work 'stage'
+$cache = Join-Path $work 'downloads'
+$pythonVersion = '3.12.8'
+$ffmpegZip = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-lgpl-8.1.zip'
+
+function Step($text) { Write-Host ''; Write-Host "== $text" -ForegroundColor Cyan }
+function Get-File($url, $name) {
+    New-Item -ItemType Directory -Force $cache | Out-Null
+    $path = Join-Path $cache $name
+    if (-not (Test-Path -LiteralPath $path)) {
+        Write-Host "Downloading $name"
+        Invoke-WebRequest -Uri $url -OutFile "$path.part" -UseBasicParsing
+        Move-Item "$path.part" $path
+    }
+    return $path
+}
+function Find-Cmake {
+    $vs = Get-ChildItem "${env:ProgramFiles}\Microsoft Visual Studio\*\*\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" -ErrorAction SilentlyContinue |
+        Sort-Object FullName -Descending | Select-Object -First 1
+    if ($vs) { return $vs.FullName }
+    return (Get-Command cmake -ErrorAction Stop).Source
+}
+function Find-Inno {
+    foreach ($candidate in @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "${env:ProgramFiles}\Inno Setup 6\ISCC.exe",
+                             "${env:LOCALAPPDATA}\Programs\Inno Setup 6\ISCC.exe")) {
+        if (Test-Path -LiteralPath $candidate) { return $candidate }
+    }
+    return $null
+}
+
+# 1. Build compAInion in its own folder, so a running development copy never blocks the link step.
+$cmake = Find-Cmake
+$out = Join-Path $work 'cmake'
+if (-not $SkipBuild) {
+    Step 'Building compAInion (Release)'
+    & $cmake -S $project -B $out
+    if ($LASTEXITCODE) { throw 'CMake configure failed.' }
+    & $cmake --build $out --config Release --parallel --target waifu_viewer
+    if ($LASTEXITCODE) { throw 'Build failed.' }
+}
+$release = Join-Path $out 'Release'
+if (-not (Test-Path (Join-Path $release 'compAInion.exe'))) { throw "Missing $release\compAInion.exe" }
+
+# 2. Stage the application in the same layout the source checkout uses (build\Release, tools, runtime).
+Step 'Staging files'
+if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+$app = New-Item -ItemType Directory -Force (Join-Path $stage 'build/Release')
+robocopy $release $app /E /NFL /NDL /NJH /NJS /XF *.lib *.exp *.pdb *.ilk waifu_viewer*.exe *_previous_* /XD CMakeFiles | Out-Null
+if ($LASTEXITCODE -ge 8) { throw 'Copying the build output failed.' }
+$tools = New-Item -ItemType Directory -Force (Join-Path $stage 'tools')
+Get-ChildItem (Join-Path $project 'tools') -File |
+    Where-Object { $_.Extension -in '.py', '.mjs', '.txt' -and $_.Name -notmatch '^(test_|apply_|import_|patch_|merge-|zzz_)' } |
+    Copy-Item -Destination $tools
+# play_lipsync.mjs imports desktop_agent.mjs and mcp_client.mjs from its own folder (build\Release) as well.
+# voice_chat.py reads the prompts from the install root; the viewer's copies stay in build\Release.
+foreach ($file in 'cissia-system-prompt.txt', 'cissia-operating-prompt.txt') {
+    Copy-Item (Join-Path $project $file) $stage
+}
+if ($IncludeModels) {
+    Copy-Item (Join-Path $project 'models') (Join-Path $stage 'models') -Recurse
+} else {
+    Write-Host 'Not bundling models\ (use -IncludeModels only for models you are allowed to redistribute).' -ForegroundColor Yellow
+}
+Copy-Item (Join-Path $project 'README.md') $stage
+
+# 3. Python: the embeddable distribution plus the pinned packages.
+Step "Bundling Python $pythonVersion"
+$python = New-Item -ItemType Directory -Force (Join-Path $stage 'runtime/python')
+$zip = Get-File "https://www.python.org/ftp/python/$pythonVersion/python-$pythonVersion-embed-amd64.zip" "python-$pythonVersion-embed-amd64.zip"
+Expand-Archive -LiteralPath $zip -DestinationPath $python -Force
+$short = ($pythonVersion -split '\.')[0..1] -join ''
+$shortDotted = ($pythonVersion -split '\.')[0..1] -join '.'
+# The _pth file replaces the normal search path: add the tools folder (scripts import each other) and site-packages.
+@("python$short.zip", '.', '../../tools', 'Lib/site-packages', 'import site') | Set-Content (Join-Path $python "python$short._pth") -Encoding ascii
+$packages = Join-Path $python 'Lib/site-packages'
+python -m pip install --disable-pip-version-check --no-compile --only-binary=:all: --platform win_amd64 `
+    --python-version $shortDotted --implementation cp --target $packages `
+    -r (Join-Path $PSScriptRoot 'requirements-runtime.txt')
+if ($LASTEXITCODE) { throw 'Installing the Python packages failed.' }
+
+# 4. Node.js (latest 22.x LTS).
+Step 'Bundling Node.js'
+$index = Invoke-RestMethod 'https://nodejs.org/dist/index.json'
+$node = $index | Where-Object { $_.version -like 'v22.*' -and $_.files -contains 'win-x64-zip' } | Select-Object -First 1
+$nodeZip = Get-File "https://nodejs.org/dist/$($node.version)/node-$($node.version)-win-x64.zip" "node-$($node.version)-win-x64.zip"
+$nodeTemp = Join-Path $work 'node-extract'
+if (Test-Path $nodeTemp) { Remove-Item -Recurse -Force $nodeTemp }
+Expand-Archive -LiteralPath $nodeZip -DestinationPath $nodeTemp
+$nodeRoot = Get-ChildItem $nodeTemp -Directory | Select-Object -First 1
+$nodeDir = New-Item -ItemType Directory -Force (Join-Path $stage 'runtime/node')
+Copy-Item (Join-Path $nodeRoot.FullName 'node.exe') $nodeDir
+
+# 5. FFmpeg (LGPL build: no GPL-only components, so it can ship alongside a program under any license).
+Step 'Bundling FFmpeg (LGPL)'
+$ffZip = Get-File $ffmpegZip 'ffmpeg-lgpl.zip'
+$ffTemp = Join-Path $work 'ffmpeg-extract'
+if (Test-Path $ffTemp) { Remove-Item -Recurse -Force $ffTemp }
+Expand-Archive -LiteralPath $ffZip -DestinationPath $ffTemp
+$ffRoot = Get-ChildItem $ffTemp -Directory | Select-Object -First 1
+Copy-Item (Join-Path $ffRoot.FullName 'bin/ffmpeg.exe') (Join-Path $stage 'runtime')
+
+# 6. Licenses.
+Step 'Collecting licenses'
+$licenses = New-Item -ItemType Directory -Force (Join-Path $stage 'licenses')
+Copy-Item (Join-Path $project 'licenses/THIRD-PARTY-NOTICES.md') $licenses
+Copy-Item (Join-Path $nodeRoot.FullName 'LICENSE') (Join-Path $licenses 'node-LICENSE')
+Copy-Item (Join-Path $python 'LICENSE.txt') (Join-Path $licenses 'python-LICENSE.txt')
+$ffLicense = Get-ChildItem $ffRoot.FullName -Filter 'LICENSE*' | Select-Object -First 1
+if (-not $ffLicense) { throw 'The FFmpeg download has no license file; refusing to ship it.' }
+Copy-Item $ffLicense.FullName (Join-Path $licenses 'ffmpeg-LICENSE.txt')
+$ffInfo = & (Join-Path $stage 'runtime/ffmpeg.exe') -version | Select-Object -First 12
+if ($ffInfo -match '--enable-(gpl|nonfree)') { throw 'This FFmpeg build is GPL or nonfree. Use an LGPL build.' }
+$ffInfo | Set-Content (Join-Path $licenses 'ffmpeg-build-info.txt') -Encoding utf8
+$packageLicenses = New-Item -ItemType Directory -Force (Join-Path $licenses 'python-packages')
+Get-ChildItem $packages -Directory -Filter '*.dist-info' | ForEach-Object {
+    $name = $_.Name -replace '\.dist-info$', ''
+    $found = Get-ChildItem $_.FullName -Recurse -File | Where-Object { $_.Name -match '^(LICEN[CS]E|COPYING|NOTICE)' }
+    foreach ($file in $found) { Copy-Item $file.FullName (Join-Path $packageLicenses "$name-$($file.Name)") }
+    if (-not $found) { Write-Host "No license file in $name; check its metadata." -ForegroundColor Yellow }
+}
+
+# 7. The installer.
+Step 'Compiling the installer'
+$inno = Find-Inno
+if (-not $inno) {
+    Write-Host "Inno Setup 6 was not found. Install it (winget install JRSoftware.InnoSetup) and run again with -SkipBuild." -ForegroundColor Yellow
+    Write-Host "The staged folder is ready at $stage"
+    exit 2
+}
+& $inno "/DAppVersion=$Version" "/DStageDir=$stage" "/DOutputDir=$work" (Join-Path $PSScriptRoot 'installer.iss')
+if ($LASTEXITCODE) { throw 'Inno Setup failed.' }
+Write-Host ''
+Write-Host "Installer: $(Join-Path $work "compAInion-Setup-$Version.exe")" -ForegroundColor Green

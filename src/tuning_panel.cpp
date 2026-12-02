@@ -202,6 +202,15 @@ VoiceControls::VoiceControls(const std::filesystem::path& directory, std::filesy
     std::ifstream fullAccess(directory / "full-disk-access.txt");
     std::string fullAccessMode;
     fullDiskAccess = fullAccess >> fullAccessMode && fullAccessMode == "on";
+    std::ifstream backgroundMode(directory / "background-control.txt");
+    std::string backgroundText;
+    backgroundControl = backgroundMode >> backgroundText && backgroundText == "on";
+    std::ifstream backgroundList(directory / "background-apps.txt");
+    for (std::string line; std::getline(backgroundList, line);) {
+        while (!line.empty() && std::isspace(static_cast<unsigned char>(line.back()))) line.pop_back();
+        const auto first = line.find_first_not_of(" \t");
+        if (first != std::string::npos && line[first] != '#') backgroundApps.push_back(line.substr(first));
+    }
     // A request left over from an earlier session must not replay on startup.
     std::ifstream request(directory / "animation-request.txt");
     request >> animationRequestId_;
@@ -265,6 +274,46 @@ void VoiceControls::refreshMcp(double now) {
     mcpServers = std::move(rows);
 }
 
+void VoiceControls::refreshScheduled(double now) {
+    if (now < nextScheduledRead_) return;
+    nextScheduledRead_ = now + 2.0;
+    std::ifstream in(settingsFile.parent_path() / "scheduled-tasks.txt");
+    std::vector<ScheduledTask> rows;
+    for (std::string line; std::getline(in, line);) {
+        if (!line.empty() && line.back() == '') line.pop_back();
+        std::vector<std::string> fields;
+        std::size_t start = 0;
+        for (;;) {
+            const auto tab = line.find('	', start);
+            fields.push_back(line.substr(start, tab == std::string::npos ? tab : tab - start));
+            if (tab == std::string::npos) break;
+            start = tab + 1;
+        }
+        if (fields.size() < 5 || fields[0].empty()) continue;
+        rows.push_back({fields[0], fields[2], fields[3], fields[4], fields[1] != "0"});
+    }
+    scheduledTasks = std::move(rows);
+}
+
+void VoiceControls::requestScheduled(const char* action, const std::string& id) {
+    // The id comes from a file; only plain id characters may end up in a request.
+    if (id.empty() || !std::ranges::all_of(id, [](unsigned char c) { return std::isalnum(c) != 0; })) return;
+    const auto directory = settingsFile.parent_path() / "scheduled-requests";
+    std::filesystem::create_directories(directory);
+    const auto stamp = std::chrono::system_clock::now().time_since_epoch().count();
+    writeVoiceControl(directory / (std::to_string(stamp) + ".txt"), [&](auto& out) {
+        out << action << ' ' << id << "\n";
+    });
+    // Show the change at once; the chat process confirms it in the next mirror.
+    for (auto it = scheduledTasks.begin(); it != scheduledTasks.end(); ++it) {
+        if (it->id != id) continue;
+        if (std::string_view(action) == "delete") scheduledTasks.erase(it);
+        else it->enabled = std::string_view(action) == "resume";
+        break;
+    }
+    nextScheduledRead_ += 3.0; // Keep the mirror from overwriting this until the chat process has acted.
+}
+
 void VoiceControls::setMcpServer(std::size_t index, bool enabled, bool autoApprove) {
     if (index >= mcpServers.size()) return;
     mcpServers[index].enabled = enabled;
@@ -318,6 +367,63 @@ void VoiceControls::setFullDiskAccess(bool enabled) {
         out << (enabled ? "on" : "off") << '\n';
     });
     fullDiskAccess = enabled;
+}
+
+void VoiceControls::setBackgroundControl(bool enabled) {
+    writeVoiceControl(settingsFile.parent_path() / "background-control.txt", [&](auto& out) {
+        out << (enabled ? "on" : "off") << '\n';
+    });
+    backgroundControl = enabled;
+}
+
+void VoiceControls::setBackgroundApps(std::vector<std::string> apps) {
+    std::ranges::sort(apps);
+    apps.erase(std::unique(apps.begin(), apps.end()), apps.end());
+    writeVoiceControl(settingsFile.parent_path() / "background-apps.txt", [&](auto& out) {
+        for (const auto& app : apps) out << app << '\n';
+    });
+    backgroundApps = std::move(apps);
+    std::erase_if(runningApps, [&](const auto& app) { return std::ranges::find(backgroundApps, app) != backgroundApps.end(); });
+}
+
+void VoiceControls::refreshRunningApps(double now) {
+    if (now < nextAppsRead_) return;
+    nextAppsRead_ = now + 3.0;
+    std::vector<std::string> apps;
+#ifdef _WIN32
+    struct Scan {
+        std::vector<std::string>* apps;
+        DWORD self;
+    } scan{&apps, GetCurrentProcessId()};
+    EnumWindows([](HWND window, LPARAM data) -> BOOL {
+        auto& scan = *reinterpret_cast<Scan*>(data);
+        if (!IsWindowVisible(window) || GetWindow(window, GW_OWNER) || GetWindowTextLengthW(window) == 0 ||
+            (GetWindowLongW(window, GWL_EXSTYLE) & WS_EX_TOOLWINDOW)) return TRUE;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(window, &pid);
+        if (pid == scan.self) return TRUE;
+        HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (!process) return TRUE;
+        wchar_t path[MAX_PATH];
+        DWORD size = MAX_PATH;
+        if (QueryFullProcessImageNameW(process, 0, path, &size)) {
+            const std::wstring full(path, size);
+            const std::wstring name = full.substr(full.find_last_of(L"\\/") + 1);
+            std::string narrow;
+            for (const wchar_t ch : name) {
+                if (ch > 127) { narrow.clear(); break; }   // keep the list plain ASCII, as the allowlist file is
+                narrow += static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            }
+            if (!narrow.empty()) scan.apps->push_back(std::move(narrow));
+        }
+        CloseHandle(process);
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&scan));
+#endif
+    std::ranges::sort(apps);
+    apps.erase(std::unique(apps.begin(), apps.end()), apps.end());
+    std::erase_if(apps, [&](const auto& app) { return std::ranges::find(backgroundApps, app) != backgroundApps.end(); });
+    runningApps = std::move(apps);
 }
 
 void VoiceControls::save() const {

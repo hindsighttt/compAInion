@@ -1,0 +1,6 @@
+# Python packages the installer bundles into runtime\python. Parakeet is the only speech engine shipped;
+# faster-whisper (Whisper engines) stays a development-only option installed by setup_speech_to_text.ps1.
+numpy>=2,<3
+sherpa-onnx>=1.12,<2
+sounddevice>=0.5,<1
+comtypes>=1.4,<2

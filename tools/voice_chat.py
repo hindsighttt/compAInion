@@ -15,6 +15,8 @@ from typing import NamedTuple
 
 from coding_delegates import AGENTS, command_prefix
 from desktop_agent import DesktopTools
+from model_setup import ensure_speech_models
+from scheduled_tasks import describe_schedule
 from speech_to_text import CORNER_PEEK_TALK_MODE, ENGINES, MODEL_DIR, RATE, listen
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -22,6 +24,7 @@ VOICE_DIR = PROJECT / "build" / "voice-chat"
 SYSTEM_PROMPT = PROJECT / "cissia-system-prompt.txt"
 # How compAInion works (speech rules, tools, settings). Added after her personality on every turn.
 OPERATING_PROMPT = PROJECT / "cissia-operating-prompt.txt"
+RELEASE = PROJECT / "build" / "Release"
 
 
 class VoiceSettings(NamedTuple):
@@ -170,8 +173,20 @@ def provider_keys():
         if local.is_file():
             fish = local.read_text(encoding="utf-8-sig").strip()
     if not deepseek or not fish:
-        raise RuntimeError("Set DEEPSEEK_API_KEY and FISH_API_KEY before starting voice chat.")
+        raise RuntimeError("Missing API keys. Save your DeepSeek key as build\\voice-chat\\deepseek.key and your Fish Audio key as "
+                           "fish.key in the compAInion folder (or set DEEPSEEK_API_KEY and FISH_API_KEY), then start again.")
     return dict(DEEPSEEK_API_KEY=deepseek, FISH_API_KEY=fish)
+
+
+def first_file(*candidates):
+    """The first file that exists. An installer without the character models falls back to the bundled sample."""
+    return next((path for path in candidates if path.is_file()), candidates[0])
+
+
+def bundled_runtime(name):
+    """A program shipped in the installer's runtime folder, or the bare name to find on PATH in a dev checkout."""
+    path = PROJECT / "runtime" / name
+    return str(path) if path.is_file() else Path(name).stem
 
 
 def run(args):
@@ -212,10 +227,11 @@ def run_session(args, session_directory):
             raise RuntimeError("The requested microphone does not support 16 kHz mono input.")
         settings = read_voice_settings()._replace(device=args.device)
         (VOICE_DIR / "controls.cfg").write_text(" ".join(map(str, settings)) + "\n", encoding="utf-8")
-    command = ["node", str(launcher), "--deepseek-chat", "--settings",
-               str(PROJECT / "models" / "cissia-studio-render.cfg"),
+    command = [bundled_runtime("node/node.exe"), str(launcher), "--deepseek-chat", "--settings",
+               str(first_file(PROJECT / "models" / "cissia-studio-render.cfg",
+                              RELEASE / "presets" / "cissia-studio-render.cfg")),
                "--voice-controls", str(VOICE_DIR),
-               str(PROJECT / "models" / "Cissia-Animations.glb")]
+               str(first_file(PROJECT / "models" / "Cissia-Animations.glb", RELEASE / "assets" / "CesiumMan.glb"))]
     if args.live:
         command.append("--live")
     keys = provider_keys()
@@ -223,6 +239,7 @@ def run_session(args, session_directory):
                    "WAIFU_OPERATING_PROMPT_FILE": str(OPERATING_PROMPT),
                    "WAIFU_RESTORE_CHARACTER": "1" if prompt_file == SYSTEM_PROMPT else "0"}
     environment.pop("WAIFU_VIEWER_EXECUTABLE", None)
+    environment["WAIFU_FFMPEG"] = bundled_runtime("ffmpeg.exe")
     if viewer is not None:
         environment["WAIFU_VIEWER_EXECUTABLE"] = str(viewer)
     environment.pop("WAIFU_DESKTOP_PERMISSION_FILE", None)
@@ -239,7 +256,8 @@ def run_session(args, session_directory):
                                on_agent_finished=finished_agents.put,
                                screen_allowed=lambda: bool(read_voice_settings().screen_access),
                                clipboard_allowed=lambda: bool(read_voice_settings().clipboard_access),
-                               full_access=lambda: full_disk_access(VOICE_DIR / "full-disk-access.txt"))
+                               full_access=lambda: full_disk_access(VOICE_DIR / "full-disk-access.txt"),
+                               background_allowed=lambda: full_disk_access(VOICE_DIR / "background-control.txt"))
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           encoding="utf-8", text=True, env=environment) as chat:
         def send(event):
@@ -249,17 +267,23 @@ def run_session(args, session_directory):
             except BrokenPipeError as error:
                 raise RuntimeError("compAInion closed.") from error
 
-        def turn(text, agent_report=None):
-            if agent_report:
+        def turn(text, agent_report=None, scheduled=None):
+            if scheduled:
+                print(f"[Scheduled task: {scheduled['name']}]", flush=True)
+            elif agent_report:
                 outcome = "finished" if agent_report.get("ok") else "failed"
                 print(f"[{AGENTS.get(agent_report.get('agent'), 'Agent')} {outcome}: run "
                       f"{agent_report.get('run_id')}]", flush=True)
             else:
                 print(f"You: {text}", flush=True)
-            set_voice_status("Reading agent report" if agent_report else "Waiting for DeepSeek")
+            set_voice_status("Running scheduled task" if scheduled
+                             else "Reading agent report" if agent_report else "Waiting for DeepSeek")
             settings = read_voice_settings()
             send({
                 "text": text, "agentReport": agent_report,
+                "scheduledTask": {"name": scheduled["name"], "prompt": scheduled["prompt"],
+                                  "when": describe_schedule(scheduled["schedule"]),
+                                  "actions": scheduled.get("actions", False)} if scheduled else None,
                 "replyDelayMs": max(0, min(3000, settings.delay_ms)),
                 "bufferReply": bool(settings.buffer_reply),
                 "fishModel": settings.fish_model,
@@ -306,15 +330,22 @@ def run_session(args, session_directory):
                 try:
                     report = finished_agents.get_nowait()
                 except Empty:
-                    return None
+                    break
                 if claim(report):
                     return lambda: turn(None, report)
+            # Agent reports go first. A due scheduled task runs when she is idle, never over the user speaking.
+            # due() saves the next run before returning, so a failed turn is not retried on every idle tick.
+            task = desktop.scheduler.due() if desktop else None
+            return (lambda: turn(None, scheduled=task)) if task else None
 
         def listen_status(state):
             if state in ("Listening", "Waiting for talk key", "Waiting for Corner Peek") and desktop and desktop.delegates.active():
                 state = "Waiting for coding agent"
             set_voice_status(state)
 
+        if desktop and not args.text:
+            # Runs that came due while compAInion was closed: recent ones still happen, old ones wait for the next slot.
+            desktop.scheduler.skip_missed()
         try:
             if args.text:
                 try:
@@ -333,6 +364,11 @@ def run_session(args, session_directory):
                     return 0 if ok else 1
                 finally:
                     set_voice_status("Ready")
+            if args.engine == "parakeet":
+                # First run: fetch the speech model now that Studio is open to show the progress.
+                ensure_speech_models(args.models, set_voice_status, lambda: chat.poll() is not None)
+                set_voice_status("Ready")
+
             def input_controls():
                 settings = read_voice_settings()
                 device = settings.device if settings.device in microphones else None

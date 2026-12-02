@@ -61,6 +61,15 @@ struct VoiceControls : CharacterVoice {
     void refreshMcp(double now);
     void setMcpServer(std::size_t index, bool enabled, bool autoApprove);
     [[nodiscard]] std::filesystem::path mcpConfigPath() const;
+    // Scheduled tasks she runs by herself. The chat process mirrors them to scheduled-tasks.txt (tab separated:
+    // id, enabled, next run, schedule, name); changes go back as one-line files in scheduled-requests/.
+    struct ScheduledTask {
+        std::string id, nextRun, when, name;
+        bool enabled = true;
+    };
+    void refreshScheduled(double now);
+    void requestScheduled(const char* action, const std::string& id);
+    std::vector<ScheduledTask> scheduledTasks;
     bool mcpEnabled = false;
     std::vector<McpServer> mcpServers;
     void updateHotkeys(GLFWwindow* window, bool typing, bool live, std::optional<bool> cornerListening = std::nullopt);
@@ -84,6 +93,16 @@ struct VoiceControls : CharacterVoice {
     // Off unless turned on; saved to full-disk-access.txt and read by the tools on every call.
     bool fullDiskAccess = false;
     void setFullDiskAccess(bool enabled);
+    // Lets her click, type and scroll in the apps listed below without moving the user's mouse or taking focus.
+    // Off unless turned on; saved to background-control.txt, with the allowed programs (for example notepad.exe)
+    // one per line in background-apps.txt. The tools read both on every call.
+    bool backgroundControl = false;
+    std::vector<std::string> backgroundApps;
+    // Programs that have a visible window right now, for the picker. Refreshed every few seconds.
+    std::vector<std::string> runningApps;
+    void setBackgroundControl(bool enabled);
+    void setBackgroundApps(std::vector<std::string> apps);
+    void refreshRunningApps(double now);
     bool microphoneOverlay = true;
     std::array<char, 65> fishVoiceDraft{};
     int talkMode = 0;
@@ -120,6 +139,8 @@ private:
     Shortcut previousMuteShortcut_;
     double nextStatusSample_ = 0.0;
     double nextMcpRead_ = 0.0;
+    double nextAppsRead_ = 0.0;
+    double nextScheduledRead_ = 0.0;
     std::string status_ = "Starting";
 };
 

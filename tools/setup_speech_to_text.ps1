@@ -42,7 +42,7 @@ if (-not (Test-Path -LiteralPath $runtime)) {
     & python -m venv $venv
     if ($LASTEXITCODE -ne 0) { throw 'Could not create the speech-to-text Python environment.' }
 }
-& $runtime -m pip install --disable-pip-version-check 'faster-whisper==1.2.1' 'sherpa-onnx>=1.12,<2' 'sounddevice>=0.5,<1'
+& $runtime -m pip install --disable-pip-version-check 'faster-whisper==1.2.1' 'sherpa-onnx>=1.12,<2' 'sounddevice>=0.5,<1' 'comtypes>=1.4,<2'
 if ($LASTEXITCODE -ne 0) { throw 'Could not install the speech-to-text dependencies.' }
 
 if ($Engine -in 'parakeet', 'whisper', 'whisper-base', 'all') {

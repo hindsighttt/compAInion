@@ -185,7 +185,10 @@ int startVoiceSession(const fs::path& executable, bool startup = false) {
     }
     if (project.empty()) project = pathFromUtf8(WAIFU_SYSTEM_PROMPT_PATH).parent_path();
 
-    const auto python = project / "build" / "stt-venv" / "Scripts" / "python.exe";
+    // The installer ships its own Python; a source checkout uses the virtual environment Setup.cmd creates.
+    const auto bundledPython = project / "runtime" / "python" / "python.exe";
+    const auto python = fs::is_regular_file(bundledPython) ? bundledPython
+                                                          : project / "build" / "stt-venv" / "Scripts" / "python.exe";
     const auto script = project / launcher;
     if (!fs::is_regular_file(python) || !fs::is_regular_file(script)) {
         return fail(L"Voice chat isn't set up yet. Run \"Setup.cmd\" in the compAInion folder once, "

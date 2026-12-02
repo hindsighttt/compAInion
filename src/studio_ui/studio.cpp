@@ -579,6 +579,61 @@ struct StudioUi {
                       "Coding agents stay in the workspace. Approvals follow Permissions. Takes effect immediately.");
             if (voice->fullDiskAccess)
                 bui::propNote("Her file tools can read and edit files anywhere on this computer.", theme::warning);
+            if (bool on = voice->backgroundControl; bui::propCheck("Let her use apps in the background", &on))
+                guarded(t, [&] { voice->setBackgroundControl(on); });
+            bui::hint("She can read, click, type and scroll in the apps listed below while you work in other windows. "
+                      "It never moves your mouse or takes your keyboard, and she can't touch apps not on the list. "
+                      "Approvals follow Permissions. Takes effect immediately.");
+            if (voice->backgroundControl)
+                bui::propNote("She can operate the apps below. Pages and documents can contain text meant to steer "
+                              "her, so only add apps you are happy for her to use.", theme::warning);
+            const auto allowed = voice->backgroundApps;
+            for (std::size_t i = 0; i < allowed.size(); ++i) {
+                ImGui::PushID(static_cast<int>(i) + 5000);
+                bui::propInfo("Allowed app", allowed[i].c_str());
+                if (bui::propButtons("Remove")) {
+                    guarded(t, [&] {
+                        auto apps = voice->backgroundApps;
+                        std::erase(apps, allowed[i]);
+                        voice->setBackgroundApps(std::move(apps));
+                    });
+                }
+                ImGui::PopID();
+            }
+            if (allowed.empty()) bui::propNote("No apps allowed yet. Open the app, then pick it below.");
+            voice->refreshRunningApps(ImGui::GetTime());
+            std::vector<const char*> choices{"Choose an open app..."};
+            for (const auto& app : voice->runningApps) choices.push_back(app.c_str());
+            int choice = 0;
+            if (bui::propEnum("Add app", &choice, choices.data(), static_cast<int>(choices.size())) && choice > 0) {
+                const std::string picked = voice->runningApps[static_cast<std::size_t>(choice) - 1];
+                guarded(t, [&] {
+                    auto apps = voice->backgroundApps;
+                    apps.push_back(picked);
+                    voice->setBackgroundApps(std::move(apps));
+                });
+            }
+        }
+        bui::endPanel();
+
+        if (bui::beginPanel("Scheduled Tasks", false)) {
+            voice->refreshScheduled(ImGui::GetTime());
+            bui::hint("Things she does by herself on a schedule while compAInion is open, then tells you the result "
+                      "out loud. Ask her to set one up, for example \"every morning at nine, tell me the news\". "
+                      "Pausing or deleting takes effect within a couple of seconds while voice chat is running.");
+            const auto tasks = voice->scheduledTasks;
+            for (std::size_t i = 0; i < tasks.size(); ++i) {
+                ImGui::PushID(static_cast<int>(i) + 7000);
+                bui::propInfo(tasks[i].name.c_str(), tasks[i].when.c_str());
+                const std::string next = !tasks[i].enabled ? "Paused" : tasks[i].nextRun.empty() ? "Finished" : tasks[i].nextRun;
+                bui::propInfo("Next run", next.c_str());
+                int pressed = 0;
+                if (bui::propButtons(tasks[i].enabled ? "Pause" : "Resume", "Delete", nullptr, &pressed)) {
+                    guarded(t, [&] { voice->requestScheduled(pressed == 1 ? "delete" : tasks[i].enabled ? "pause" : "resume", tasks[i].id); });
+                }
+                ImGui::PopID();
+            }
+            if (tasks.empty()) bui::propNote("No scheduled tasks yet. Ask her to schedule one by voice.");
         }
         bui::endPanel();
 

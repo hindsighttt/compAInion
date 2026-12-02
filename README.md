@@ -22,16 +22,15 @@ compAInion is a real-time desktop companion. A toon-shaded 3D character renders 
 
 ## Install from a release
 
-You need Windows 10 or 11 (64-bit) with an OpenGL 3.3 graphics driver, a microphone, and an internet connection for the first setup.
+You need Windows 10 or 11 (64-bit) with an OpenGL 3.3 graphics driver, a microphone, and an internet connection for the first launch.
 
-1. Install [Python 3.10+](https://www.python.org/downloads/windows/) (tick **Add python.exe to PATH**) and [Node.js 20+ LTS](https://nodejs.org).
-2. Download `compAInion-<version>-windows-x64.zip` from the release and extract the whole folder, for example to `C:\compAInion`. Keep the folder structure as it is.
-3. Double-click **Setup.cmd** once. It:
-   - Checks Python and Node.js.
-   - Installs local speech-to-text (Parakeet, about 650 MB).
-   - Asks for your DeepSeek and Fish Audio API keys and saves them only on this PC.
-   - Offers a desktop shortcut.
-4. Double-click **build\Release\compAInion.exe**, or the desktop shortcut. Studio opens with Cissia and starts listening.
+1. Download `compAInion-Setup-<version>.exe` from the release and run it. It installs for your user only (no administrator prompt) and includes its own Python, Node.js and FFmpeg, so there is nothing else to install.
+2. The installer asks for your DeepSeek and Fish Audio API keys and saves them only on this PC. You can skip this and add them later (see [API keys](#api-keys)).
+3. Start compAInion from the Start menu. On the first launch it downloads the Parakeet speech model (about 650 MB) and shows the progress in Studio; after that it starts offline-ready and listening.
+
+Licenses for everything bundled are in the `licenses` folder of the install and in `licenses/THIRD-PARTY-NOTICES.md`.
+
+Running from a source checkout instead? Install [Python 3.10+](https://www.python.org/downloads/windows/) (tick **Add python.exe to PATH**) and [Node.js 20+ LTS](https://nodejs.org), double-click **Setup.cmd** once (it installs speech-to-text, asks for the keys and offers a shortcut), then run `build\Release\compAInion.exe`. To build the installer yourself, run `.\tools\package.ps1 -Version 1.0.0` (needs Visual Studio C++ tools, Python with Jinja2, and Inno Setup 6). It does not bundle `models\` unless you pass `-IncludeModels`, so only do that for models you are allowed to redistribute.
 
 No console window appears. Talk to her with your push-to-talk key (**V** by default, set under **Properties → Microphone**), or switch **Mic Mode** to **Always**. Click **Go Live** in the top bar to put her on your desktop, and press **Ctrl+Shift+F4** to come back.
 

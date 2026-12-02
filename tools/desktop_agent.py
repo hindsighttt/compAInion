@@ -18,6 +18,7 @@ from desktop_process import run_process
 from web_tools import WebTools
 from screen_tools import ScreenTools
 from clipboard_tools import read_clipboard
+from scheduled_tasks import ScheduledTasks, describe_schedule, next_run, normalize_schedule
 
 
 TEXT_LIMIT = 1024 * 1024
@@ -54,7 +55,8 @@ def windows_approval(summary, cancelled):
 
 class DesktopTools:
     def __init__(self, workspace, log, credentials=(), approval=windows_approval, auto_approve=None,
-                 on_agent_finished=None, screen_allowed=None, clipboard_allowed=None, full_access=None):
+                 on_agent_finished=None, screen_allowed=None, clipboard_allowed=None, full_access=None,
+                 background_allowed=None):
         self.workspace = Path(workspace).resolve(strict=True)
         if not self.workspace.is_dir():
             raise ValueError("The desktop-agent workspace must be a folder")
@@ -92,6 +94,109 @@ class DesktopTools:
         self.clipboard_file = log.parent / "clipboard-image.png"
         self.handlers["read_clipboard"] = self.read_clipboard
         self.handlers["mcp_approval"] = self.mcp_approval
+        # Recurring tasks she runs by herself and then reports on. voice_chat.py polls scheduler.due() while idle.
+        self.scheduler = ScheduledTasks(log.parent / "scheduled-tasks.json")
+        self.handlers.update({"schedule_task": self.schedule_task, "list_scheduled_tasks": self.list_scheduled_tasks,
+                              "cancel_scheduled_task": self.cancel_scheduled_task,
+                              "pause_scheduled_task": self.pause_scheduled_task})
+        # Background control of allowlisted apps: UI Automation and posted messages, never the real cursor.
+        # Off unless the user turns on "Let her use apps in the background"; the allowlist is the list of apps
+        # they picked (background-apps.txt, one program per line). Both are read on every call.
+        self.background = None
+        self.background_allowed = background_allowed or (lambda: False)
+        self.background_apps_file = log.parent / "background-apps.txt"
+        self.handlers.update({"background_windows": self.background_windows, "background_look": self.background_look,
+                              "background_click": self.background_click, "background_type": self.background_type,
+                              "background_key": self.background_key, "background_scroll": self.background_scroll})
+
+    @staticmethod
+    def task_summary(task):
+        return {"id": task["id"], "name": task["name"], "when": describe_schedule(task["schedule"]),
+                "enabled": task["enabled"], "next_run": task["next_run"], "last_run": task["last_run"],
+                "can_act": task.get("actions", False)}
+
+    def schedule_task(self, confirm, _cancel, prompt, name="", every_minutes=None, daily_at=None, days=None,
+                      once_at=None, actions=False):
+        schedule = {key: value for key, value in (("every_minutes", every_minutes), ("daily_at", daily_at),
+                                                  ("days", days), ("once_at", once_at)) if value is not None}
+        # Check everything first so the user is never asked to approve a task that would be refused.
+        normalized = normalize_schedule(schedule)
+        if next_run(normalized, self.scheduler.now()) is None:
+            raise ValueError("That time has already passed")
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ValueError("Say what the task should do")
+        wording = "\nIt may also change files and run commands (each still needs approval unless automatic mode is on)." \
+            if actions is True else ""
+        if not confirm(f"Let Cissia run this {describe_schedule(normalized)} while compAInion is open?{wording}\n\n"
+                       f"{prompt.strip()[:600]}"):
+            return {"error": "User declined this action", "approved": False}
+        return {"task": self.task_summary(self.scheduler.add(name, prompt, normalized, actions)), "approved": True}
+
+    def list_scheduled_tasks(self, _confirm, _cancel):
+        return {"tasks": [self.task_summary(task) for task in self.scheduler.list()]}
+
+    def cancel_scheduled_task(self, _confirm, _cancel, id):
+        self.scheduler.remove(id)
+        return {"cancelled": id}
+
+    def pause_scheduled_task(self, _confirm, _cancel, id, paused=True):
+        return {"task": self.task_summary(self.scheduler.set_enabled(id, paused is not True))}
+
+    def background_input(self):
+        if self.background is None:
+            from agent_cursor import AgentCursor
+            from background_input import BackgroundInput
+            self.background = BackgroundInput(self.background_apps_file, AgentCursor(), self.background_allowed)
+        return self.background
+
+    def background_windows(self, _confirm, _cancel):
+        apps = self.background_input().allowed_apps()
+        if not apps:
+            raise ValueError("No apps are allowed for background control. The user can add apps under "
+                             "\"Let her use apps in the background\" in settings.")
+        from screen_tools import top_windows, window_text, process_name
+        return {"allowed_apps": sorted(apps),
+                "windows": [{"title": window_text(hwnd)[:200], "app": process_name(hwnd)}
+                            for hwnd in top_windows() if process_name(hwnd).lower() in apps]}
+
+    def background_look(self, _confirm, _cancel, window):
+        return self.background_input().list_controls(window)
+
+    def background_click(self, confirm, _cancel, control, reason=""):
+        background = self.background_input()
+        name = self.control_name(background, control)
+        if not confirm(f"Let Cissia click \"{name}\" in the background?\n{str(reason)[:300]}"):
+            return {"error": "User declined this action", "approved": False}
+        return {**background.click(control), "approved": True}
+
+    def background_type(self, confirm, _cancel, control, text, replace=True, submit=False):
+        background = self.background_input()
+        name = self.control_name(background, control)
+        if not isinstance(text, str):
+            raise ValueError("Text must be a string")
+        ending = "\nThen she presses Enter." if submit is True else ""
+        if not confirm(f"Let Cissia type into \"{name}\" in the background?{ending}\n\n{text[:600]}"):
+            return {"error": "User declined this action", "approved": False}
+        return {**background.type_text(control, text, replace is not False, submit is True), "approved": True}
+
+    def background_key(self, confirm, _cancel, window, key):
+        background = self.background_input()
+        if not confirm(f"Let Cissia press \"{key}\" in \"{window}\"?\nThe window comes forward for a split "
+                       f"second so the app accepts the key, then your window gets focus back."):
+            return {"error": "User declined this action", "approved": False}
+        return {**background.press_key(window, key), "approved": True}
+
+    def background_scroll(self, confirm, _cancel, control, amount):
+        background = self.background_input()
+        name = self.control_name(background, control)
+        if not confirm(f"Let Cissia scroll \"{name}\" by {amount} in the background?"):
+            return {"error": "User declined this action", "approved": False}
+        return {**background.scroll(control, amount), "approved": True}
+
+    @staticmethod
+    def control_name(background, control):
+        element, _ = background.element(control)
+        return (element.CurrentName or "control")[:120]
 
     def mcp_approval(self, confirm, cancel, summary="", force=False):
         # Asks before an MCP server call or a change to her MCP config. Adding or removing a server (force)

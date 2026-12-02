@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { Processor } from "./headaudio/modules/processor.mjs";
 import { Training } from "./headaudio/modules/training.mjs";
 import { RECORD_LEN } from "./headaudio/modules/parameters.mjs";
-import { desktopTools, runDesktopTurn } from "./desktop_agent.mjs";
+import { actionToolNames, desktopTools, runDesktopTurn, schedulingToolNames } from "./desktop_agent.mjs";
 import { McpManager, defaultMcpConfigPath, mcpManagementTools } from "./mcp_client.mjs";
 
 const fishSampleRate = 44100;
@@ -405,7 +405,7 @@ async function main() {
             }
             console.log("Fish Audio accepted the Cissia voice request. Streaming 44.1 kHz PCM into compAInion.");
         } else if (input !== "--pcm") {
-            decoder = spawn("ffmpeg", ["-nostdin", "-v", "error", "-i", input, "-vn",
+            decoder = spawn(process.env.WAIFU_FFMPEG || "ffmpeg", ["-nostdin", "-v", "error", "-i", input, "-vn",
                 "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1"],
                 { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
             decoder.stderr.setEncoding("utf8").on("data", chunk => {
@@ -976,7 +976,18 @@ async function runChat(viewer, viewerClosed, fishKey, deepseekKey, signal, readP
                     if (runId) reportedRuns.add(runId);
                 }
                 const operating = parseOperatingPrompt(await readOperatingPrompt());
-                const text = agentReport ? describeAgentReport(agentReport, operating) : command?.text?.trim();
+                // A due scheduled task: she does it with tools (no one is waiting), then speaks the summary.
+                const scheduled = !agentReport && command?.scheduledTask && typeof command.scheduledTask === "object"
+                    && typeof command.scheduledTask.prompt === "string" && command.scheduledTask.prompt.trim()
+                    ? { name: String(command.scheduledTask.name ?? "").slice(0, 80) || "Scheduled task",
+                        prompt: command.scheduledTask.prompt.slice(0, 4000),
+                        when: String(command.scheduledTask.when ?? "on a schedule").slice(0, 80),
+                        actions: command.scheduledTask.actions === true }
+                    : null;
+                const text = agentReport ? describeAgentReport(agentReport, operating)
+                    : scheduled ? operatingSection(operating, "scheduled task",
+                        { name: scheduled.name, when: scheduled.when, task: scheduled.prompt })
+                    : command?.text?.trim();
                 // Long dictation must fit: 40000 characters is roughly 45 minutes of speech.
                 if (!text || (!agentReport && text.length > 40000)) throw new Error("Enter between 1 and 40000 characters");
                 const settings = {
@@ -1048,7 +1059,7 @@ async function runChat(viewer, viewerClosed, fishKey, deepseekKey, signal, readP
                     const animate = animations.length ? [animationTool(animations)] : [];
                     let animated = false;
                     // MCP servers: the master switch and Studio's per-server switches are re-read every turn.
-                    const useMcp = !!mcp && !agentReport;
+                    const useMcp = !!mcp && !agentReport && !scheduled;
                     let mcpOn = false;
                     if (useMcp) {
                         mcpOn = await mcpEnabled(controlsDirectory);
@@ -1066,7 +1077,12 @@ async function runChat(viewer, viewerClosed, fishKey, deepseekKey, signal, readP
                         const answer = await invoke("mcp_approval", { summary, force });
                         return answer?.approved === true;
                     };
+                    // Tools a scheduled run may not use. Checked on every call too, since the model can name a tool
+                    // that was never offered to it.
+                    const withheld = name => scheduled && (schedulingToolNames.has(name) || name === memoryTool.function.name
+                        || (!scheduled.actions && actionToolNames.has(name)));
                     const call = async (name, args) => {
+                        if (withheld(name)) return { error: "This tool is not available during a scheduled task" };
                         if (useMcp && mcpManagementTools.some(tool => tool.function.name === name)) {
                             const result = await mcp.handleManagement(name, args, askMcp);
                             if (mcpOn) {
@@ -1090,7 +1106,8 @@ async function runChat(viewer, viewerClosed, fishKey, deepseekKey, signal, readP
                         if (name === "read_clipboard" && copying.length) return readClipboard(args, operating);
                         return invoke(name, args);
                     };
-                    const baseTools = [...(workspace ? desktopTools : []), memoryTool, ...animate, ...seeing, ...copying];
+                    const baseTools = [...(workspace ? desktopTools : []), memoryTool, ...animate, ...seeing, ...copying]
+                        .filter(tool => !withheld(tool.function.name));
                     const available = [...baseTools, ...mcpTools];
                     if (!agentReport) {
                         context[0] = { ...context[0],
@@ -1111,7 +1128,7 @@ async function runChat(viewer, viewerClosed, fishKey, deepseekKey, signal, readP
                     if (!reply) throw new Error("DeepSeek returned an empty reply");
                     // She sometimes agrees to a pose change ("let me grab a seat") without calling the tool.
                     // When the user's message mentions a pose and nothing moved, give her one chance to act on it.
-                    if (animate.length && !animated && !agentReport && posePattern.test(text)) {
+                    if (animate.length && !animated && !agentReport && !scheduled && posePattern.test(text)) {
                         const check = await complete([...context, { role: "assistant", content: reply },
                             { role: "system", content: operatingSection(operating, "animation check") }], animate);
                         for (const request of check.tool_calls ?? []) {

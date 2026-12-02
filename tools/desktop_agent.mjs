@@ -46,7 +46,39 @@ export const desktopTools = [
     tool("read_agent_report", "Read a saved coding agent report, optionally continuing from next_offset. A run's report is unavailable until its background notification has been delivered; never use this to poll. Reports already delivered are for answering follow-up questions, not for announcing the run again.", {
         run_id: text, offset: integer,
     }, ["run_id"]),
+    tool("schedule_task", "Set up a recurring or one-time task that you will run by yourself while compAInion is open, then report on out loud. Use it when the user asks for something on a schedule, like \"every morning at nine tell me the news\" or \"every 30 minutes check this page\". Give exactly one of every_minutes (5 or more), daily_at (24-hour HH:MM, optionally with days, 0 is Monday and 6 is Sunday) or once_at (local ISO date and time). Write prompt as the full instructions for your future self, since the user will not be there to clarify. Asks the user first. Leave actions false unless the task must change files or run commands.", {
+        prompt: text, name: text, every_minutes: integer, daily_at: text,
+        days: { type: "array", items: integer }, once_at: text, actions: { type: "boolean" },
+    }, ["prompt"]),
+    tool("list_scheduled_tasks", "List the scheduled tasks with their IDs, schedules and next run times.", {}),
+    tool("cancel_scheduled_task", "Permanently delete a scheduled task by ID.", { id: text }, ["id"]),
+    tool("pause_scheduled_task", "Pause a scheduled task by ID, or resume it with paused=false.", {
+        id: text, paused: { type: "boolean" },
+    }, ["id"]),
+    // Background control: works on allowlisted apps only, without moving the user's mouse or taking focus.
+    tool("background_windows", "List the open windows of the apps the user allowed you to operate in the background. Use this first.", {}),
+    tool("background_look", "Read the controls of an allowed window (buttons, text boxes, lists) as numbered items. Ids stay valid until the next background_look.", {
+        window: text,
+    }, ["window"]),
+    tool("background_click", "Click, toggle, select or expand a numbered control in an allowed window, in the background. Asks the user first.", {
+        control: integer, reason: text,
+    }, ["control"]),
+    tool("background_type", "Type text into a numbered text control in an allowed window, in the background. Asks the user first. replace=false appends. submit=true then presses Enter (for example in an address bar or search box).", {
+        control: integer, text, replace: { type: "boolean" }, submit: { type: "boolean" },
+    }, ["control", "text"]),
+    tool("background_key", "Press one key (enter, tab, escape, arrows, or a single character) in an allowed window. The window comes forward for a split second so the app accepts the key, then the user's window gets focus back. Asks the user first.", {
+        window: text, key: text,
+    }, ["window", "key"]),
+    tool("background_scroll", "Scroll a numbered control in an allowed window by whole steps (negative is up), in the background. Asks the user first.", {
+        control: integer, amount: integer,
+    }, ["control", "amount"]),
 ];
+
+// A scheduled run has no user watching and may read untrusted web pages, so it can't schedule more tasks
+// or save her memory, and it only changes things when the task was created with actions on.
+export const schedulingToolNames = new Set(["schedule_task", "list_scheduled_tasks", "cancel_scheduled_task", "pause_scheduled_task"]);
+export const actionToolNames = new Set(["edit_file", "create_file", "run_command", "open_path", "open_app",
+    "delegate_coding_task", "background_click", "background_type", "background_key", "background_scroll"]);
 
 const maxCalls = 32;
 

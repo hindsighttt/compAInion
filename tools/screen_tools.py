@@ -52,7 +52,7 @@ gdi32.SelectObject.restype = wintypes.HGDIOBJ
 kernel32.OpenProcess.restype = wintypes.HANDLE
 
 # compAInion's own windows never show up in her view of the screen.
-OWN_WINDOW_CLASSES = {"WaifuAI.DesktopOverlay", "WaifuAI.MicrophoneOverlay"}
+OWN_WINDOW_CLASSES = {"WaifuAI.DesktopOverlay", "WaifuAI.MicrophoneOverlay", "WaifuAI.AgentCursor"}
 OWN_TITLES = ("compAInion Studio", "compAInion Live", "compAInion Microphone")
 MAX_IMAGE_SIDE = 1600
 WINDOW_LIMIT = 30
