@@ -10,12 +10,23 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 struct GLFWwindow;
 
 namespace waifu {
+
+// Order matches play_lipsync.mjs. Append new models so saved selections keep their index.
+inline constexpr const char* fishModels[]{"S2.1 Pro (Free)", "S2.1 Pro (Paid)", "Drama 3", "S2 Pro", "S1", "S3 Pro"};
+inline constexpr const char* fishQualities[]{"High", "Balanced", "Fast"};
+bool validFishVoice(std::string_view value);
+#ifdef _WIN32
+// Whether "Start with Windows" is registered, and turning it on or off.
+bool startupRegistered(bool refresh);
+void setStartupRegistered(bool enabled);
+#endif
 
 class Avatar;
 class Renderer;
@@ -38,6 +49,20 @@ struct VoiceControls : CharacterVoice {
     void setDuckAmount(int percent);
     bool duckApps = false;
     int duckAmount = 75;
+    // MCP servers: off until turned on. The chat process reads mcp-enabled.txt every turn and reports each
+    // server's state in mcp-status.txt; per-server switches go in mcp-settings.txt.
+    struct McpServer {
+        std::string name, state, message;
+        int tools = 0;
+        bool enabled = true;
+        bool autoApprove = false;
+    };
+    void setMcpEnabled(bool enabled);
+    void refreshMcp(double now);
+    void setMcpServer(std::size_t index, bool enabled, bool autoApprove);
+    [[nodiscard]] std::filesystem::path mcpConfigPath() const;
+    bool mcpEnabled = false;
+    std::vector<McpServer> mcpServers;
     void updateHotkeys(GLFWwindow* window, bool typing, bool live, std::optional<bool> cornerListening = std::nullopt);
     void sampleStatus(double now);
     [[nodiscard]] const std::string& status() const { return status_; }
@@ -94,6 +119,7 @@ private:
     Shortcut previousTalkShortcut_;
     Shortcut previousMuteShortcut_;
     double nextStatusSample_ = 0.0;
+    double nextMcpRead_ = 0.0;
     std::string status_ = "Starting";
 };
 
@@ -163,21 +189,14 @@ public:
     void togglePlayback() { playbackVisible_ = !playbackVisible_; }
 
 private:
-    void drawDockspace(float top, bool resetLayout);
+    friend struct StudioUi; // The Studio interface (studio_ui/studio.cpp) draws from this state.
     enum class GpuMemoryQuery { Unavailable, Dedicated, TexturePool };
 
-    void drawGpuMemory();
-    void drawCharacters();
-    void drawSystemPromptEditor();
+    std::string gpuMemoryLine();
+    void rescaleLayout(float ratio);
     void loadSystemPromptDraft();
     void saveSystemPromptDraft();
-    bool drawShortcutEditor(const char* label, Shortcut& binding, std::span<const Shortcut> conflicts = {},
-                            bool optional = false);
-    bool drawVoiceShortcut(const char* label, VoiceControls& voice, bool talk);
 #ifdef _WIN32
-    void drawDesktopSettings(const VoiceControls* voice);
-    void drawCornerPreview(float maxHeight);
-    void drawShortcutSettings(VoiceControls* voice);
     void saveDesktopDraft(bool startLive, bool saveCornerSettings);
 
     std::filesystem::path desktopSettingsFile_;
@@ -185,6 +204,7 @@ private:
     DesktopPresentation desktopDefaults_;
     DesktopPresentation desktopDraft_;
     std::string desktopSettingsError_;
+    bool startWithWindows_ = false;
     std::optional<CornerPreviewRequest> cornerPreviewRequest_;
     unsigned int cornerPreviewTexture_{};
     std::string cornerPreviewError_;
@@ -239,6 +259,33 @@ private:
     int selectedSection_ = -1;
     int activeSection_ = -1;
     float sectionOpacity_ = 0.0f;
+
+    // Studio interface state.
+    struct UiFrame {
+        RenderSettings* settings = nullptr;
+        RenderView* view = nullptr;
+        Renderer* renderer = nullptr;
+        const Avatar* avatar = nullptr;
+        std::size_t clip = 0;
+        VoiceControls* voice = nullptr;
+        const std::string* modelName = nullptr;
+        AnimationRoles* roles = nullptr;
+    } frame_;
+    int workspace_ = 0;
+    int tab_ = 0;
+    bool resetLayout_ = false;
+    char propertySearch_[64]{};
+    char clipFilter_[64]{};
+    int recordingId_ = -1;
+    bool desktopDraftActive_ = false;
+    std::filesystem::path personalityLoadedFor_;
+    std::string lastStatus_;
+    double statusTime_ = -100.0;
+    std::array<float, 120> frameTimes_{};
+    int frameIndex_ = 0;
+    bool saveAsOpen_ = false;
+    std::optional<std::size_t> clipRequest_;
+    bool clipPlayRequest_ = false;
 };
 
 } // namespace waifu

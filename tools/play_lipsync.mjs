@@ -10,6 +10,7 @@ import { Processor } from "./headaudio/modules/processor.mjs";
 import { Training } from "./headaudio/modules/training.mjs";
 import { RECORD_LEN } from "./headaudio/modules/parameters.mjs";
 import { desktopTools, runDesktopTurn } from "./desktop_agent.mjs";
+import { McpManager, defaultMcpConfigPath, mcpManagementTools } from "./mcp_client.mjs";
 
 const fishSampleRate = 44100;
 // Indexes are saved in controls.cfg; keep this order in sync with tuning_panel.cpp and append new models.
@@ -20,20 +21,23 @@ const fishTestText = "Hi, I'm Cissia. This is my voice and lip sync test. Pick a
 const packagedPrompt = new URL("./cissia-system-prompt.txt", import.meta.url);
 // How WaifuAI works (speech rules, tools, toggles), kept apart from her personality and added after it.
 const packagedOperatingPrompt = new URL("./cissia-operating-prompt.txt", import.meta.url);
+// The personality is user-written and capped like the Studio editor. The operating prompt ships with WaifuAI
+// and grows with its features, so it gets more room.
 const promptByteLimit = 16 * 1024;
+const operatingPromptByteLimit = 64 * 1024;
 
-async function readSystemPrompt(path) {
+async function readSystemPrompt(path, limit = promptByteLimit) {
     const file = await open(path, "r");
     try {
         if (!(await file.stat()).isFile()) throw new Error("Choose a regular text file");
-        const buffer = Buffer.alloc(promptByteLimit + 1);
+        const buffer = Buffer.alloc(limit + 1);
         let length = 0;
         while (length < buffer.length) {
             const { bytesRead } = await file.read(buffer, length, buffer.length - length, null);
             if (!bytesRead) break;
             length += bytesRead;
         }
-        if (length > promptByteLimit) throw new Error("The prompt must be at most 16 KiB");
+        if (length > limit) throw new Error(`The prompt must be at most ${limit / 1024} KiB`);
         const prompt = new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, length)).trim();
         if (!prompt || prompt.includes("\u0000")) throw new Error("The prompt must contain nonempty UTF-8 text");
         return prompt;
@@ -42,17 +46,17 @@ async function readSystemPrompt(path) {
     }
 }
 
-function systemPromptReader(path, fallback = packagedPrompt) {
+function systemPromptReader(path, fallback = packagedPrompt, limit = promptByteLimit) {
     let current;
     let lastError;
     return async () => {
         try {
-            current = await readSystemPrompt(path);
+            current = await readSystemPrompt(path, limit);
             lastError = undefined;
         } catch (error) {
             if (!current) {
                 if (path === fallback) throw error;
-                current = await readSystemPrompt(fallback);
+                current = await readSystemPrompt(fallback, limit);
             }
             if (lastError !== error.message) {
                 lastError = error.message;
@@ -63,30 +67,47 @@ function systemPromptReader(path, fallback = packagedPrompt) {
     };
 }
 
+// How long Fish Audio may take to start answering, and the longest pause allowed while it sends audio.
+// Neither limits how long the reply is: the body is never subject to a total deadline, because playback
+// reads it at speaking speed and a long reply would otherwise be cut off mid-sentence.
+const fishResponseTimeoutMs = 60000;
+const fishIdleTimeoutMs = 30000;
+// Long replies are sent to Fish Audio as several requests of about this many characters, split
+// between sentences, so no single request is huge or slow to generate.
+const speechSegmentCharacters = 600;
+
 async function fishAudio(text, apiKey, settings, signal) {
     const model = fishModels[settings.fishModel] ?? fishModels[0];
     const latency = fishQualities[settings.fishQuality] ?? fishQualities[0];
     const speed = Number.isFinite(settings.fishSpeed) ? Math.max(0.5, Math.min(2.0, settings.fishSpeed)) : 1.0;
     const voice = typeof settings.fishVoiceReference === "string" && /^[a-f0-9]{32}$/i.test(settings.fishVoiceReference)
         ? settings.fishVoiceReference.toLowerCase() : cissiaFishVoice;
-    const response = await fetch("https://api.fish.audio/v1/tts", {
-        method: "POST",
-        headers: {
-            Authorization: `Bearer ${apiKey}`,
-            "Content-Type": "application/json",
-            model,
-        },
-        body: JSON.stringify({
-            text,
-            reference_id: voice,
-            format: "pcm",
-            sample_rate: fishSampleRate,
-            latency,
-            prosody: { speed },
-        }),
-        redirect: "error",
-        signal: AbortSignal.any([signal, AbortSignal.timeout(60000)]),
-    });
+    const responseDeadline = new AbortController();
+    const timer = setTimeout(() => responseDeadline.abort(
+        new DOMException("Fish Audio did not answer in time", "TimeoutError")), fishResponseTimeoutMs);
+    let response;
+    try {
+        response = await fetch("https://api.fish.audio/v1/tts", {
+            method: "POST",
+            headers: {
+                Authorization: `Bearer ${apiKey}`,
+                "Content-Type": "application/json",
+                model,
+            },
+            body: JSON.stringify({
+                text,
+                reference_id: voice,
+                format: "pcm",
+                sample_rate: fishSampleRate,
+                latency,
+                prosody: { speed },
+            }),
+            redirect: "error",
+            signal: AbortSignal.any([signal, responseDeadline.signal]),
+        });
+    } finally {
+        clearTimeout(timer);
+    }
     if (!response.ok || !response.body) {
         await response.body?.cancel();
         if (response.status === 402) throw new Error(`Fish Audio requires Developer API credits for ${model} (HTTP 402)`);
@@ -95,7 +116,135 @@ async function fishAudio(text, apiKey, settings, signal) {
     return Readable.fromWeb(response.body);
 }
 
-async function deepseekCompletion(messages, tools, apiKey, signal) {
+// Splits spoken text into pieces of at most `limit` characters, preferring sentence ends.
+// Bracketed tags such as [happy] are never split. A single word longer than the limit stays whole.
+function splitSpeech(text, limit = speechSegmentCharacters) {
+    const sentences = [];
+    let start = 0;
+    for (let i = 0; i < text.length; ++i) {
+        if (text[i] === "[") {
+            const close = text.indexOf("]", i);
+            if (close > i && !text.slice(i + 1, close).includes("[")) {
+                i = close;
+                continue;
+            }
+        }
+        if (".!?…".includes(text[i]) && (i + 1 === text.length || /\s/.test(text[i + 1]))) {
+            sentences.push(text.slice(start, i + 1).trim());
+            start = i + 1;
+        }
+    }
+    sentences.push(text.slice(start).trim());
+    const segments = [];
+    let current = "";
+    const add = piece => {
+        if (current && current.length + 1 + piece.length > limit) {
+            segments.push(current);
+            current = piece;
+        } else {
+            current = current ? `${current} ${piece}` : piece;
+        }
+    };
+    for (const sentence of sentences) {
+        if (!sentence) continue;
+        if (sentence.length <= limit) {
+            add(sentence);
+            continue;
+        }
+        // An overlong sentence is split between words, keeping [tags] whole.
+        for (const word of sentence.match(/(?:\[[^\[\]\n]*\]|[^\s\[]|\[)+/g) ?? []) add(word);
+    }
+    if (current) segments.push(current);
+    return segments;
+}
+
+// Downloads one segment's PCM as fast as Fish Audio sends it, independent of playback speed, so a
+// long reply is never mistaken for a stalled one. The audio can be read while the download continues.
+// Starts once `after` resolves true; `done` resolves to whether the download succeeded and never rejects.
+function downloadSpeech(text, apiKey, settings, signal, after = Promise.resolve(true)) {
+    const chunks = [];
+    let finished = false;
+    let failure;
+    let wake;
+    const changed = () => {
+        wake?.();
+        wake = undefined;
+    };
+    const done = (async () => {
+        if (!(await after)) throw new Error("An earlier part of the reply could not be generated");
+        signal.throwIfAborted();
+        const idle = new AbortController();
+        let timer;
+        const arm = () => {
+            clearTimeout(timer);
+            timer = setTimeout(() => idle.abort(new Error("Fish Audio stopped sending audio")), fishIdleTimeoutMs);
+        };
+        try {
+            const body = await fishAudio(text, apiKey, settings, AbortSignal.any([signal, idle.signal]));
+            arm();
+            for await (const chunk of body) {
+                arm();
+                chunks.push(chunk);
+                changed();
+            }
+        } finally {
+            clearTimeout(timer);
+        }
+    })().then(() => true, error => {
+        failure = error;
+        return false;
+    }).finally(() => {
+        finished = true;
+        changed();
+    });
+    return {
+        done,
+        async *[Symbol.asyncIterator]() {
+            for (let next = 0; ;) {
+                if (next < chunks.length) {
+                    const chunk = chunks[next];
+                    chunks[next++] = undefined; // Played audio need not stay in memory.
+                    yield chunk;
+                } else if (finished) {
+                    if (failure) throw failure;
+                    return;
+                } else {
+                    await new Promise(resolve => { wake = resolve; });
+                }
+            }
+        },
+    };
+}
+
+// The whole reply's PCM, in order. Segments download one after another, ahead of playback, so the
+// next one is usually ready before the current one finishes. Reply buffering applies to the first segment.
+async function* replyAudio(text, apiKey, settings, signal, onDelay) {
+    const stop = new AbortController();
+    const fetchSignal = AbortSignal.any([signal, stop.signal]);
+    const downloads = [];
+    let after = Promise.resolve(true);
+    for (const segment of splitSpeech(text)) {
+        const download = downloadSpeech(segment, apiKey, settings, fetchSignal, after);
+        downloads.push(download);
+        after = download.done;
+    }
+    try {
+        if (!downloads.length) throw new Error("There is no text to speak");
+        yield* bufferReplyAudio(downloads[0], settings, signal, onDelay);
+        for (let i = 1; i < downloads.length; ++i) {
+            let bytes = 0;
+            for await (const chunk of downloads[i]) {
+                bytes += chunk.length;
+                yield chunk;
+            }
+            if (!bytes) console.error(`Fish Audio returned no audio for part ${i + 1} of ${downloads.length} of the reply`);
+        }
+    } finally {
+        stop.abort();
+    }
+}
+
+async function deepseekCompletion(messages, tools, apiKey, signal, maxTokens = 4096) {
     const response = await fetch("https://api.deepseek.com/chat/completions", {
         method: "POST",
         headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
@@ -103,7 +252,7 @@ async function deepseekCompletion(messages, tools, apiKey, signal) {
             model: "deepseek-flash",
             thinking: { type: "disabled" },
             messages,
-            max_tokens: tools.length ? 4096 : 500,
+            max_tokens: maxTokens,
             ...(tools.length ? { tools, tool_choice: "auto" } : {}),
         }),
         redirect: "error",
@@ -118,18 +267,19 @@ async function deepseekCompletion(messages, tools, apiKey, signal) {
     const result = await response.json();
     const message = result.choices?.[0]?.message;
     if (!message) throw new Error("DeepSeek returned an empty response");
+    if (result.choices[0].finish_reason === "length") {
+        console.error(`DeepSeek stopped at its ${maxTokens}-token limit, so this reply ends early`);
+    }
     return message;
 }
 
 async function* bufferReplyAudio(audio, { bufferReply, replyDelayMs }, signal, onDelay) {
     const queued = [];
     const minimumBytes = Math.ceil(fishSampleRate * replyDelayMs / 1000) * 2;
-    const maxBytes = fishSampleRate * 2 * 90;
     let bytes = 0;
     let playing = false;
     for await (const chunk of audio) {
         bytes += chunk.length;
-        if (bytes > maxBytes) throw new Error("Fish Audio reply exceeded 90 seconds");
         if (playing) {
             yield chunk;
             continue;
@@ -237,7 +387,8 @@ async function main() {
             const controlsDirectory = viewerArgs.includes("--voice-controls") && controls ? controls : null;
             await runChat(viewer, viewerClosed, apiKey.trim(), deepseekKey.trim(), fishRequest.signal,
                 systemPromptReader(promptFile || packagedPrompt), controlsDirectory,
-                systemPromptReader(operatingFile || packagedOperatingPrompt, packagedOperatingPrompt));
+                systemPromptReader(operatingFile || packagedOperatingPrompt, packagedOperatingPrompt,
+                                   operatingPromptByteLimit));
             return;
         }
         let source = process.stdin;
@@ -533,6 +684,15 @@ const gestureSpacingMs = 2500;
 let gestureTimers = [];
 let pendingGestures = [];
 
+// MCP servers are off until Studio's "MCP servers" toggle writes "on" to mcp-enabled.txt.
+async function mcpEnabled(directory) {
+    try {
+        return !!directory && (await readFile(join(directory, "mcp-enabled.txt"), "utf8")).trim() === "on";
+    } catch {
+        return false;
+    }
+}
+
 async function gesturesOn(directory) {
     try {
         return !!directory && (await readFile(join(directory, "speech-gestures.txt"), "utf8")).trim() === "on";
@@ -618,6 +778,32 @@ async function runChat(viewer, viewerClosed, fishKey, deepseekKey, signal, readP
     readOperatingPrompt) {
     const talkFile = controlsDirectory ? join(controlsDirectory, "talk.txt") : null;
     const memory = memoryStore(controlsDirectory);
+    const mcp = controlsDirectory ? new McpManager({
+        configPath: defaultMcpConfigPath(),
+        settingsPath: join(controlsDirectory, "mcp-settings.txt"),
+        statusPath: join(controlsDirectory, "mcp-status.txt"),
+    }) : null;
+    // Start enabled servers right away so Studio shows their state before the first chat.
+    mcp?.sync(await mcpEnabled(controlsDirectory)).catch(() => {});
+    process.on("exit", () => mcp?.killAll());
+    if (mcp) {
+        // Studio's switches and edits to mcp.json apply within a couple of seconds, not just on the next chat.
+        let lastSeen = "";
+        const watcher = setInterval(async () => {
+            try {
+                const read = path => readFile(path, "utf8").catch(() => "");
+                const seen = (await Promise.all([join(controlsDirectory, "mcp-enabled.txt"),
+                    join(controlsDirectory, "mcp-settings.txt"), defaultMcpConfigPath()].map(read))).join("\u0000");
+                if (seen !== lastSeen) {
+                    lastSeen = seen;
+                    await mcp.sync(await mcpEnabled(controlsDirectory));
+                }
+            } catch {
+                // Try again at the next tick.
+            }
+        }, 2000);
+        watcher.unref();
+    }
     const commands = createInterface({ input: process.stdin, crlfDelay: Infinity });
     const lines = commands[Symbol.asyncIterator]();
     const playback = createInterface({ input: viewer.stdout, crlfDelay: Infinity });
@@ -661,8 +847,7 @@ async function runChat(viewer, viewerClosed, fishKey, deepseekKey, signal, readP
     };
     const say = async (text, settings, signal, cues = [], shownLength = text.length) => {
         sendStatus("Generating audio");
-        const audio = bufferReplyAudio(await fishAudio(text, fishKey, settings, signal), settings, signal,
-            () => sendStatus("Waiting to speak"));
+        const audio = replyAudio(text, fishKey, settings, signal, () => sendStatus("Waiting to speak"));
         const write = async packet => {
             if (viewer.stdin.destroyed) throw new Error("WaifuAI closed during playback");
             if (!viewer.stdin.write(packet)) {
@@ -743,7 +928,7 @@ async function runChat(viewer, viewerClosed, fishKey, deepseekKey, signal, readP
                 { type: "text", text: `${context}\nQuestion: ${question}` },
                 { type: "image_url", image_url: { url: `data:image/png;base64,${image.toString("base64")}` } },
             ] },
-        ], [], deepseekKey, turnSignal);
+        ], [], deepseekKey, turnSignal, 500);
         return (seen.content ?? "").trim() || "Nothing could be made out.";
     };
     const askedFor = (args, fallback) => typeof args?.question === "string" && args.question.trim()
@@ -792,7 +977,8 @@ async function runChat(viewer, viewerClosed, fishKey, deepseekKey, signal, readP
                 }
                 const operating = parseOperatingPrompt(await readOperatingPrompt());
                 const text = agentReport ? describeAgentReport(agentReport, operating) : command?.text?.trim();
-                if (!text || (!agentReport && text.length > 4000)) throw new Error("Enter between 1 and 4000 characters");
+                // Long dictation must fit: 40000 characters is roughly 45 minutes of speech.
+                if (!text || (!agentReport && text.length > 40000)) throw new Error("Enter between 1 and 40000 characters");
                 const settings = {
                     bufferReply: command.bufferReply !== false,
                     fishModel: Number.isInteger(command.fishModel) ? command.fishModel : 0,
@@ -861,7 +1047,40 @@ async function runChat(viewer, viewerClosed, fishKey, deepseekKey, signal, readP
                     const copying = settings.clipboardAccess && workspace ? [clipboardTool] : [];
                     const animate = animations.length ? [animationTool(animations)] : [];
                     let animated = false;
-                    const call = (name, args) => {
+                    // MCP servers: the master switch and Studio's per-server switches are re-read every turn.
+                    const useMcp = !!mcp && !agentReport;
+                    let mcpOn = false;
+                    if (useMcp) {
+                        mcpOn = await mcpEnabled(controlsDirectory);
+                        await mcp.sync(mcpOn);
+                        if (mcpOn) await mcp.settle(8000);
+                    }
+                    const mcpTools = useMcp ? [...mcpManagementTools, ...(mcpOn ? mcp.toolDefs() : [])] : [];
+                    // She can add a server mid-turn; this keeps the tool list she sees in step with it.
+                    const refreshMcpTools = () => {
+                        for (let i = mcpTools.length - 1; i >= 0; --i) if (mcpTools[i].function.name.startsWith("mcp__")) mcpTools.splice(i, 1);
+                        if (mcpOn) mcpTools.push(...mcp.toolDefs());
+                        available.splice(0, available.length, ...baseTools, ...mcpTools);
+                    };
+                    const askMcp = async (summary, force) => {
+                        const answer = await invoke("mcp_approval", { summary, force });
+                        return answer?.approved === true;
+                    };
+                    const call = async (name, args) => {
+                        if (useMcp && mcpManagementTools.some(tool => tool.function.name === name)) {
+                            const result = await mcp.handleManagement(name, args, askMcp);
+                            if (mcpOn) {
+                                await mcp.settle(1000);
+                                refreshMcpTools();
+                            }
+                            return result;
+                        }
+                        if (useMcp && mcpOn && mcp.owns(name)) {
+                            if (mcp.needsApproval(name) && !(await askMcp(mcp.describeCall(name, args), false))) {
+                                return { error: "The user declined this tool call" };
+                            }
+                            return mcp.call(name, args, turnSignal);
+                        }
                         if (name === memoryTool.function.name) return memory.setName(args?.name);
                         if (name === "play_animation" && animate.length) {
                             animated = true;
@@ -871,17 +1090,23 @@ async function runChat(viewer, viewerClosed, fishKey, deepseekKey, signal, readP
                         if (name === "read_clipboard" && copying.length) return readClipboard(args, operating);
                         return invoke(name, args);
                     };
+                    const baseTools = [...(workspace ? desktopTools : []), memoryTool, ...animate, ...seeing, ...copying];
+                    const available = [...baseTools, ...mcpTools];
                     if (!agentReport) {
                         context[0] = { ...context[0],
                             content: context[0].content + section(animate.length ? "animation on" : "animation off")
                                 + (workspace ? section(seeing.length ? "screen on" : "screen off")
-                                    + section(copying.length ? "clipboard on" : "clipboard off") : "") };
+                                    + section(copying.length ? "clipboard on" : "clipboard off") : "")
+                                + (useMcp ? section(mcpOn ? "mcp on" : "mcp off", {
+                                    servers: mcp.list().filter(server => server.state === "ready")
+                                        .map(server => `${server.name} (${server.tools} tools)`).join(", ") || "none running",
+                                    config: defaultMcpConfigPath(),
+                                }) : "") };
                     }
                     reply = agentReport
                         ? (await complete(context, [])).content?.trim()
                         : process.env.WAIFU_DEMO_REPLY ? process.env.WAIFU_DEMO_REPLY // Scripted reply for the gesture demo.
-                        : await runDesktopTurn(context, complete, call,
-                            [...(workspace ? desktopTools : []), memoryTool, ...animate, ...seeing, ...copying]);
+                        : await runDesktopTurn(context, complete, call, available);
                     turnSignal.throwIfAborted();
                     if (!reply) throw new Error("DeepSeek returned an empty reply");
                     // She sometimes agrees to a pose change ("let me grab a seat") without calling the tool.

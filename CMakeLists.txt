@@ -26,7 +26,8 @@ target_include_directories(waifu_imgui SYSTEM PUBLIC "${imgui_SOURCE_DIR}" "${im
 target_link_libraries(waifu_imgui PRIVATE glfw ${CMAKE_DL_LIBS})
 
 add_executable(waifu_viewer
-    src/main.cpp src/character_profile.cpp src/avatar.cpp src/renderer.cpp src/render_settings.cpp src/tuning_panel.cpp src/new_menu/menu.cpp)
+    src/main.cpp src/character_profile.cpp src/avatar.cpp src/cloth_physics.cpp src/renderer.cpp src/render_settings.cpp src/tuning_panel.cpp src/studio_ui/studio.cpp src/studio_ui/bui.cpp)
+target_include_directories(waifu_viewer PRIVATE src src/studio_ui src/new_menu)
 set(shader_directory "${CMAKE_CURRENT_SOURCE_DIR}/shaders")
 set(shader_entries "")
 foreach(shader IN ITEMS avatar.vert mesh_inputs.glsl shadow.frag normals.frag outline.frag lighting.frag
@@ -64,6 +65,7 @@ if(WIN32)
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/tools/play_lipsync.mjs"
             "${CMAKE_CURRENT_SOURCE_DIR}/tools/desktop_agent.mjs"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/mcp_client.mjs"
             "${CMAKE_CURRENT_SOURCE_DIR}/cissia-system-prompt.txt"
             "${CMAKE_CURRENT_SOURCE_DIR}/cissia-operating-prompt.txt" "$<TARGET_FILE_DIR:waifu_viewer>"
         VERBATIM)
@@ -86,3 +88,8 @@ add_custom_target(waifu_presets
         "${CMAKE_CURRENT_SOURCE_DIR}/models/cissia-studio-render.cfg"
         "$<TARGET_FILE_DIR:waifu_viewer>/presets")
 add_dependencies(waifu_viewer waifu_presets)
+
+option(WAIFU_BUILD_PROTOTYPES "Build UI prototypes" ON)
+if(WAIFU_BUILD_PROTOTYPES)
+    add_subdirectory(prototypes/studio_ui)
+endif()

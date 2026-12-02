@@ -7,6 +7,26 @@
 
 namespace waifu {
 
+// One group of spring-bone chains (hair, skirt, ...). Stiffness is the spring's angular frequency (rad/s)
+// pulling each bone back to its animated pose, drag bleeds off swing (per 1/60 s), and the bend limit caps
+// how far a bone may leave the animated pose.
+struct ClothChainSettings {
+    float stiffness;
+    float drag;
+    float maxBendDegrees;
+};
+
+// Bone-chain secondary motion layered on top of the clip, tuned for a stiff, quick-settling anime look.
+struct ClothSettings {
+    bool enabled = true;
+    bool colliders = true;
+    float colliderScale = 1.0f;
+    ClothChainSettings hair{20.0f, 0.30f, 28.0f};
+    ClothChainSettings skirt{28.0f, 0.38f, 20.0f};
+    ClothChainSettings tail{12.0f, 0.22f, 40.0f};
+    ClothChainSettings accessory{16.0f, 0.28f, 35.0f};
+};
+
 struct HairMotionSettings {
     bool enabled = true;
     bool preview = false;
@@ -14,6 +34,7 @@ struct HairMotionSettings {
     float damping = 0.55f;
     float bendDegrees = 14.0f;
     float previewDegrees = 22.0f;
+    ClothSettings cloth;
 };
 
 struct RenderSettings {

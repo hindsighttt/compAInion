@@ -38,6 +38,8 @@ public:
     [[nodiscard]] std::string_view clipName(std::size_t clip) const;
     [[nodiscard]] float clipDuration(std::size_t clip) const;
     [[nodiscard]] bool hasHairMotion(std::size_t clip = 0) const;
+    // True when the rig has spring-bone chains (hair, skirt, tail) driven by the cloth settings.
+    [[nodiscard]] bool hasClothPhysics() const;
 
     [[nodiscard]] bool hasSpeechMorphs() const;
     void setSpeechViseme(int viseme, float elapsed);

@@ -1,4 +1,5 @@
 #include "avatar.hpp"
+#include "cloth_physics.hpp"
 #include "render_settings.hpp"
 
 #include <glad/gl.h>
@@ -72,6 +73,8 @@ struct Primitive {
     int alpha{};
     float cutoff{0.5f};
     bool doubleSided{}, unlit{};
+    // A blended layer painted on the face (lashes, eyeshadow, brows) whose triangles overlap each other.
+    bool layered{};
     // Each morph target lists only the vertices it moves, so blending skips untouched vertices.
     struct MorphTarget {
         std::vector<std::uint32_t> positionVertices, normalVertices;
@@ -311,6 +314,9 @@ struct Avatar::Impl {
     std::vector<std::array<GLuint, 2>> textures;
     std::vector<Transform> rest, local;
     std::vector<glm::mat4> world, inverseBind, joints;
+    std::vector<glm::mat4> localMatrix;
+    std::vector<std::optional<std::size_t>> parents;
+    ClothRig cloth;
     std::vector<std::size_t> nodeOrder;
     std::vector<std::vector<float>> restWeights, morphWeights;
     std::vector<std::vector<float>> animatedWeights;
@@ -412,6 +418,21 @@ struct Avatar::Impl {
         if (!found) hairSprings.clear();
     }
 
+    void findClothRig() {
+        std::vector<ClothRig::Node> nodes(data->nodes_count);
+        for (std::size_t i = 0; i < data->nodes_count; ++i) {
+            const auto& node = data->nodes[i];
+            if (node.parent) parents[i] = nodeIndex(node.parent);
+            const auto& transform = rest[i];
+            const glm::mat4 matrix = node.has_matrix ? glm::make_mat4(node.matrix) :
+                glm::translate(glm::mat4(1.0f), transform.translation) *
+                    glm::mat4_cast(transform.rotation) * glm::scale(glm::mat4(1.0f), transform.scale);
+            nodes[i] = {node.name ? node.name : "", parents[i], matrix, !node.mesh && !node.has_matrix};
+        }
+        cloth.build(nodes, nodeOrder);
+        if (!cloth.empty()) std::cout << "Cloth physics: " << cloth.jointCount() << " dynamic bones\n";
+    }
+
     void updateMorphs() {
         for (auto& primitive : primitives) {
             if (primitive.morphTargets.empty()) continue;
@@ -488,6 +509,9 @@ struct Avatar::Impl {
 
     void updatePose(std::size_t clipIndex, float seconds, float elapsed = -1.0f, float previewTime = 0.0f,
                     const HairMotionSettings* hair = nullptr) {
+        // Cloth runs on every clip, including exact game rigs whose keys already carry the authored motion.
+        const HairMotionSettings* motion = hair;
+        const bool clothActive = motion && motion->cloth.enabled && !cloth.empty();
         local = rest;
         animatedWeights = restWeights;
         glm::quat transitionHeadRotation(1.0f, 0.0f, 0.0f, 0.0f);
@@ -558,21 +582,29 @@ struct Avatar::Impl {
                 glm::translate(glm::mat4(1.0f), transform.translation) *
                     glm::mat4_cast(rotation) * glm::scale(glm::mat4(1.0f), transform.scale);
             world[i] = parent * matrix;
-            if (hairSprings.empty()) continue;
-            if (i == hairHead && hair && hair->preview) {
+            localMatrix[i] = matrix;
+            const auto swayHead = hairSprings.empty() ? cloth.head() : std::optional<std::size_t>(hairHead);
+            if (i == swayHead && motion && motion->preview && (hair || clothActive)) {
                 const float phase = glm::two_pi<float>() * previewTime * 0.85f;
-                const float amplitude = glm::radians(hair->previewDegrees);
+                const float amplitude = glm::radians(motion->previewDegrees);
                 const auto yaw = glm::angleAxis(amplitude * std::sin(phase), glm::vec3(0, 1, 0));
                 const auto tilt = glm::angleAxis(amplitude * 0.28f * std::sin(phase * 2.0f), glm::vec3(0, 0, 1));
                 for (int column = 0; column < 3; ++column) {
                     world[i][column] = glm::vec4(yaw * tilt * glm::vec3(world[i][column]), 0.0f);
                 }
             }
+            if (hairSprings.empty()) continue;
             if (auto& spring = hairSprings[i]; spring) {
-                if (hair && hair->enabled && hair->bendDegrees > 0.0f) spring->apply(world[i], elapsed, *hair);
+                if (!clothActive && hair && hair->enabled && hair->bendDegrees > 0.0f) spring->apply(world[i], elapsed, *hair);
                 else spring->initialized = false;
             }
         }
+        if (clothActive) {
+            const glm::vec3 groundShift = followRoot ? glm::vec3(world[*followRoot][3]) * glm::vec3(1.0f, 0.0f, 1.0f)
+                                                     : glm::vec3(0.0f);
+            cloth.simulate(world, localMatrix, parents, nodeOrder, elapsed, motion->cloth, groundShift);
+        }
+        else cloth.reset();
 
         for (std::size_t i = 0; i < data->skins_count; ++i) {
             const auto& skin = data->skins[i];
@@ -683,6 +715,8 @@ struct Avatar::Impl {
             primitive.cutoff = material->alpha_cutoff;
             primitive.doubleSided = material->double_sided;
             primitive.unlit = material->unlit;
+            primitive.layered = material->alpha_mode == cgltf_alpha_mode_blend && material->name &&
+                                std::string_view(material->name).find("Eyebrows") != std::string_view::npos;
             if (material->has_pbr_metallic_roughness) {
                 const auto& pbr = material->pbr_metallic_roughness;
                 primitive.color = glm::make_vec4(pbr.base_color_factor);
@@ -933,6 +967,8 @@ void Avatar::Impl::load(const std::filesystem::path& path) {
 
     rest.resize(data->nodes_count);
     world.resize(data->nodes_count);
+    localMatrix.resize(data->nodes_count);
+    parents.resize(data->nodes_count);
     restWeights.resize(data->nodes_count);
     for (std::size_t i = 0; i < data->nodes_count; ++i) {
         const auto& node = data->nodes[i];
@@ -956,6 +992,7 @@ void Avatar::Impl::load(const std::filesystem::path& path) {
         if (!node.parent) orderNodes(node);
     }
     findHairRig();
+    findClothRig();
     GLint textureBufferLimit{};
     glGetIntegerv(GL_MAX_TEXTURE_BUFFER_SIZE, &textureBufferLimit);
     for (std::size_t i = 0; i < data->skins_count; ++i) {
@@ -1053,7 +1090,7 @@ void Avatar::Impl::draw(const MeshUniforms& uniforms, const glm::mat4& view, Mes
     }
     const bool outline = pass == MeshPass::Outline;
     if (outline) glCullFace(GL_FRONT);
-    const auto render = [&](const Primitive& primitive) {
+    const auto render = [&](const Primitive& primitive, int alphaOverride = -1) {
         const auto& node = *primitive.node;
         const auto& transform = world[nodeIndex(&node)];
         const int offset = node.skin ? skinOffsets[static_cast<std::size_t>(node.skin - data->skins)] : -1;
@@ -1063,8 +1100,10 @@ void Avatar::Impl::draw(const MeshUniforms& uniforms, const glm::mat4& view, Mes
         glUniformMatrix4fv(uniforms.model, 1, GL_FALSE, glm::value_ptr(transform));
         glUniform1i(uniforms.skinOffset, offset);
         glUniform4fv(uniforms.baseColor, 1, glm::value_ptr(primitive.color));
-        glUniform1i(uniforms.alphaMode, primitive.alpha);
-        glUniform1f(uniforms.alphaCutoff, primitive.cutoff);
+        // alphaOverride 1 cuts out everything under half opacity; it is how the depth pre-pass below tells
+        // the opaque part of a layer from its soft edge.
+        glUniform1i(uniforms.alphaMode, alphaOverride >= 0 ? alphaOverride : primitive.alpha);
+        glUniform1f(uniforms.alphaCutoff, alphaOverride >= 0 ? 0.5f : primitive.cutoff);
         glUniform1i(uniforms.unlit, primitive.unlit ? 1 : 0);
         if (pass == MeshPass::Color) {
             glUniform2fv(uniforms.metallicRoughness, 1, glm::value_ptr(primitive.metallicRoughness));
@@ -1109,7 +1148,22 @@ void Avatar::Impl::draw(const MeshUniforms& uniforms, const glm::mat4& view, Mes
         glEnable(GL_BLEND);
         glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         glDepthMask(GL_FALSE);
-        for (const auto* primitive : transparent) render(*primitive);
+        for (const auto* primitive : transparent) {
+            if (primitive->layered) {
+                // Blending without depth stacks every overlapping triangle, so layers behind the front one show
+                // through as jagged shards. Write the front layer's depth first, then blend only where it is.
+                glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+                glDepthMask(GL_TRUE);
+                render(*primitive, 1);
+                glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+                glDepthMask(GL_FALSE);
+                glDepthFunc(GL_LEQUAL);
+                render(*primitive);
+                glDepthFunc(GL_LESS);
+            } else {
+                render(*primitive);
+            }
+        }
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
     }
@@ -1130,8 +1184,10 @@ std::size_t Avatar::clipCount() const { return impl_->clips.size(); }
 std::string_view Avatar::clipName(std::size_t clip) const { return impl_->clips.at(clip).name; }
 float Avatar::clipDuration(std::size_t clip) const { return impl_->clips.at(clip).duration; }
 bool Avatar::hasHairMotion(std::size_t clip) const {
+    if (!impl_->cloth.empty()) return true;
     return !impl_->hairSprings.empty() && (clip >= impl_->clips.size() || !impl_->clips[clip].exactRig);
 }
+bool Avatar::hasClothPhysics() const { return !impl_->cloth.empty(); }
 bool Avatar::hasSpeechMorphs() const { return impl_->hasSpeechMorphs; }
 void Avatar::setSpeechViseme(int viseme, float elapsed) {
     if (!impl_->hasSpeechMorphs) return;

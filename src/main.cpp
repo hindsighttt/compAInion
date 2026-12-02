@@ -135,7 +135,8 @@ fs::path runningExecutable() {
     return fs::path(name);
 }
 
-int startVoiceSession(const fs::path& executable) {
+// startup: launched by the Windows sign-in entry, so open straight into Live with no console window.
+int startVoiceSession(const fs::path& executable, bool startup = false) {
     const auto fail = [](const wchar_t* message) {
         MessageBoxW(nullptr, message, L"WaifuAI voice chat", MB_OK | MB_ICONERROR);
         return 1;
@@ -162,11 +163,16 @@ int startVoiceSession(const fs::path& executable) {
     // Keep the normal voice-session console available for errors and transcript output.
     const auto quote = [](const fs::path& file) { return L"\"" + file.native() + L"\""; };
     auto command = quote(python) + L" " + quote(script) + L" --viewer-exe " + quote(executable);
-    STARTUPINFOW startup{};
-    startup.cb = sizeof(startup);
+    if (startup) command += L" --live";
+    STARTUPINFOW info{};
+    info.cb = sizeof(info);
+    if (startup) {
+        info.dwFlags = STARTF_USESHOWWINDOW;
+        info.wShowWindow = SW_HIDE;
+    }
     PROCESS_INFORMATION process{};
-    if (!CreateProcessW(python.c_str(), command.data(), nullptr, nullptr, FALSE, 0,
-                        nullptr, project.c_str(), &startup, &process)) {
+    if (!CreateProcessW(python.c_str(), command.data(), nullptr, nullptr, FALSE, startup ? CREATE_NO_WINDOW : 0,
+                        nullptr, project.c_str(), &info, &process)) {
         return fail(L"Could not start the WaifuAI voice environment. Check the speech-to-text setup in README.md.");
     }
     CloseHandle(process.hThread);
@@ -1382,6 +1388,7 @@ int main(int argc, char** argv) {
 #ifdef _WIN32
         const auto executable = runningExecutable();
         if (argc == 1) return startVoiceSession(executable);
+        if (argc == 2 && std::string_view(argv[1]) == "--startup") return startVoiceSession(executable, true);
 #else
         const auto executable = fs::absolute(pathFromUtf8(argv[0]));
 #endif
@@ -1396,7 +1403,7 @@ int main(int argc, char** argv) {
         for (int i = 1; i < argc; ++i) {
             const std::string_view arg(argv[i]);
             if (arg == "--help" || arg == "-h") {
-                std::cout << "Usage: waifu_viewer [--viewer-only] [--studio|--live] [--smoke-test] [--restore-character] [--settings file] [--shader-dir folder] [model.glb|model.gltf]\n"
+                std::cout << "Usage: waifu_viewer [--viewer-only] [--startup] [--studio|--live] [--smoke-test] [--restore-character] [--settings file] [--shader-dir folder] [model.glb|model.gltf]\n"
 #ifdef _WIN32
                              "Run with no arguments to start voice chat with the last-used character.\n"
 #endif

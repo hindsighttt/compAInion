@@ -108,6 +108,21 @@ void visitRenderSettings(Settings& settings, Section section, Number number, Fla
     number("hair.max_bend_degrees", hair.bendDegrees, 0.0f, 30.0f);
     number("hair.preview_degrees", hair.previewDegrees, 0.0f, 35.0f);
 
+    section("Cloth physics");
+    auto& cloth = hair.cloth;
+    flag("cloth.enabled", cloth.enabled);
+    flag("cloth.colliders", cloth.colliders);
+    number("cloth.collider_scale", cloth.colliderScale, 0.25f, 2.5f);
+    const auto group = [&](const char* stiffness, const char* drag, const char* bend, auto& chain) {
+        number(stiffness, chain.stiffness, 1.0f, 80.0f);
+        number(drag, chain.drag, 0.0f, 0.95f);
+        number(bend, chain.maxBendDegrees, 0.0f, 90.0f);
+    };
+    group("cloth.hair_stiffness", "cloth.hair_drag", "cloth.hair_max_bend_degrees", cloth.hair);
+    group("cloth.skirt_stiffness", "cloth.skirt_drag", "cloth.skirt_max_bend_degrees", cloth.skirt);
+    group("cloth.tail_stiffness", "cloth.tail_drag", "cloth.tail_max_bend_degrees", cloth.tail);
+    group("cloth.accessory_stiffness", "cloth.accessory_drag", "cloth.accessory_max_bend_degrees", cloth.accessory);
+
     section("Diagnostics");
     flag("display.vsync", settings.vsync);
 }

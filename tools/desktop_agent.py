@@ -91,6 +91,19 @@ class DesktopTools:
         self.clipboard_allowed = clipboard_allowed or (lambda: False)
         self.clipboard_file = log.parent / "clipboard-image.png"
         self.handlers["read_clipboard"] = self.read_clipboard
+        self.handlers["mcp_approval"] = self.mcp_approval
+
+    def mcp_approval(self, confirm, cancel, summary="", force=False):
+        # Asks before an MCP server call or a change to her MCP config. Adding or removing a server (force)
+        # always shows the prompt, even when "Approve automatically" is on: it decides what programs run.
+        if not isinstance(summary, str) or not summary.strip():
+            raise ValueError("Missing approval summary")
+        summary = self.redact(summary.strip())[:1500]
+        if force is True:
+            if cancel():
+                return {"approved": False}
+            return {"approved": bool(self.approval(summary, cancel))}
+        return {"approved": bool(confirm(summary))}
 
     def redact(self, text):
         for value in self.credentials:

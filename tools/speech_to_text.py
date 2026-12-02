@@ -21,6 +21,35 @@ MODEL_DIR = Path(__file__).resolve().parents[1] / "build" / "stt-models"
 PARAKEET = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
 ZIPFORMER = "sherpa-onnx-streaming-zipformer-en-20M-2023-02-17"
 ENGINES = ("parakeet", "whisper", "whisper-base", "zipformer")
+# The longest audio handed to the recognizer in one call. Longer recordings are decoded in pieces cut at
+# their quietest moment, so there is no limit on how long the user may talk.
+DECODE_PIECE = 28 * RATE
+# Hands-free mode: the voice detector splits continuous speech after this many seconds. Such a split is
+# not the end of what the user is saying, so its text is held until they actually pause.
+MAX_SPEECH_SECONDS = 12
+# After a split, how long without detected speech before the held text is sent anyway.
+CONTINUE_GRACE_SECONDS = 1.5
+
+
+def split_long_audio(audio, limit=DECODE_PIECE, frame=RATE // 10):
+    """Cut audio into pieces of at most `limit` samples, each cut at the quietest 0.1 s in its last third."""
+    pieces = []
+    start = 0
+    while audio.size - start > limit:
+        low = start + limit * 2 // 3
+        window = audio[low:start + limit]
+        frames = window[:window.size // frame * frame].reshape(-1, frame)
+        cut = low + int(np.argmin(np.mean(frames * frames, axis=1))) * frame + frame // 2
+        pieces.append(audio[start:cut])
+        start = cut
+    pieces.append(audio[start:])
+    return pieces
+
+
+def decode_long(decode, audio):
+    """Transcribe audio of any length by decoding it piece by piece."""
+    texts = (decode(np.pad(piece, (0, RATE // 4))) for piece in split_long_audio(audio))
+    return " ".join(text for text in texts if text).strip()
 
 
 def model_file(folder, name):
@@ -73,7 +102,9 @@ def load_engine(name, args):
         joiner=model_file(folder, "joiner-epoch-99-avg-1.int8.onnx"),
         tokens=model_file(folder, "tokens.txt"), num_threads=args.threads, sample_rate=RATE,
         enable_endpoint_detection=True, rule1_min_trailing_silence=1.6,
-        rule2_min_trailing_silence=0.55, rule3_min_utterance_length=18)
+        # Rule 3 ends an utterance after this many seconds even mid-sentence; keep it out of the way
+        # so only a real pause (rules 1 and 2) ends what the user is saying.
+        rule2_min_trailing_silence=0.55, rule3_min_utterance_length=3600)
 
     def decode(samples):
         stream = recognizer.create_stream()
@@ -157,11 +188,14 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
         config.sample_rate = RATE
         config.silero_vad.model = model_file(args.models, "silero_vad.onnx")
         config.silero_vad.min_silence_duration = 0.4
-        config.silero_vad.max_speech_duration = 12
+        config.silero_vad.max_speech_duration = MAX_SPEECH_SECONDS
         window = config.silero_vad.window_size
         vad = sherpa_onnx.VoiceActivityDetector(config, buffer_size_in_seconds=20)
 
     meter_until = 0.0
+    # Text of speech the detector split because it ran long; sent as one turn once the user pauses.
+    pending_texts = []
+    pending_at = 0.0
 
     def update_meter(samples, speech=None):
         nonlocal meter_until
@@ -177,18 +211,38 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
             meter_until = now + 0.26
         on_meter(rms if now < meter_until else None)
 
+    def finish_pending():
+        text = " ".join(pending_texts).strip()
+        pending_texts.clear()
+        if text:
+            finish_turn(text)
+        if on_status:
+            on_status("Listening")
+
     def emit_segments():
+        nonlocal pending_at
         while not vad.empty():
-            samples = np.pad(np.asarray(vad.front.samples, dtype=np.float32), (0, RATE // 4))
+            samples = np.asarray(vad.front.samples, dtype=np.float32)
             vad.pop()
-            update_meter(None)
-            if on_status:
-                on_status("Transcribing speech")
-            text = decode(samples)
+            # A segment this long was split by the detector's length limit while the user kept talking.
+            split = samples.size >= (MAX_SPEECH_SECONDS - 0.5) * RATE
+            if not split:
+                update_meter(None)
+                if on_status:
+                    on_status("Transcribing speech")
+            text = decode(np.pad(samples, (0, RATE // 4)))
             if text:
-                finish_turn(text)
-            if on_status:
-                on_status("Listening")
+                pending_texts.append(text)
+            if split:
+                pending_at = perf_counter()
+                continue
+            finish_pending()
+        finish_stale_pending()
+
+    def finish_stale_pending():
+        # The user stopped right at a split, so no shorter segment follows to end the turn.
+        if pending_texts and not vad.is_speech_detected() and perf_counter() - pending_at > CONTINUE_GRACE_SECONDS:
+            finish_pending()
 
     last_partial = ""
     captured = Queue(maxsize=RATE * 8 // window)
@@ -273,7 +327,6 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
     talking = False
     manual_chunks = []
     manual_samples = 0
-    manual_limit = 30 * RATE
 
     def idle_status():
         if manual == CORNER_PEEK_TALK_MODE:
@@ -281,11 +334,10 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
         return "Waiting for talk key" if manual else "Listening"
 
     def append_manual(samples):
+        # No length cap: the whole recording is kept (about 3.8 MB per minute) and decoded in pieces.
         nonlocal manual_samples
-        if manual_samples < manual_limit:
-            part = samples[:manual_limit - manual_samples]
-            manual_chunks.append(part)
-            manual_samples += part.size
+        manual_chunks.append(samples)
+        manual_samples += samples.size
 
     def submit_manual():
         if manual_samples < RATE // 8:
@@ -295,7 +347,7 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
             return
         if on_status:
             on_status("Transcribing speech")
-        text = decode(np.pad(audio, (0, RATE // 4)))
+        text = decode_long(decode, audio)
         if text:
             finish_turn(text)
 
@@ -318,7 +370,7 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
             while True:
                 if should_stop is not None and should_stop():
                     return
-                if on_idle is not None and not talking and not manual_samples and not (
+                if on_idle is not None and not talking and not manual_samples and not pending_texts and not (
                         last_partial if streaming else vad.is_speech_detected()):
                     action = on_idle()
                     if action is not None:
@@ -349,6 +401,7 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
                                 last_partial = ""
                             else:
                                 vad.reset()
+                                pending_texts.clear()
                     if active_input != controls:
                         capture.close()
                         clear_capture()
@@ -386,12 +439,14 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
                 try:
                     samples = captured.get(timeout=0.05 if input_controls else 0.25)
                 except Empty:
+                    if not streaming and not manual:
+                        finish_stale_pending()
                     continue
                 if dropped:
                     print("Microphone overrun. Some samples were dropped.", file=sys.stderr)
                     dropped = False
                 if manual:
-                    if talking and manual_samples < manual_limit:
+                    if talking:
                         update_meter(samples, True)
                         append_manual(samples)
                 elif streaming:
@@ -431,6 +486,8 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
         else:
             vad.flush()
             emit_segments()
+            if pending_texts:
+                finish_pending()
     except sd.PortAudioError as error:
         raise RuntimeError(f"{error}. Try another input with --devices and --device.") from error
     finally:
