@@ -21,6 +21,8 @@ def run_process(argv, cwd, env, timeout, cancelled, *, output_limit=12000, input
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               creationflags=subprocess.CREATE_NO_WINDOW) as child:
             output = bytearray()
+            # The first bytes survive truncation: agents announce their resumable session ID there.
+            head = bytearray()
             pipe = wintypes.HANDLE(msvcrt.get_osfhandle(child.stdout.fileno()))
             peek = ctypes.windll.kernel32.PeekNamedPipe
             truncated = False
@@ -31,7 +33,10 @@ def run_process(argv, cwd, env, timeout, cancelled, *, output_limit=12000, input
                     available = wintypes.DWORD()
                     if not peek(pipe, None, 0, None, ctypes.byref(available), None) or not available.value:
                         break
-                    output.extend(child.stdout.read1(min(available.value, 4096)))
+                    chunk = child.stdout.read1(min(available.value, 4096))
+                    if len(head) < 16384:
+                        head.extend(chunk[:16384 - len(head)])
+                    output.extend(chunk)
                     if len(output) > output_limit:
                         truncated = True
                         del output[:-output_limit]
@@ -57,7 +62,7 @@ def run_process(argv, cwd, env, timeout, cancelled, *, output_limit=12000, input
                     pass
             drain()
             result = {"exit_code": child.wait(), "output": output.decode("utf-8", errors="replace"),
-                      "truncated": truncated}
+                      "truncated": truncated, "head": head.decode("utf-8", errors="replace")}
             if failure:
                 result["error"] = failure
             return result

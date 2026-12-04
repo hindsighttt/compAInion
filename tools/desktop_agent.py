@@ -78,6 +78,7 @@ class DesktopTools:
         self.handlers.update({
             "list_coding_agents": self.delegates.list_agents,
             "delegate_coding_task": self.delegates.delegate,
+            "interrupt_coding_task": self.delegates.interrupt,
             "list_agent_runs": self.delegates.list_runs,
             "read_agent_report": self.delegates.read_report,
         })

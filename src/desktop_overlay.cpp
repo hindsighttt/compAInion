@@ -192,10 +192,21 @@ std::optional<ThoughtGeometry> thoughtGeometry(int surfaceWidth, int surfaceHeig
     return ThoughtGeometry{left, bottom, width, body, shadow};
 }
 
+int cardMarginPixels(const CardSettings& card) { return card.shadow ? 10 : 2; }
+
 DesktopOverlay::CornerLayout cornerLayout(const RECT& work, const DesktopPresentation& presentation) {
     constexpr int inset = 10;
     const int width = work.right - work.left;
     const int height = work.bottom - work.top;
+    if (presentation.card.enabled) {
+        // The card has no headroom: its surface is the card plus room for the shadow, parked in the chosen corner.
+        constexpr int cardInset = 12;
+        const int size = std::max(1, std::min(presentation.card.size + 2 * cardMarginPixels(presentation.card),
+                                              std::min(width, height) - 2 * cardInset));
+        return {width, height,
+                presentation.corner % 2 == 1 ? width - size - cardInset : cardInset,
+                presentation.corner >= 2 ? height - size - cardInset : cardInset, size, 0};
+    }
     const int headroom = std::min(thoughtHeadroom(presentation.thoughtBubble), std::max(0, height - inset * 2 - 1));
     const int size = std::max(1, std::min({presentation.size, width - inset * 2, height - inset * 2 - headroom}));
     return {width, height,
@@ -320,6 +331,25 @@ void readPeekOptions(std::istream& in, CornerPeekSettings& value) {
     // Appended after the bubble spot so older files simply stop early and keep the defaults.
     readFloat(value.gradientAlphaFalloff, 0.25f, 4.0f);
     readFloat(value.gradientColorFalloff, 0.25f, 4.0f);
+    // Card mode comes last, so files from before it simply stop here and keep the defaults.
+    auto& card = value.card;
+    int cardEnabled{}, cardPeek{};
+    if (!(in >> cardEnabled >> cardPeek)) return;
+    card.enabled = cardEnabled == 1;
+    card.peek = cardPeek == 1;
+    readInt(card.size, CardSettings::minSize, CardSettings::maxSize);
+    readInt(card.rounding, 0, 120);
+    readInt(card.padding, 0, 24);
+    int graphite{}, shadow{}, outline{};
+    if (!(in >> graphite >> shadow >> outline)) return;
+    card.graphite = graphite == 1;
+    card.shadow = shadow == 1;
+    card.innerOutline = outline == 1;
+    readInt(card.borderWidth, 0, 5);
+    readFloat(card.opacity, 0.15f, 1.0f);
+    readFloat(card.backdropOpacity, 0.0f, 1.0f);
+    for (auto* color : {&card.frame, &card.border, &card.backdrop})
+        for (auto& channel : *color) readFloat(channel, 0.0f, 1.0f);
 }
 
 void writeAppearance(std::ostream& out, const CornerPeekSettings& value) {
@@ -344,6 +374,12 @@ void writePeekOptions(std::ostream& out, const CornerPeekSettings& value) {
         out << color[0] << ' ' << color[1] << ' ' << color[2] << '\n';
     out << bubble.microphoneStyle << '\n' << bubble.offsetX << ' ' << bubble.offsetY << '\n'
         << value.gradientAlphaFalloff << ' ' << value.gradientColorFalloff << '\n';
+    const auto& card = value.card;
+    out << card.enabled << ' ' << card.peek << ' ' << card.size << ' ' << card.rounding << ' ' << card.padding << ' '
+        << card.graphite << ' ' << card.shadow << ' ' << card.innerOutline << ' ' << card.borderWidth << ' '
+        << card.opacity << ' ' << card.backdropOpacity << '\n';
+    for (const auto& color : {card.frame, card.border, card.backdrop})
+        out << color[0] << ' ' << color[1] << ' ' << color[2] << '\n';
 }
 
 void writeDesktopFile(const std::filesystem::path& path, const auto& write) {
@@ -386,6 +422,7 @@ DesktopPresentation DesktopPresentation::load(const std::filesystem::path& path)
         for (auto& binding : value.studio) readShortcut(in, binding);
         readPeekOptions(in, value);
     }
+    if (value.card.enabled) value.cornerPeek = false; // One portrait style at a time.
     return value;
 }
 
@@ -408,6 +445,7 @@ std::optional<CornerPeekSettings> CornerPeekSettings::load(const std::filesystem
     if (!(in >> version >> value.cornerPeek >> value.corner) || version != "corner-peek-v1" ||
         !readAppearance(in, value) || !readShortcut(in, value.peek)) return std::nullopt;
     readPeekOptions(in, value);
+    if (value.card.enabled) value.cornerPeek = false;
     return value;
 }
 
@@ -444,6 +482,13 @@ struct DesktopOverlay::Impl {
     float scale = 1.0f;
     // Mouse interaction in progress.
     bool moving{}, rotating{};
+    // Whether anchor and scale belong to the card or to the free-standing figure, which keep separate spots.
+    bool anchoredForCard{};
+    // Resizing the card by its edges and corners: which sides are held (bit set of cardZone) and where its body
+    // was when the drag began.
+    bool resizing{};
+    int resizeZone{};
+    RECT grabBody{};
     POINT grabCursor{}, grabAnchor{}, lastCursor{};
     ViewInput view;
     ULONGLONG lastRaise{};
@@ -543,7 +588,7 @@ struct DesktopOverlay::Impl {
     }
 
     void pollPeekShortcut() {
-        if (!presentation.cornerPeek || presentation.activation != PeekActivation::ToggleShortcut) return;
+        if (!presentation.peekMode() || presentation.activation != PeekActivation::ToggleShortcut) return;
         updatePeekHotkey(foregroundKeyboardLayout());
         const bool held = DesktopOverlay::globalShortcutDown(presentation.peek);
         const bool wasHeld = std::exchange(peekShortcutDown, held);
@@ -554,10 +599,17 @@ struct DesktopOverlay::Impl {
         createWindow();
         unregisterPeekHotkey();
         presentation = options;
+        // Corner Peek and Card Mode never run together; they share one peek shortcut.
+        if (presentation.card.enabled) presentation.cornerPeek = false;
         peekEngaged = peekToggled = false;
-        peekShortcutDown = presentation.cornerPeek && DesktopOverlay::globalShortcutDown(presentation.peek);
-        if (presentation.cornerPeek && presentation.activation == PeekActivation::ToggleShortcut)
+        peekShortcutDown = presentation.peekMode() && DesktopOverlay::globalShortcutDown(presentation.peek);
+        if (presentation.peekMode() && presentation.activation == PeekActivation::ToggleShortcut)
             updatePeekHotkey(foregroundKeyboardLayout());
+        if (anchoredForCard != presentation.card.enabled) {
+            anchoredForCard = presentation.card.enabled;
+            anchored = false;
+            scale = 1.0f;
+        }
         peekVisibility = 0.0f;
         const auto styles = GetWindowLongPtrW(window, GWL_EXSTYLE);
         SetWindowLongPtrW(window, GWL_EXSTYLE, presentation.cornerPeek ? styles | WS_EX_TRANSPARENT
@@ -594,6 +646,62 @@ struct DesktopOverlay::Impl {
         }
     }
 
+    // Fades the peeking portrait in or out. Automatic visibility follows the reply only; listening still follows
+    // the actual shortcut. Returns false (and hides the window) once it is fully faded out.
+    bool stepPeekVisibility(float elapsed, bool replying) {
+        const bool showPortrait = peekEngaged || replying;
+        const float delta = std::clamp(elapsed, 0.0f, 0.05f);
+        peekVisibility = std::clamp(peekVisibility + delta * (showPortrait ? 6.5f : -5.0f), 0.0f, 1.0f);
+        if (peekVisibility == 0.0f) {
+            if (IsWindowVisible(window)) ShowWindow(window, SW_HIDE);
+            return false;
+        }
+        return true;
+    }
+
+    // The card: where she was last dragged, or the chosen corner the first time. Always on top, or faded in and
+    // out like the corner peek.
+    Surface cardSurface(const MONITORINFO& info, float elapsed, bool replying) {
+        const auto& area = info.rcWork;
+        const auto& card = presentation.card;
+        const LONG margin = cardMarginPixels(card);
+        const LONG limit = std::max(100L, std::min(area.right - area.left, area.bottom - area.top));
+        const LONG body = std::clamp(static_cast<LONG>(std::lround(card.size * scale)), 80L,
+                                     std::max(80L, limit - 2 * margin));
+        const LONG side = body + 2 * margin;
+        if (!anchored) {
+            constexpr LONG inset = 12;
+            anchor = {presentation.corner % 2 == 1 ? area.right - inset - side / 2 : area.left + inset + side / 2,
+                      presentation.corner >= 2 ? area.bottom - inset : area.top + inset + side};
+            anchored = true;
+        }
+        bitmap.resize(side, side); // keepReachable fits her to the card's current size.
+        keepReachable();
+        position = {anchor.x - side / 2, anchor.y - side};
+        if (card.peek) {
+            switch (presentation.activation) {
+            case PeekActivation::HoldAndHover: {
+                const RECT hoverArea{position.x, position.y, position.x + side, position.y + side};
+                POINT cursor{};
+                peekEngaged = DesktopOverlay::globalShortcutDown(presentation.peek) &&
+                              GetCursorPos(&cursor) && PtInRect(&hoverArea, cursor);
+                break;
+            }
+            case PeekActivation::HoldShortcut:
+                peekEngaged = DesktopOverlay::globalShortcutDown(presentation.peek);
+                break;
+            case PeekActivation::ToggleShortcut:
+                peekEngaged = peekToggled;
+                break;
+            }
+            // Dragging or turning her keeps the card up so it does not vanish under the pointer.
+            if (moving || rotating || resizing) peekEngaged = true;
+            if (!stepPeekVisibility(elapsed, replying)) return {};
+        }
+        portraitSize = static_cast<int>(side);
+        return {portraitSize, portraitSize, bitmap.pixels};
+    }
+
     Surface peekSurface(const MONITORINFO& info, float elapsed, bool replying) {
         const auto& work = info.rcWork;
         const auto& display = info.rcMonitor;
@@ -621,14 +729,7 @@ struct DesktopOverlay::Impl {
             peekEngaged = peekToggled;
             break;
         }
-        // Automatic visibility follows the reply only. Listening still follows the actual shortcut.
-        const bool showPortrait = peekEngaged || replying;
-        const float delta = std::clamp(elapsed, 0.0f, 0.05f);
-        peekVisibility = std::clamp(peekVisibility + delta * (showPortrait ? 6.5f : -5.0f), 0.0f, 1.0f);
-        if (peekVisibility == 0.0f) {
-            if (IsWindowVisible(window)) ShowWindow(window, SW_HIDE);
-            return {};
-        }
+        if (!stepPeekVisibility(elapsed, replying)) return {};
         portraitSize = size;
         // The GL readback fills the square at the bottom of the same bottom-up bitmap.
         bitmap.resize(size, size + layout.headroom);
@@ -642,6 +743,7 @@ struct DesktopOverlay::Impl {
             monitor = MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY);
             if (!GetMonitorInfoW(monitor, &info)) fail("Could not find the Live overlay monitor");
         }
+        if (presentation.card.enabled) return cardSurface(info, elapsed, replying);
         if (presentation.cornerPeek) return peekSurface(info, elapsed, replying);
         const auto& area = info.rcWork;
         const auto baseHeight = std::max(10L, std::min({(area.bottom - area.top) * 3 / 5,
@@ -666,8 +768,15 @@ struct DesktopOverlay::Impl {
         info.cbSize = sizeof(info);
         if (!GetMonitorInfoW(nearest, &info)) return;
         const auto& area = info.rcWork;
-        anchor.x = std::clamp(anchor.x, area.left + 40, area.right - 40);
-        anchor.y = std::clamp(anchor.y, area.top + 80, area.bottom + bitmap.size.cy / 2);
+        if (presentation.card.enabled && bitmap.size.cx > 0) {
+            // The card stays fully on the screen it is on.
+            const LONG halfWidth = bitmap.size.cx / 2;
+            anchor.x = std::clamp(anchor.x, area.left + halfWidth, std::max(area.left + halfWidth, area.right - halfWidth));
+            anchor.y = std::clamp(anchor.y, area.top + bitmap.size.cy, std::max(area.top + bitmap.size.cy, area.bottom));
+        } else {
+            anchor.x = std::clamp(anchor.x, area.left + 40, area.right - 40);
+            anchor.y = std::clamp(anchor.y, area.top + 80, area.bottom + bitmap.size.cy / 2);
+        }
         monitor = nearest;
     }
 
@@ -678,13 +787,77 @@ struct DesktopOverlay::Impl {
                      SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     }
 
+    static constexpr int zoneLeft = 1, zoneRight = 2, zoneTop = 4, zoneBottom = 8;
+
+    // The card's body (without its shadow margin) in screen pixels, where she was last drawn.
+    RECT cardBody() const {
+        const LONG margin = cardMarginPixels(presentation.card);
+        return {position.x + margin, position.y + margin, position.x + bitmap.size.cx - margin,
+                position.y + bitmap.size.cy - margin};
+    }
+
+    // Which edges of the card the pointer is on, for resizing it like a window. Zero in the middle.
+    int cardZone(POINT cursor) const {
+        if (!presentation.card.enabled || bitmap.size.cx <= 0) return 0;
+        const auto body = cardBody();
+        constexpr LONG grip = 9, outside = 4;
+        if (cursor.x < body.left - outside || cursor.x > body.right + outside || cursor.y < body.top - outside ||
+            cursor.y > body.bottom + outside) return 0;
+        int zone = 0;
+        if (cursor.x <= body.left + grip) zone |= zoneLeft;
+        else if (cursor.x >= body.right - grip) zone |= zoneRight;
+        if (cursor.y <= body.top + grip) zone |= zoneTop;
+        else if (cursor.y >= body.bottom - grip) zone |= zoneBottom;
+        return zone;
+    }
+
+    // The card stays square. The side being dragged sets its size and the opposite side stays where it was.
+    void resizeCard(POINT cursor) {
+        const auto& card = presentation.card;
+        const LONG wantedWidth = (resizeZone & zoneLeft) ? grabBody.right - cursor.x
+                               : (resizeZone & zoneRight) ? cursor.x - grabBody.left : 0;
+        const LONG wantedHeight = (resizeZone & zoneTop) ? grabBody.bottom - cursor.y
+                                : (resizeZone & zoneBottom) ? cursor.y - grabBody.top : 0;
+        const float minimum = 80.0f / static_cast<float>(card.size);
+        const float maximum = std::max(maximumScale, 1600.0f / static_cast<float>(card.size));
+        scale = std::clamp(static_cast<float>(std::max(wantedWidth, wantedHeight)) / static_cast<float>(card.size),
+                           minimum, maximum);
+        const LONG body = std::max(80L, static_cast<LONG>(std::lround(card.size * scale)));
+        const LONG margin = cardMarginPixels(card);
+        const LONG centerX = (grabBody.left + grabBody.right) / 2, centerY = (grabBody.top + grabBody.bottom) / 2;
+        const LONG left = (resizeZone & zoneLeft) ? grabBody.right - body
+                        : (resizeZone & zoneRight) ? grabBody.left : centerX - body / 2;
+        const LONG top = (resizeZone & zoneTop) ? grabBody.bottom - body
+                       : (resizeZone & zoneBottom) ? grabBody.top : centerY - body / 2;
+        anchor = {left + body / 2, top + body + margin};
+        keepReachable();
+        moveWindowNow();
+    }
+
     bool handleMouse(UINT message, WPARAM wparam) {
         POINT cursor{};
         GetCursorPos(&cursor);
         switch (message) {
         case WM_MOUSEACTIVATE:
             return true; // Answered with MA_NOACTIVATE below: never steal focus from the user's app.
+        case WM_SETCURSOR: {
+            const int zone = resizing ? resizeZone : cardZone(cursor);
+            if (!zone) return false;
+            const bool diagonal = (zone & (zoneLeft | zoneRight)) && (zone & (zoneTop | zoneBottom));
+            const bool sameSlant = ((zone & zoneLeft) != 0) == ((zone & zoneTop) != 0);
+            const auto* shape = diagonal ? (sameSlant ? IDC_SIZENWSE : IDC_SIZENESW)
+                                         : (zone & (zoneLeft | zoneRight)) ? IDC_SIZEWE : IDC_SIZENS;
+            SetCursor(LoadCursorW(nullptr, shape));
+            return true;
+        }
         case WM_LBUTTONDOWN:
+            if (const int zone = cardZone(cursor)) {
+                resizing = true;
+                resizeZone = zone;
+                grabBody = cardBody();
+                SetCapture(window);
+                return true;
+            }
             moving = true;
             grabCursor = cursor;
             grabAnchor = anchor;
@@ -696,7 +869,9 @@ struct DesktopOverlay::Impl {
             SetCapture(window);
             return true;
         case WM_MOUSEMOVE:
-            if (moving) {
+            if (resizing) {
+                resizeCard(cursor);
+            } else if (moving) {
                 anchor = {grabAnchor.x + cursor.x - grabCursor.x, grabAnchor.y + cursor.y - grabCursor.y};
                 keepReachable();
                 moveWindowNow();
@@ -708,12 +883,12 @@ struct DesktopOverlay::Impl {
             return true;
         case WM_LBUTTONUP:
         case WM_RBUTTONUP:
-            if (message == WM_LBUTTONUP) moving = false;
+            if (message == WM_LBUTTONUP) moving = resizing = false;
             else rotating = false;
-            if (!moving && !rotating) ReleaseCapture();
+            if (!moving && !rotating && !resizing) ReleaseCapture();
             return true;
         case WM_CAPTURECHANGED:
-            moving = rotating = false;
+            moving = rotating = resizing = false;
             return true;
         case WM_MOUSEWHEEL: {
             // One notch scales by 10%, around her feet so she stays standing in place.
@@ -767,6 +942,7 @@ struct DesktopOverlay::Impl {
                 return 0;
             }
             if (!self->presentation.cornerPeek && self->handleMouse(message, wparam)) {
+                if (message == WM_SETCURSOR) return TRUE;
                 return message == WM_MOUSEACTIVATE ? MA_NOACTIVATE : 0;
             }
             if (message == trayMessage) {
@@ -828,7 +1004,7 @@ DesktopOverlay::Surface DesktopOverlay::surface(float elapsed, bool replying) {
 }
 std::optional<bool> DesktopOverlay::cornerListening() const {
     const auto& presentation = impl_->presentation;
-    if (!impl_->active || !presentation.cornerPeek || !presentation.listenWithPeek) return std::nullopt;
+    if (!impl_->active || !presentation.peekMode() || !presentation.listenWithPeek) return std::nullopt;
     if (presentation.activation == PeekActivation::ToggleShortcut) return impl_->peekToggled;
     if (presentation.activation == PeekActivation::HoldShortcut) return globalShortcutDown(presentation.peek);
     return impl_->peekEngaged;
@@ -839,7 +1015,7 @@ void DesktopOverlay::present(std::string_view thought) {
         composeThoughtBubble({impl_->bitmap.size.cx, impl_->bitmap.size.cy, impl_->bitmap.pixels},
                              impl_->portraitSize, impl_->presentation.thoughtBubble, thought);
     }
-    const auto opacity = impl_->presentation.cornerPeek ? smoothstep(0.0f, 1.0f, impl_->peekVisibility) : 1.0f;
+    const auto opacity = impl_->presentation.peekMode() ? smoothstep(0.0f, 1.0f, impl_->peekVisibility) : 1.0f;
     impl_->bitmap.present(impl_->window, impl_->position, static_cast<BYTE>(std::lround(255.0f * opacity)));
     impl_->stayInFront();
 }
@@ -887,6 +1063,88 @@ void DesktopOverlay::composeCornerBackground(Surface surface, const DesktopPrese
                                               presentation.edgeColor[2 - channel], blend);
                 pixel[channel] = std::min(pixel[3], static_cast<std::uint8_t>(
                     std::lround(pixel[channel] * portrait + color * haloAlpha)));
+            }
+        }
+    }
+}
+
+int DesktopOverlay::cardMargin(const CardSettings& card) { return cardMarginPixels(card); }
+
+void DesktopOverlay::composeCard(Surface surface, const CardSettings& card) {
+    const int margin = cardMarginPixels(card);
+    const float width = static_cast<float>(surface.width);
+    const float height = static_cast<float>(surface.height);
+    const float halfWidth = width * 0.5f - margin;
+    const float halfHeight = height * 0.5f - margin;
+    auto* pixels = static_cast<OverlayPixel*>(surface.pixels);
+    if (halfWidth < 2.0f || halfHeight < 2.0f) {
+        std::fill_n(reinterpret_cast<std::uint8_t*>(pixels), static_cast<std::size_t>(surface.width) * surface.height * 4,
+                    std::uint8_t{0});
+        return;
+    }
+    const float radius = std::min({static_cast<float>(card.rounding), halfWidth, halfHeight});
+    const float inset = static_cast<float>(card.padding);
+    const float innerHalfWidth = std::max(halfWidth - inset, 1.0f);
+    const float innerHalfHeight = std::max(halfHeight - inset, 1.0f);
+    const float innerRadius = std::clamp(radius - inset, 0.0f, std::min(innerHalfWidth, innerHalfHeight));
+    const auto roundedBox = [](float x, float y, float boxWidth, float boxHeight, float corner) {
+        const float qx = std::abs(x) - boxWidth + corner;
+        const float qy = std::abs(y) - boxHeight + corner;
+        return std::hypot(std::max(qx, 0.0f), std::max(qy, 0.0f)) + std::min(std::max(qx, qy), 0.0f) - corner;
+    };
+    const auto toByte = [](float value) { return static_cast<std::uint8_t>(std::clamp(std::lround(value), 0L, 255L)); };
+    constexpr float shadowReach = 10.0f;
+
+    // Both the OpenGL readback and the layered bitmap store the bottom row first.
+    for (int row = 0; row < surface.height; ++row) {
+        const float y = static_cast<float>(row) + 0.5f - height * 0.5f;
+        for (int column = 0; column < surface.width; ++column) {
+            const float x = static_cast<float>(column) + 0.5f - width * 0.5f;
+            auto& pixel = pixels[static_cast<std::size_t>(row) * surface.width + column];
+            const float outer = roundedBox(x, y, halfWidth, halfHeight, radius);
+            if (outer > shadowReach) {
+                pixel = {};
+                continue;
+            }
+            const OverlayPixel portrait = pixel; // The rendered figure: premultiplied, transparent around her.
+            pixel = {};
+            if (card.shadow) {
+                const float spread = std::clamp(1.0f - (outer + 0.8f) / shadowReach, 0.0f, 1.0f);
+                composite(pixel, 0, 0, 0, 0.38f * spread * spread);
+            }
+            if (card.graphite) {
+                // The microphone overlay's shell: a pale graphite rim around a slightly lighter-at-the-bottom fill.
+                composite(pixel, 64, 64, 64, 0.82f * coverage(outer));
+                const float tone = 10.0f + 11.0f * std::clamp(0.5f - y / (2.0f * halfHeight), 0.0f, 1.0f);
+                composite(pixel, tone, tone, tone, 0.98f * coverage(outer + 0.8f));
+            } else {
+                composite(pixel, card.border[0] * 255.0f, card.border[1] * 255.0f, card.border[2] * 255.0f,
+                          coverage(outer));
+                composite(pixel, card.frame[0] * 255.0f, card.frame[1] * 255.0f, card.frame[2] * 255.0f,
+                          coverage(outer + static_cast<float>(card.borderWidth)));
+            }
+            const float inner = roundedBox(x, y, innerHalfWidth, innerHalfHeight, innerRadius);
+            const float mount = coverage(inner);
+            composite(pixel, card.backdrop[0] * 255.0f, card.backdrop[1] * 255.0f, card.backdrop[2] * 255.0f,
+                      card.backdropOpacity * mount);
+            // The figure over the backdrop, cut off by the inner frame like a picture in a mount.
+            const float figure = portrait.a / 255.0f * mount;
+            const float keep = 1.0f - figure;
+            pixel.b = toByte(portrait.b * mount + pixel.b * keep);
+            pixel.g = toByte(portrait.g * mount + pixel.g * keep);
+            pixel.r = toByte(portrait.r * mount + pixel.r * keep);
+            pixel.a = toByte(255.0f * figure + pixel.a * keep);
+            if (card.innerOutline && card.padding > 0) {
+                const float ring = coverage(std::abs(inner) - 0.5f);
+                if (card.graphite) composite(pixel, 78, 78, 78, 0.55f * ring);
+                else composite(pixel, card.border[0] * 255.0f, card.border[1] * 255.0f, card.border[2] * 255.0f,
+                               0.8f * ring);
+            }
+            if (card.opacity < 1.0f) {
+                pixel.b = toByte(pixel.b * card.opacity);
+                pixel.g = toByte(pixel.g * card.opacity);
+                pixel.r = toByte(pixel.r * card.opacity);
+                pixel.a = toByte(pixel.a * card.opacity);
             }
         }
     }

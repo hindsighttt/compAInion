@@ -1,10 +1,13 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include <glm/glm.hpp>
 
@@ -52,6 +55,13 @@ public:
                      const HairMotionSettings& hair);
     void draw(const MeshUniforms& uniforms, const glm::mat4& viewProjection, MeshPass pass,
               bool blendedCasters = false) const;
+
+    // The phone app draws her itself, from the same model file and shaders (tools/remote_stage).
+    // remoteScene describes, as JSON, everything this loader decides beyond the file: draw order, material flags,
+    // texture use and bounds. writeRemotePose appends the current pose: joint matrices, mesh node transforms and
+    // morph weights before the speech overlay, which the phone applies in step with the voice it plays.
+    [[nodiscard]] std::string remoteScene() const;
+    void writeRemotePose(std::vector<std::uint8_t>& out, std::uint8_t flags = 0) const;
 
 private:
     struct Impl;

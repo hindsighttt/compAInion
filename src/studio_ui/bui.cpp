@@ -104,7 +104,8 @@ bool beginRow(const char* label, float height, Row& row, bool labelColumn = true
     auto* window = GetCurrentWindow();
     if (window->SkipItems) return false;
     const ImVec2 pos = GetCursorScreenPos();
-    const float width = rowWidth();
+    // Inside a panel the rows keep a margin on the right to mirror the indent on the left.
+    const float width = ImMax(1.0f, rowWidth() - (panelDepth > 0 ? px(10) : 0.0f));
     row.bounds = ImRect(pos, pos + ImVec2(width, height));
     if (labelColumn) {
         const float split = ImFloor(width * 0.4f);
@@ -119,7 +120,7 @@ bool beginRow(const char* label, float height, Row& row, bool labelColumn = true
 
 void drawLabel(const Row& row, const char* label) {
     if (row.label.GetWidth() <= 0.0f) return;
-    const ImU32 tint = row.highlight ? color(0x8ab4f8ff) : color(theme::text, 0.86f);
+    const ImU32 tint = row.highlight ? lighten(theme::selection, 55) : color(theme::text, 0.86f);
     textIn(GetWindowDrawList(), row.label, label, tint, {1.0f, 0.5f});
 }
 
@@ -254,10 +255,133 @@ void pushPopupStyle() {
 }
 void popPopupStyle() { PopStyleVar(3); }
 
+std::uint32_t packRgb(const std::array<float, 3>& rgb, std::uint8_t alpha = 0xff) {
+    const auto ch = [](float v) { return static_cast<std::uint32_t>(std::lround(ImClamp(v, 0.0f, 1.0f) * 255.0f)); };
+    return (ch(rgb[0]) << 24) | (ch(rgb[1]) << 16) | (ch(rgb[2]) << 8) | alpha;
+}
+
+std::uint32_t withAlpha(std::uint32_t rgba, std::uint8_t alpha) {
+    return (rgba & 0xffffff00u) | alpha;
+}
+
+std::uint32_t shiftRgb(std::uint32_t rgba, int delta) {
+    const auto ch = [&](int shift) {
+        const int v = static_cast<int>((rgba >> shift) & 0xff) + delta;
+        return static_cast<std::uint32_t>(ImClamp(v, 0, 255)) << shift;
+    };
+    return ch(24) | ch(16) | ch(8) | (rgba & 0xff);
+}
+
+std::uint32_t blendRgb(std::uint32_t a, std::uint32_t b, float t) {
+    const auto ch = [&](int shift) {
+        const float ca = static_cast<float>((a >> shift) & 0xff);
+        const float cb = static_cast<float>((b >> shift) & 0xff);
+        return static_cast<std::uint32_t>(std::lround(ImClamp(ca + (cb - ca) * t, 0.0f, 255.0f))) << shift;
+    };
+    return ch(24) | ch(16) | ch(8) | (a & 0xff);
+}
+
+void syncImGuiColors(ImGuiStyle& style) {
+    auto* c = style.Colors;
+    c[ImGuiCol_Text] = vec(theme::text);
+    c[ImGuiCol_TextDisabled] = vec(theme::textDim);
+    c[ImGuiCol_WindowBg] = vec(theme::editorBorder);
+    c[ImGuiCol_ChildBg] = {0, 0, 0, 0};
+    c[ImGuiCol_PopupBg] = vec(theme::menuBack);
+    c[ImGuiCol_Border] = vec(theme::menuOutline);
+    c[ImGuiCol_BorderShadow] = {0, 0, 0, 0};
+    c[ImGuiCol_FrameBg] = vec(theme::textField);
+    c[ImGuiCol_FrameBgHovered] = vec(theme::fieldHover);
+    c[ImGuiCol_FrameBgActive] = vec(theme::fieldActive);
+    c[ImGuiCol_TitleBg] = vec(theme::editorBorder);
+    c[ImGuiCol_TitleBgActive] = vec(theme::editorBorder);
+    c[ImGuiCol_MenuBarBg] = vec(theme::topBar);
+    c[ImGuiCol_ScrollbarBg] = {0, 0, 0, 0};
+    c[ImGuiCol_ScrollbarGrab] = vec(withAlpha(blendRgb(theme::panel, theme::textDim, 0.42f), 0x99));
+    c[ImGuiCol_ScrollbarGrabHovered] = vec(withAlpha(blendRgb(theme::panel, theme::textDim, 0.56f), 0xcc));
+    c[ImGuiCol_ScrollbarGrabActive] = vec(withAlpha(blendRgb(theme::panel, theme::textDim, 0.70f), 0xff));
+    c[ImGuiCol_CheckMark] = vec(0xffffffff);
+    c[ImGuiCol_SliderGrab] = vec(theme::selection);
+    c[ImGuiCol_SliderGrabActive] = vec(shiftRgb(theme::selection, 20));
+    c[ImGuiCol_Button] = vec(theme::field);
+    c[ImGuiCol_ButtonHovered] = vec(theme::fieldHover);
+    c[ImGuiCol_ButtonActive] = vec(theme::selection);
+    c[ImGuiCol_Header] = vec(withAlpha(theme::selection, 0x99));
+    c[ImGuiCol_HeaderHovered] = vec(theme::selection);
+    c[ImGuiCol_HeaderActive] = vec(theme::selection);
+    c[ImGuiCol_Separator] = vec(theme::editorBorder);
+    c[ImGuiCol_SeparatorHovered] = vec(theme::outline);
+    c[ImGuiCol_SeparatorActive] = vec(theme::selection);
+    c[ImGuiCol_ResizeGrip] = {0, 0, 0, 0};
+    c[ImGuiCol_ResizeGripHovered] = {0, 0, 0, 0};
+    c[ImGuiCol_ResizeGripActive] = {0, 0, 0, 0};
+    c[ImGuiCol_DockingEmptyBg] = vec(theme::editorBorder);
+    c[ImGuiCol_DockingPreview] = vec(withAlpha(theme::selection, 0x66));
+    c[ImGuiCol_TextSelectedBg] = vec(withAlpha(theme::selection, 0x99));
+    c[ImGuiCol_NavCursor] = vec(theme::selection);
+    c[ImGuiCol_ModalWindowDimBg] = vec(0x00000066);
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------------------------
-// Setup
+// Setup & Theme
+
+ThemeSettings themePreset(int index) {
+    ThemeSettings s;
+    if (index == 1) {
+        // Obsidian: ultra-dark OLED canvas (#070708), cool obsidian surfaces (#111114 / #15151a), crisp teal accent.
+        s.preset = 1;
+        s.background = {0x07 / 255.0f, 0x07 / 255.0f, 0x08 / 255.0f};
+        s.surface = {0x11 / 255.0f, 0x11 / 255.0f, 0x14 / 255.0f};
+        s.panel = {0x15 / 255.0f, 0x15 / 255.0f, 0x1a / 255.0f};
+        s.control = {0x1f / 255.0f, 0x1f / 255.0f, 0x24 / 255.0f};
+        s.border = {0x25 / 255.0f, 0x25 / 255.0f, 0x2c / 255.0f};
+        s.accent = {0x3b / 255.0f, 0xa8 / 255.0f, 0x9c / 255.0f};
+        s.text = {0xe8 / 255.0f, 0xe8 / 255.0f, 0xed / 255.0f};
+        s.textDim = {0x8e / 255.0f, 0x8e / 255.0f, 0x98 / 255.0f};
+    }
+    return s;
+}
+
+void applyTheme(const ThemeSettings& s) {
+    const std::uint32_t bg = packRgb(s.background);
+    const std::uint32_t surf = packRgb(s.surface);
+    const std::uint32_t pnl = packRgb(s.panel);
+    const std::uint32_t ctrl = packRgb(s.control);
+    const std::uint32_t brd = packRgb(s.border);
+    const std::uint32_t acc = packRgb(s.accent);
+    const std::uint32_t txt = packRgb(s.text);
+    const std::uint32_t dim = packRgb(s.textDim);
+
+    theme::editorBorder = bg;
+    theme::topBar = blendRgb(bg, surf, 0.85f);
+    theme::header = blendRgb(surf, pnl, 0.5f);
+    theme::region = surf;
+    theme::viewport = surf;
+    theme::outliner = surf;
+    theme::panel = pnl;
+    theme::navBar = blendRgb(bg, surf, 0.45f);
+    theme::field = ctrl;
+    theme::fieldHover = shiftRgb(ctrl, 10);
+    theme::fieldActive = blendRgb(bg, surf, 0.25f);
+    theme::textField = blendRgb(bg, surf, 0.25f);
+    theme::menuField = blendRgb(surf, pnl, 0.5f);
+    theme::menuBack = surf;
+    theme::menuOutline = brd;
+    theme::outline = brd;
+    theme::selection = acc;
+    theme::text = txt;
+    theme::textDim = dim;
+    theme::textMuted = blendRgb(dim, surf, 0.3f);
+    theme::tooltip = blendRgb(bg, surf, 0.2f);
+    theme::scrubbing = blendRgb(bg, surf, 0.2f);
+    theme::outlinerActive = blendRgb(surf, acc, 0.45f);
+    theme::outlinerSelected = blendRgb(surf, acc, 0.22f);
+
+    syncImGuiColors(baseStyle);
+    if (ImGui::GetCurrentContext()) syncImGuiColors(GetStyle());
+}
 
 void setup(float scale) {
     auto& io = GetIO();
@@ -291,45 +415,8 @@ void setup(float scale) {
     style.WindowMenuButtonPosition = ImGuiDir_None;
     style.DisabledAlpha = 0.45f;
 
-    auto* c = style.Colors;
-    c[ImGuiCol_Text] = vec(theme::text);
-    c[ImGuiCol_TextDisabled] = vec(theme::textDim);
-    c[ImGuiCol_WindowBg] = vec(theme::editorBorder);
-    c[ImGuiCol_ChildBg] = {0, 0, 0, 0};
-    c[ImGuiCol_PopupBg] = vec(theme::menuBack);
-    c[ImGuiCol_Border] = vec(theme::menuOutline);
-    c[ImGuiCol_BorderShadow] = {0, 0, 0, 0};
-    c[ImGuiCol_FrameBg] = vec(theme::textField);
-    c[ImGuiCol_FrameBgHovered] = vec(0x303030ff);
-    c[ImGuiCol_FrameBgActive] = vec(0x0b0b0bff);
-    c[ImGuiCol_TitleBg] = vec(theme::editorBorder);
-    c[ImGuiCol_TitleBgActive] = vec(theme::editorBorder);
-    c[ImGuiCol_MenuBarBg] = vec(theme::topBar);
-    c[ImGuiCol_ScrollbarBg] = {0, 0, 0, 0};
-    c[ImGuiCol_ScrollbarGrab] = vec(0x5a5a5a99);
-    c[ImGuiCol_ScrollbarGrabHovered] = vec(0x6e6e6ecc);
-    c[ImGuiCol_ScrollbarGrabActive] = vec(0x828282ff);
-    c[ImGuiCol_CheckMark] = vec(0xffffffff);
-    c[ImGuiCol_SliderGrab] = vec(theme::selection);
-    c[ImGuiCol_SliderGrabActive] = vec(0x5a87ccff);
-    c[ImGuiCol_Button] = vec(theme::field);
-    c[ImGuiCol_ButtonHovered] = vec(theme::fieldHover);
-    c[ImGuiCol_ButtonActive] = vec(theme::selection);
-    c[ImGuiCol_Header] = vec(0x4772b399);
-    c[ImGuiCol_HeaderHovered] = vec(theme::selection);
-    c[ImGuiCol_HeaderActive] = vec(theme::selection);
-    c[ImGuiCol_Separator] = vec(theme::editorBorder);
-    c[ImGuiCol_SeparatorHovered] = vec(0x222222ff);
-    c[ImGuiCol_SeparatorActive] = vec(0x4772b3ff);
-    c[ImGuiCol_ResizeGrip] = {0, 0, 0, 0};
-    c[ImGuiCol_ResizeGripHovered] = {0, 0, 0, 0};
-    c[ImGuiCol_ResizeGripActive] = {0, 0, 0, 0};
-    c[ImGuiCol_DockingEmptyBg] = vec(theme::editorBorder);
-    c[ImGuiCol_DockingPreview] = vec(0x4772b366);
-    c[ImGuiCol_TextSelectedBg] = vec(0x4772b399);
-    c[ImGuiCol_NavCursor] = vec(theme::selection);
-    c[ImGuiCol_ModalWindowDimBg] = vec(0x00000066);
     baseStyle = style;
+    applyTheme(themePreset(0));
     setScale(scale);
 }
 
@@ -402,6 +489,10 @@ void drawIcon(ImDrawList* d, Icon icon, ImVec2 c, float s, ImU32 t) {
     };
     switch (icon) {
     case Icon::None: break;
+    case Icon::Chat:
+        d->AddRect(p(-0.82f, -0.68f), p(0.82f, 0.42f), t, h * 0.35f, 0, th);
+        d->AddTriangleFilled(p(-0.42f, 0.38f), p(-0.08f, 0.38f), p(-0.55f, 0.82f), t);
+        break;
     case Icon::Logo: {
         d->AddCircleFilled(p(-0.32f, -0.2f), h * 0.42f, t, 20);
         d->AddCircleFilled(p(0.32f, -0.2f), h * 0.42f, t, 20);
@@ -1321,7 +1412,7 @@ void propInfo(const char* label, const char* value) {
 
 void propNote(const char* text, std::uint32_t tint) {
     if (measureOnly) return;
-    PushStyleColor(ImGuiCol_Text, vec(tint));
+    PushStyleColor(ImGuiCol_Text, vec(tint ? tint : theme::textDim));
     PushTextWrapPos(GetCursorPosX() + rowWidth());
     TextUnformatted(text);
     PopTextWrapPos();

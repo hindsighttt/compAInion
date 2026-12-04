@@ -230,6 +230,16 @@ VoiceControls::VoiceControls(const std::filesystem::path& directory, std::filesy
     std::ifstream mcp(directory / "mcp-enabled.txt");
     std::string mcpMode;
     mcpEnabled = mcp >> mcpMode && mcpMode == "on";
+    std::ifstream systemAudio(directory / "system-audio.cfg");
+    if (systemAudio >> systemAudioMode >> systemAudioShortcut.key >> systemAudioShortcut.modifiers) {
+        systemAudioMode = std::clamp(systemAudioMode, 0, 1);
+        if (!validShortcut(systemAudioShortcut, true, false) ||
+            sameShortcut(effectiveVoiceShortcut(talkShortcut, false), systemAudioShortcut) ||
+            sameShortcut(effectiveVoiceShortcut(talkShortcut, true), systemAudioShortcut) ||
+            sameShortcut(effectiveVoiceShortcut(muteShortcut, false), systemAudioShortcut) ||
+            sameShortcut(effectiveVoiceShortcut(muteShortcut, true), systemAudioShortcut))
+            systemAudioShortcut = {};
+    }
 }
 
 void VoiceControls::setMcpEnabled(bool enabled) {
@@ -435,6 +445,9 @@ void VoiceControls::save() const {
             << ' ' << waitForLoopEnd << ' ' << emotions << ' ' << animationControl << ' ' << screenAccess << ' ' << clipboardAccess
             << ' ' << talkShortcut.modifiers << ' ' << muteShortcut.modifiers << '\n';
     });
+    writeVoiceControl(settingsFile.parent_path() / "system-audio.cfg", [&](auto& out) {
+        out << systemAudioMode << ' ' << systemAudioShortcut.key << ' ' << systemAudioShortcut.modifiers << '\n';
+    });
 }
 
 void VoiceControls::applyCharacterVoice(const CharacterVoice& settings) {
@@ -481,6 +494,18 @@ void VoiceControls::acknowledgeCapture(std::uint64_t id) const {
     writeVoiceControl(settingsFile.parent_path() / "capture-ack.txt", [&](auto& out) { out << id << '\n'; });
 }
 
+void VoiceControls::sendMessage(std::string_view text) const {
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) text.remove_prefix(1);
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) text.remove_suffix(1);
+    if (text.empty()) return;
+    const auto directory = settingsFile.parent_path() / "studio-messages";
+    std::filesystem::create_directories(directory);
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    char name[48];
+    std::snprintf(name, sizeof(name), "%020lld.txt", static_cast<long long>(stamp));
+    writeVoiceControl(directory / name, [&](auto& out) { out << text << '\n'; });
+}
+
 bool VoiceControls::thinking() const {
     return status_ == "Waiting for DeepSeek" || status_.starts_with("Working: ") ||
            status_ == "Generating audio" || status_ == "Waiting to speak";
@@ -525,28 +550,39 @@ void VoiceControls::updateHotkeys(GLFWwindow* window, bool typing, bool live, st
     };
     const bool talkDown = talkMode != 0 && keyDown(talkShortcut);
     const bool muteDown = keyDown(muteShortcut);
+    const bool systemAudioDown = keyDown(systemAudioShortcut);
     const bool talkChanged = previousMode_ != talkMode || previousTalkShortcut_ != talkShortcut;
+    const bool systemAudioChanged =
+        previousSystemAudioMode_ != systemAudioMode || previousSystemAudioShortcut_ != systemAudioShortcut;
     const bool toggleMute = muteDown && !muteDown_ && muteShortcut == previousMuteShortcut_;
     if (talkChanged || muteMicrophone || talkMode == 0) talkActive_ = false;
     else if (talkMode == 1) talkActive_ = talkDown;
     else if (talkDown && !talkDown_) talkActive_ = !talkActive_;
-    const bool cornerManual = talkMode == 0 && cornerListening.has_value();
-    const bool recording = !muteMicrophone && (talkActive_ || cornerListening.value_or(false));
-    if (recording != publishedTalk_ || cornerManual != publishedCornerManual_) {
+    if (systemAudioChanged || systemAudioShortcut.key == GLFW_KEY_UNKNOWN) systemAudioActive_ = false;
+    else if (systemAudioMode == 0) systemAudioActive_ = systemAudioDown;
+    else if (systemAudioDown && !systemAudioDown_) systemAudioActive_ = !systemAudioActive_;
+    const bool cornerManual = !systemAudioActive_ && talkMode == 0 && cornerListening.has_value();
+    const bool recording = systemAudioActive_ || (!muteMicrophone && (talkActive_ || cornerListening.value_or(false)));
+    if (recording != publishedTalk_ || cornerManual != publishedCornerManual_ || systemAudioActive_ != publishedSystemAudio_) {
         writeVoiceControl(settingsFile.parent_path() / "talk.txt", [&](auto& out) {
             out << recording;
-            if (cornerManual) out << " 1";
+            if (systemAudioActive_) out << " 0 1";
+            else if (cornerManual) out << " 1";
             out << '\n';
         });
         if (recording && !publishedTalk_) talkStarted_ = true;
         publishedTalk_ = recording;
         publishedCornerManual_ = cornerManual;
+        publishedSystemAudio_ = systemAudioActive_;
     }
     talkDown_ = talkDown;
     muteDown_ = muteDown;
+    systemAudioDown_ = systemAudioDown;
     previousMode_ = talkMode;
+    previousSystemAudioMode_ = systemAudioMode;
     previousTalkShortcut_ = talkShortcut;
     previousMuteShortcut_ = muteShortcut;
+    previousSystemAudioShortcut_ = systemAudioShortcut;
     if (toggleMute) {
         muteVoice = !muteVoice;
         save();
@@ -570,12 +606,14 @@ TuningPanel::TuningPanel(GLFWwindow* window, const std::filesystem::path& layout
         std::filesystem::create_directories(layoutFile.parent_path(), error);
         const auto filename = layoutFile.u8string();
         layoutFilename_.assign(filename.begin(), filename.end());
+        themeFile_ = layoutFile.parent_path() / "studio-theme.cfg";
     }
     auto& io = ImGui::GetIO();
     io.IniFilename = layoutFilename_.empty() ? nullptr : layoutFilename_.c_str();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_DockingEnable;
     io.ConfigWindowsMoveFromTitleBarOnly = true;
     bui::setup(1.0f);
+    loadTheme();
 #ifdef _WIN32
     // Keeps the sign-in entry pointing at this executable, and moves one saved under the old project name.
     startWithWindows_ = startupRegistered(true);
@@ -592,9 +630,66 @@ TuningPanel::TuningPanel(GLFWwindow* window, const std::filesystem::path& layout
 }
 
 TuningPanel::~TuningPanel() {
+#ifdef _WIN32
+    if (promptCardTexture_) glDeleteTextures(1, &promptCardTexture_);
+#endif
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplGlfw_Shutdown();
     ImGui::DestroyContext();
+}
+
+void TuningPanel::loadTheme() {
+    theme_ = bui::themePreset(0);
+    if (themeFile_.empty()) return;
+    std::ifstream in(themeFile_);
+    std::string header;
+    if (!std::getline(in, header) || header != "studio-theme-1") return;
+    auto readRgb = [](std::istringstream& line, std::array<float, 3>& out) {
+        float r, g, b;
+        if (line >> r >> g >> b && std::isfinite(r) && std::isfinite(g) && std::isfinite(b))
+            out = {std::clamp(r, 0.0f, 1.0f), std::clamp(g, 0.0f, 1.0f), std::clamp(b, 0.0f, 1.0f)};
+    };
+    for (std::string raw; std::getline(in, raw);) {
+        std::istringstream line(raw);
+        std::string key;
+        if (!(line >> key)) continue;
+        if (key == "preset") {
+            int p = 0;
+            if (line >> p) theme_.preset = std::clamp(p, 0, 2);
+        } else if (key == "background") readRgb(line, theme_.background);
+        else if (key == "surface") readRgb(line, theme_.surface);
+        else if (key == "panel") readRgb(line, theme_.panel);
+        else if (key == "control") readRgb(line, theme_.control);
+        else if (key == "border") readRgb(line, theme_.border);
+        else if (key == "accent") readRgb(line, theme_.accent);
+        else if (key == "text") readRgb(line, theme_.text);
+        else if (key == "textDim") readRgb(line, theme_.textDim);
+    }
+    if (theme_.preset == 0 || theme_.preset == 1) theme_ = bui::themePreset(theme_.preset);
+    bui::applyTheme(theme_);
+}
+
+void TuningPanel::saveTheme() const {
+    if (themeFile_.empty()) return;
+    try {
+        writeVoiceControl(themeFile_, [&](auto& out) {
+            auto writeRgb = [&](const char* name, const std::array<float, 3>& c) {
+                out << name << ' ' << c[0] << ' ' << c[1] << ' ' << c[2] << '\n';
+            };
+            out << "studio-theme-1\n";
+            out << "preset " << theme_.preset << '\n';
+            writeRgb("background", theme_.background);
+            writeRgb("surface", theme_.surface);
+            writeRgb("panel", theme_.panel);
+            writeRgb("control", theme_.control);
+            writeRgb("border", theme_.border);
+            writeRgb("accent", theme_.accent);
+            writeRgb("text", theme_.text);
+            writeRgb("textDim", theme_.textDim);
+        });
+    } catch (...) {
+        // Theme persistence is best-effort and must not interrupt Studio UI interaction.
+    }
 }
 
 void TuningPanel::beginFrame(bool hasClips) {
@@ -681,6 +776,7 @@ void TuningPanel::setCharacterCornerPeek(std::filesystem::path path, std::option
 
 void TuningPanel::saveDesktopDraft(bool startLive, bool saveCornerSettings) {
     try {
+        if (desktopDraft_.card.enabled) desktopDraft_.cornerPeek = false; // One portrait style at a time.
         auto defaults = desktopDraft_;
         const CornerPeekSettings& corner = desktopDraft_;
         if (!characterCornerPeekFile_.empty()) {

@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import shutil
 import tempfile
-from threading import Lock, Thread
+from threading import Event, RLock, Thread
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -73,7 +73,8 @@ def invocation(agent, access, session, model, prompt, opencode_major=2):
         allowed = "Read,Glob,Grep" if access == "review" else "Read,Glob,Grep,Edit,Write,Bash,PowerShell"
         mode = "plan" if access == "review" else "acceptEdits"
         options = ["-p", "--restricted", "--permission-mode", mode, "--permission-prompts", "none",
-                   "--output-format", "json", "--tools", allowed]
+                   # Streamed so the session ID is known from the first line, even if the run is stopped.
+                   "--output-format", "stream-json", "--verbose", "--tools", allowed]
         if access == "work":
             options.extend(["--allowedTools", "Read,Glob,Grep,Edit,Write,Bash,PowerShell"])
         if session:
@@ -99,10 +100,11 @@ def invocation(agent, access, session, model, prompt, opencode_major=2):
     return [*options, "--", prompt], None
 
 
-def summarize_output(agent, output):
+def summarize_output(agent, output, head=""):
     report = []
     errors = []
     session = None
+    partial = ""
     for line in output.splitlines():
         try:
             event = json.loads(line)
@@ -124,12 +126,20 @@ def summarize_output(agent, output):
                     error = error.get("message") or error.get("data")
                 if error:
                     errors.append(str(error))
-        elif agent == "claude" and kind == "result":
-            session = event.get("session_id")
-            if isinstance(event.get("result"), str):
-                report[:] = [event["result"]]
-            if event.get("is_error"):
-                errors.append(str(event.get("errors") or event.get("result") or "Claude Code reported an error"))
+        elif agent == "claude":
+            if kind == "system" and event.get("subtype") == "init":
+                session = event.get("session_id") or session
+            elif kind == "assistant":
+                content = (event.get("message") or {}).get("content")
+                text = "".join(block.get("text", "") for block in content
+                               if isinstance(block, dict) and block.get("type") == "text") if isinstance(content, list) else ""
+                partial = text.strip() or partial
+            elif kind == "result":
+                session = event.get("session_id") or session
+                if isinstance(event.get("result"), str):
+                    report[:] = [event["result"]]
+                if event.get("is_error"):
+                    errors.append(str(event.get("errors") or event.get("result") or "Claude Code reported an error"))
         elif agent == "opencode":
             session = event.get("sessionID") or event.get("sessionId") or session
             part = event.get("part") or {}
@@ -140,6 +150,12 @@ def summarize_output(agent, output):
                 if isinstance(error, dict):
                     error = (error.get("data") or {}).get("message") or error.get("message") or error
                 errors.append(str(error or "OpenCode reported an error"))
+    if not report and partial:
+        # A run stopped part-way has no final result; what it last said is the best report there is.
+        report.append(partial)
+    if (not isinstance(session, str) or not ID.fullmatch(session)) and head:
+        # Long output is truncated from the front, but the session ID is announced at the very start.
+        session = summarize_output(agent, head)[1]
     if not isinstance(session, str) or not ID.fullmatch(session):
         session = None
     return "\n\n".join(report).strip(), session, "\n".join(errors)
@@ -153,8 +169,10 @@ class CodingDelegates:
         self.redact = redact
         # Called from a worker thread with the finished run's report. Keep it thread-safe.
         self.on_finished = on_finished
-        self.lock = Lock()
+        self.lock = RLock()
         self.running = {}
+        # Per running run: its stop event and any follow-up waiting to start once it ends.
+        self.controls = {}
         # A finished run stays here, keyed by run ID, from the moment its process exits until the
         # consumer claims its notification. Until then its report is withheld from the read and list
         # tools, so the assistant cannot announce results ahead of (and again with) the notification.
@@ -184,7 +202,8 @@ class CodingDelegates:
             raise ValueError("Choose a run ID returned by list_agent_runs")
         with self.lock:
             if run_id in self.running:
-                raise ValueError("That agent run is still in progress. Its report arrives when it finishes.")
+                raise ValueError("That agent run is still in progress. Use interrupt_coding_task to stop it "
+                                 "or send it a follow-up; its report arrives when it finishes.")
             if run_id in self.undelivered:
                 raise ValueError("That agent run just finished. Its report is arriving as a background "
                                  "notification; wait for it.")
@@ -288,33 +307,95 @@ class CodingDelegates:
         if self.resolve(relative) != directory:
             raise ValueError("Agent working directory changed while approval was pending")
         self.directory.mkdir(parents=True, exist_ok=True)
-        prompt = (task + "\n\nUse the current workspace. Return a report covering results, files changed, "
-                  "checks actually run, and any blockers. Do not publish, deploy, or contact third parties "
-                  "as part of this task unless the user separately authorizes it.")
-        if access == "review":
-            prompt += "\nReview only. Do not edit files or run commands that make changes."
         env = {key: value for key, value in os.environ.items()
                if key.upper() not in {"DEEPSEEK_API_KEY", "FISH_API_KEY", "TAVILY_API_KEY", "BRAVE_SEARCH_API_KEY", "CLAUDECODE",
                                       "CODEX_APP_TOOLS_PIPE_PATH", "CODEX_THREAD_ID",
                                       "CODEX_TOOL_CALL_ID", "CODEX_SESSION_ID"}}
         run_id = uuid4().hex
-        info = {"run_id": run_id, "agent": agent, "access": access, "cwd": relative,
-                "started": datetime.now(timezone.utc).isoformat()}
-        with self.lock:
-            self.running[run_id] = info
-        job = dict(run_id=run_id, agent=agent, access=access, relative=relative, directory=directory,
-                   prefix=prefix, session=session, model=model, prompt=prompt, env=env,
-                   timeout_seconds=timeout_seconds, cancel=cancel, resume_run_id=resume_run_id)
-        Thread(target=self.background, kwargs=job, name=f"agent-{agent}-{run_id[:8]}", daemon=True).start()
+        self.start(run_id, cancel, agent=agent, access=access, relative=relative, directory=directory,
+                   prefix=prefix, session=session, model=model, prompt=self.wrap_task(task, access), env=env,
+                   timeout_seconds=timeout_seconds, resume_run_id=resume_run_id)
         return {"approved": True, "status": "running", "run_id": run_id, "agent": agent,
                 "note": f"{AGENTS[agent]} is working in the background. Tell the user it was launched and "
                         "end your turn. Do not wait, poll, or guess at its results; its report is delivered "
-                        "automatically as a background notification when it finishes."}
+                        "automatically as a background notification when it finishes. To steer or stop it "
+                        "meanwhile, use interrupt_coding_task."}
+
+    @staticmethod
+    def wrap_task(task, access):
+        prompt = (task + "\n\nUse the current workspace. Return a report covering results, files changed, "
+                  "checks actually run, and any blockers. Do not publish, deploy, or contact third parties "
+                  "as part of this task unless the user separately authorizes it.")
+        if access == "review":
+            prompt += "\nReview only. Do not edit files or run commands that make changes."
+        return prompt
+
+    def start(self, run_id, cancel, **job):
+        """Register a run and start its worker thread. `cancel` is the session-level cancellation."""
+        stop = Event()
+        info = {"run_id": run_id, "agent": job["agent"], "access": job["access"], "cwd": job["relative"],
+                "started": datetime.now(timezone.utc).isoformat()}
+        if job["resume_run_id"]:
+            info["resumed_from"] = job["resume_run_id"]
+        with self.lock:
+            self.running[run_id] = info
+            self.controls[run_id] = {"stop": stop, "cancel": cancel, "job": dict(job),
+                                     "followup": None, "followup_id": None}
+        Thread(target=self.background, kwargs=dict(job, run_id=run_id,
+                                                   cancel=lambda: stop.is_set() or cancel(), stopped=stop.is_set),
+               name=f"agent-{job['agent']}-{run_id[:8]}", daemon=True).start()
+
+    def interrupt(self, confirm, _cancel, run_id, follow_up=None, stop=True):
+        """Stop a running run, send it a follow-up, or both.
+
+        Neither CLI accepts new input mid-turn in the headless mode used here, so a follow-up is delivered by
+        ending the run and resuming its session with the new message. With stop=False the follow-up is held and
+        resumes the session once the run finishes on its own.
+        """
+        if not isinstance(run_id, str) or not re.fullmatch(r"[a-f0-9]{32}", run_id):
+            raise ValueError("Choose a run ID of a run that is still in progress")
+        if follow_up is not None and (not isinstance(follow_up, str) or len(follow_up) > 8000 or "\x00" in follow_up):
+            raise ValueError("A follow-up must be text of up to 8,000 characters")
+        follow_up = (follow_up or "").strip() or None
+        if not isinstance(stop, bool):
+            raise ValueError("stop must be true or false")
+        if not stop and not follow_up:
+            raise ValueError("Nothing to do: give a follow-up, or leave stop on to interrupt the run")
+        with self.lock:
+            if run_id not in self.controls:
+                raise ValueError("That run is not in progress. If it just finished, wait for its report and "
+                                 "resume it with delegate_coding_task.")
+            agent = self.running[run_id]["agent"]
+        if follow_up and not confirm(f"Send this follow-up to {AGENTS[agent]}"
+                                     f"{' and interrupt it' if stop else ' once it finishes'}?\n\n{follow_up}"):
+            return {"error": "User declined this follow-up", "approved": False}
+        with self.lock:
+            control = self.controls.get(run_id)
+            if control is None:
+                raise ValueError("That run finished while waiting for approval. Wait for its report and "
+                                 "resume it with delegate_coding_task.")
+            result = {"approved": True, "run_id": run_id, "stopping": stop}
+            if follow_up:
+                combined = (control["followup"] + "\n\n" + follow_up) if control["followup"] else follow_up
+                if len(combined) > 8000:
+                    raise ValueError("Too many queued follow-ups; wait for the run to pick them up")
+                control["followup"] = combined
+                control["followup_id"] = control["followup_id"] or uuid4().hex
+                result["follow_up_run_id"] = control["followup_id"]
+            if stop:
+                control["stop"].set()
+        result["note"] = ("Stopping the run now. " if stop else "") + (
+            "The follow-up resumes the same session as soon as it ends, as the run named in follow_up_run_id; "
+            "only that run's report will be delivered. Tell the user and end your turn."
+            if follow_up else "Its report, with whatever it had done so far, is delivered as a background "
+                              "notification. Tell the user and end your turn.")
+        return result
 
     def background(self, run_id, resume_run_id, **job):
+        stopped = job.pop("stopped", None)
         answer = None
         try:
-            answer = self.execute(run_id=run_id, resume_run_id=resume_run_id, **job)
+            answer = self.execute(run_id=run_id, resume_run_id=resume_run_id, stopped=stopped, **job)
         except Exception as error:  # The worker must always report back.
             answer = self.save(run_id, job["agent"], job["access"], job["relative"], job["model"],
                                job["session"], None, resume_run_id, {"exit_code": None, "truncated": False},
@@ -322,24 +403,49 @@ class CodingDelegates:
         finally:
             answer = answer or {"run_id": run_id, "agent": job["agent"], "ok": False,
                                 "error": "The agent run ended without a report"}
+            self.finish(run_id, answer)
+
+    def finish(self, run_id, answer):
+        with self.lock:
+            control = self.controls.pop(run_id, None)
+            follow = control["followup"] if control else None
+            session = self.saved_session(run_id) if follow else None
+            if follow and session and not control["cancel"]():
+                # Chain the follow-up onto the same session. It is registered before this run leaves
+                # `running`, so active() never dips to zero, and this run's own notification is replaced by
+                # the follow-up's report.
+                self.running.pop(run_id, None)
+                job = dict(control["job"], session=session, prompt=self.wrap_task(follow, control["job"]["access"]),
+                           resume_run_id=run_id)
+                self.start(control["followup_id"], control["cancel"], **job)
+                return
+            if follow:
+                answer = dict(answer, error=((answer.get("error") or "") + " The queued follow-up could not "
+                              "be sent because this run has no resumable session.").strip(), ok=False)
             # Move the run from running to undelivered in one step, so no tool call can see it finished
             # before the notification is queued, and each run ID is queued at most once.
-            with self.lock:
-                info = self.running.pop(run_id, None) or {"run_id": run_id, "agent": job["agent"]}
-                notify = (self.on_finished is not None and run_id not in self.delivered
-                          and run_id not in self.undelivered)
-                if notify:
-                    self.undelivered[run_id] = info
+            info = self.running.pop(run_id, None) or {"run_id": run_id, "agent": answer.get("agent")}
+            notify = (self.on_finished is not None and run_id not in self.delivered
+                      and run_id not in self.undelivered)
             if notify:
-                try:
-                    self.on_finished(answer)
-                except Exception:
-                    # Nothing will claim it, so release the report to the read tool instead.
-                    with self.lock:
-                        self.undelivered.pop(run_id, None)
+                self.undelivered[run_id] = info
+        if notify:
+            try:
+                self.on_finished(answer)
+            except Exception:
+                # Nothing will claim it, so release the report to the read tool instead.
+                with self.lock:
+                    self.undelivered.pop(run_id, None)
+
+    def saved_session(self, run_id):
+        try:
+            session = json.loads((self.directory / (run_id + ".json")).read_text(encoding="utf-8")).get("session")
+        except (OSError, ValueError):
+            return None
+        return session if isinstance(session, str) and ID.fullmatch(session) else None
 
     def execute(self, run_id, agent, access, relative, directory, prefix, session, model, prompt, env,
-                timeout_seconds, cancel, resume_run_id):
+                timeout_seconds, cancel, resume_run_id, stopped=None):
         major = 2
         with tempfile.TemporaryDirectory(prefix="waifu-delegate-") as temporary:
             if agent == "opencode":
@@ -355,8 +461,10 @@ class CodingDelegates:
             flags, input_text = invocation(agent, access, session, model, prompt, major)
             result = run_process([*prefix, *flags], directory, env, timeout_seconds, cancel,
                                  input_text=input_text, output_limit=AGENT_OUTPUT_LIMIT)
-        report, new_session, agent_error = summarize_output(agent, result["output"])
+        report, new_session, agent_error = summarize_output(agent, result["output"], result.get("head", ""))
         error = result.get("error") or agent_error
+        if result.get("error") and stopped and stopped():
+            error = "Stopped on request before it finished; the report is what it had done so far."
         if result["exit_code"] != 0 and not error:
             error = f"{AGENTS[agent]} exited with code {result['exit_code']}"
         if not report and not error:

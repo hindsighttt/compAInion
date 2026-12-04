@@ -1,6 +1,7 @@
 """Talk to Cissia using local transcription, DeepSeek, and Fish Audio."""
 
 import argparse
+import base64
 import json
 from math import isfinite
 import os
@@ -14,10 +15,13 @@ from time import monotonic_ns, sleep
 from typing import NamedTuple
 
 from coding_delegates import AGENTS, command_prefix
-from desktop_agent import DesktopTools
+from desktop_agent import DesktopTools, windows_approval
 from model_setup import ensure_speech_models
+from remote_bridge import RemoteBridge, remote_enabled, remote_token
 from scheduled_tasks import describe_schedule
-from speech_to_text import CORNER_PEEK_TALK_MODE, ENGINES, MODEL_DIR, RATE, listen
+from speech_to_text import (
+    CORNER_PEEK_TALK_MODE, ENGINES, MODEL_DIR, RATE, SYSTEM_AUDIO_TALK_MODE, decode_long, listen, load_engine,
+)
 
 PROJECT = Path(__file__).resolve().parents[1]
 VOICE_DIR = PROJECT / "build" / "voice-chat"
@@ -25,6 +29,8 @@ SYSTEM_PROMPT = PROJECT / "cissia-system-prompt.txt"
 # How compAInion works (speech rules, tools, settings). Added after her personality on every turn.
 OPERATING_PROMPT = PROJECT / "cissia-operating-prompt.txt"
 RELEASE = PROJECT / "build" / "Release"
+# Extra receivers of every voice status, such as the phone app bridge.
+STATUS_LISTENERS = []
 
 
 class VoiceSettings(NamedTuple):
@@ -93,14 +99,43 @@ def read_voice_settings():
     except (OSError, ValueError, TypeError):
         return VoiceSettings()
 
+def pop_studio_message(directory):
+    """Pop the oldest message typed in Studio's viewport prompt box, if any."""
+    inbox = directory / "studio-messages"
+    if not inbox.is_dir():
+        return None
+    for path in sorted(inbox.glob("*.txt")):
+        try:
+            text = path.read_text(encoding="utf-8").strip()
+            path.unlink(missing_ok=True)
+        except OSError:
+            continue
+        if text:
+            return text
+    return None
+
+
+def clear_studio_messages(directory):
+    inbox = directory / "studio-messages"
+    if not inbox.is_dir():
+        return
+    for path in inbox.glob("*.txt"):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def read_talk_state(path, mode):
     try:
         fields = path.read_text(encoding="utf-8").split()
     except OSError:
-        return mode, False
+        return mode, False, False
+    if fields[2:3] == ["1"]:
+        return SYSTEM_AUDIO_TALK_MODE, fields[:1] == ["1"], True
     if mode == 0 and fields[1:2] == ["1"]:
         mode = CORNER_PEEK_TALK_MODE
-    return mode, bool(mode and fields[:1] == ["1"])
+    return mode, bool(mode and fields[:1] == ["1"]), False
 
 
 def write_microphone_list():
@@ -125,6 +160,8 @@ def write_microphone_list():
 
 
 def set_voice_status(state):
+    for listener in STATUS_LISTENERS:
+        listener(state)
     temporary = VOICE_DIR / f"status-{os.getpid()}.tmp"
     try:
         temporary.write_text(state + "\n", encoding="utf-8")
@@ -221,6 +258,7 @@ def run_session(args, session_directory):
     publish_meter = microphone_meter(VOICE_DIR)
     talk_state = VOICE_DIR / "talk.txt"
     talk_state.write_text("0\n", encoding="utf-8")
+    clear_studio_messages(VOICE_DIR)
     set_voice_status("Starting")
     if args.device is not None:
         if args.device not in microphones:
@@ -240,6 +278,29 @@ def run_session(args, session_directory):
                    "WAIFU_RESTORE_CHARACTER": "1" if prompt_file == SYSTEM_PROMPT else "0"}
     environment.pop("WAIFU_VIEWER_EXECUTABLE", None)
     environment["WAIFU_FFMPEG"] = bundled_runtime("ffmpeg.exe")
+    environment.pop("WAIFU_REMOTE_AUDIO", None)
+    environment.pop("WAIFU_REMOTE_VIEW", None)
+    bridge = None
+    if not args.text and (args.remote or remote_enabled(VOICE_DIR)):
+        recognizer = {}
+
+        def transcribe(samples):
+            # Loaded on the first voice note only: a second recognizer costs as much memory as the main one.
+            if "decode" not in recognizer:
+                recognizer["decode"] = load_engine(args.engine, args)[0]
+            return decode_long(recognizer["decode"], samples)
+
+        try:
+            bridge = RemoteBridge(remote_token(VOICE_DIR), port=args.remote_port, transcribe=transcribe,
+                                  ffmpeg=environment["WAIFU_FFMPEG"]).start()
+        except OSError as error:
+            print(f"The phone app bridge could not start: {error}", file=sys.stderr)
+        else:
+            STATUS_LISTENERS.append(bridge.status)
+            # play_lipsync.mjs copies each spoken block to stdout so the phone hears her and moves her mouth.
+            environment["WAIFU_REMOTE_AUDIO"] = "1"
+            # The viewer draws her for the phone with the desktop renderer and sends the pictures here.
+            environment["WAIFU_REMOTE_VIEW"] = bridge.view_environment()
     if viewer is not None:
         environment["WAIFU_VIEWER_EXECUTABLE"] = str(viewer)
     environment.pop("WAIFU_DESKTOP_PERMISSION_FILE", None)
@@ -252,12 +313,25 @@ def run_session(args, session_directory):
         permissions.write_text(mode + "\n", encoding="ascii")
         environment["WAIFU_DESKTOP_PERMISSION_FILE"] = str(permissions)
         desktop = DesktopTools(args.workspace, VOICE_DIR / "desktop-actions.jsonl", keys.values(),
+                               approval=(lambda summary, cancelled: bridge.approval(summary, cancelled, windows_approval))
+                               if bridge else windows_approval,
                                auto_approve=lambda: automatic_approval(permissions),
                                on_agent_finished=finished_agents.put,
                                screen_allowed=lambda: bool(read_voice_settings().screen_access),
                                clipboard_allowed=lambda: bool(read_voice_settings().clipboard_access),
                                full_access=lambda: full_disk_access(VOICE_DIR / "full-disk-access.txt"),
                                background_allowed=lambda: full_disk_access(VOICE_DIR / "background-control.txt"))
+    try:
+        return converse(args, command, environment, desktop, finished_agents, microphones, publish_meter,
+                        talk_state, bridge)
+    finally:
+        if bridge:
+            STATUS_LISTENERS.remove(bridge.status)
+            bridge.stop()
+
+
+def converse(args, command, environment, desktop, finished_agents, microphones, publish_meter, talk_state, bridge):
+    publish = bridge.publish if bridge else (lambda event: None)
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           encoding="utf-8", text=True, env=environment) as chat:
         def send(event):
@@ -267,15 +341,18 @@ def run_session(args, session_directory):
             except BrokenPipeError as error:
                 raise RuntimeError("compAInion closed.") from error
 
-        def turn(text, agent_report=None, scheduled=None):
+        def turn(text, agent_report=None, scheduled=None, source="pc"):
             if scheduled:
                 print(f"[Scheduled task: {scheduled['name']}]", flush=True)
+                publish({"type": "notice", "text": f"Scheduled task: {scheduled['name']}"})
             elif agent_report:
                 outcome = "finished" if agent_report.get("ok") else "failed"
-                print(f"[{AGENTS.get(agent_report.get('agent'), 'Agent')} {outcome}: run "
-                      f"{agent_report.get('run_id')}]", flush=True)
+                notice = f"{AGENTS.get(agent_report.get('agent'), 'Agent')} {outcome}: run {agent_report.get('run_id')}"
+                print(f"[{notice}]", flush=True)
+                publish({"type": "notice", "text": notice})
             else:
                 print(f"You: {text}", flush=True)
+                publish({"type": "user", "text": text, "source": source})
             set_voice_status("Running scheduled task" if scheduled
                              else "Reading agent report" if agent_report else "Waiting for DeepSeek")
             settings = read_voice_settings()
@@ -295,22 +372,34 @@ def run_session(args, session_directory):
                 "screenAccess": bool(settings.screen_access),
                 "clipboardAccess": bool(settings.clipboard_access),
                 "workspace": str(desktop.workspace) if desktop else None,
+                # Asked from the phone: answer there only, without sound at the PC.
+                "phoneOnly": source == "phone",
             })
             for line in chat.stdout:
                 event = json.loads(line)
                 if event.get("status"):
                     set_voice_status(event["status"])
+                if "remoteAudio" in event:
+                    if bridge:
+                        bridge.audio(base64.b64decode(event["remoteAudio"]))
+                        if event.get("end"):
+                            bridge.audio_end()
+                    continue
                 if event.get("reply"):
                     print(f"Cissia: {event['reply']}", flush=True)
+                    publish({"type": "reply", "text": event["reply"]})
                 if request := event.get("toolRequest"):
+                    publish({"type": "tool", "name": request.get("name")})
                     result = (desktop.execute(request["name"], request["args"], set_voice_status,
                                               lambda: chat.poll() is not None)
                               if desktop else {"error": "Desktop tools are disabled"})
                     send({"toolResult": {"id": request["id"], "result": result}})
                 if event.get("error"):
                     print(event["error"], file=sys.stderr, flush=True)
+                    publish({"type": "error", "message": event["error"]})
                     return False
                 if event.get("done"):
+                    publish({"type": "done", "interrupted": bool(event.get("interrupted"))})
                     if event.get("interrupted"):
                         print("[Interrupted by you]", flush=True)
                         return True
@@ -333,6 +422,12 @@ def run_session(args, session_directory):
                     break
                 if claim(report):
                     return lambda: turn(None, report)
+            # Then anything typed in Studio's prompt box, in the order it was sent.
+            if text := pop_studio_message(VOICE_DIR):
+                return lambda: turn(text, source="pc")
+            # Then anything typed or recorded on the phone, in the order it arrived.
+            if bridge and (text := bridge.next_message()):
+                return lambda: turn(text, source="phone")
             # Agent reports go first. A due scheduled task runs when she is idle, never over the user speaking.
             # due() saves the next run before returning, so a failed turn is not retried on every idle tick.
             task = desktop.scheduler.due() if desktop else None
@@ -373,8 +468,10 @@ def run_session(args, session_directory):
                 settings = read_voice_settings()
                 device = settings.device if settings.device in microphones else None
                 mode = settings.talk_mode if settings.talk_mode in (1, 2) else 0
-                mode, active = read_talk_state(talk_state, mode)
-                return device, bool(settings.mute_mic), mode, active and not settings.mute_mic
+                mode, active, system_audio = read_talk_state(talk_state, mode)
+                if system_audio:
+                    return device, False, mode, active, True
+                return device, bool(settings.mute_mic), mode, active and not settings.mute_mic, False
 
             listen(args, on_final=turn, should_stop=lambda: chat.poll() is not None,
                    input_controls=input_controls, on_status=listen_status, on_meter=publish_meter,
@@ -456,6 +553,9 @@ def main():
     parser.add_argument("--engine", choices=ENGINES, default="parakeet")
     parser.add_argument("--device", type=int, help="Microphone index from speech_to_text.py --devices")
     parser.add_argument("--language", help="Whisper language code. Default is auto.")
+    parser.add_argument("--remote", action="store_true",
+                        help="Let the compAInion phone app connect (also on when remote_bridge.py --enable was run)")
+    parser.add_argument("--remote-port", type=int, default=8765, help=argparse.SUPPRESS)
     parser.set_defaults(models=MODEL_DIR, threads=min(6, os.cpu_count() or 1),
                         whisper_device="cpu", json=False)
     args = parser.parse_args()

@@ -40,6 +40,9 @@ export const desktopTools = [
         { agent: { type: "string", enum: ["claude", "codex", "opencode"] }, task: text,
           access: { type: "string", enum: ["review", "work"] }, cwd: text, resume_run_id: text,
           model: text, timeout_seconds: integer }, ["agent", "task"]),
+    tool("interrupt_coding_task",
+        "Stop a coding run that is still working, send it a follow-up, or both. Use it when the user says to stop, cancel, change course or add something while Claude Code or Codex is running. With follow_up and stop left on, the run is interrupted and its session resumes right away with your message (asks the user first). With stop=false the follow-up waits until the run finishes on its own, then resumes the session. With no follow_up it just stops the run. Returns immediately; the report of whichever run ends up finishing (follow_up_run_id when you sent a follow-up) is delivered as a background notification, so tell the user and end your turn.",
+        { run_id: text, follow_up: text, stop: { type: "boolean" } }, ["run_id"]),
     tool("list_agent_runs", "List recent delegated runs in the current workspace, with IDs, status (running, finishing, or finished), and whether they can resume. Use it when the user asks about past runs, not to check on a run you just launched.", {
         agent: { type: "string", enum: ["claude", "codex", "opencode"] },
     }),
@@ -78,7 +81,7 @@ export const desktopTools = [
 // or save her memory, and it only changes things when the task was created with actions on.
 export const schedulingToolNames = new Set(["schedule_task", "list_scheduled_tasks", "cancel_scheduled_task", "pause_scheduled_task"]);
 export const actionToolNames = new Set(["edit_file", "create_file", "run_command", "open_path", "open_app",
-    "delegate_coding_task", "background_click", "background_type", "background_key", "background_scroll"]);
+    "delegate_coding_task", "interrupt_coding_task", "background_click", "background_type", "background_key", "background_scroll"]);
 
 const maxCalls = 32;
 

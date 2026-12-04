@@ -17,6 +17,7 @@ import numpy as np
 
 RATE = 16000
 CORNER_PEEK_TALK_MODE = 3
+SYSTEM_AUDIO_TALK_MODE = 4
 MODEL_DIR = Path(__file__).resolve().parents[1] / "build" / "stt-models"
 PARAKEET = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
 ZIPFORMER = "sherpa-onnx-streaming-zipformer-en-20M-2023-02-17"
@@ -263,6 +264,14 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
             return
         run_muted(lambda: on_final(text))
 
+    def read_controls():
+        if input_controls is None:
+            return args.device, False, 0, False, bool(getattr(args, "system_audio", False))
+        values = input_controls()
+        if len(values) == 4:
+            return (*values, False)
+        return values
+
     def run_muted(action):
         """Run a reply with the mic muted. In push-to-talk, pressing the key interrupts it and records at once."""
         nonlocal talking, manual_samples
@@ -271,14 +280,15 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
         finished = Event()
         watcher = None
         if manual and input_open and input_controls is not None:
-            initially_active = input_controls()[3]
+            initially_active = read_controls()[3]
+            current_system = manual == SYSTEM_AUDIO_TALK_MODE
 
             def watch():
                 nonlocal talking, manual_samples
                 previous = initially_active
                 while not finished.wait(0.02):
-                    active = input_controls()[3]
-                    if active and not previous:
+                    _, _, _, active, next_system = read_controls()
+                    if active and not previous and next_system == current_system:
                         # Start capturing before anything else so the first word isn't clipped.
                         # The chat side sees the same key press and stops her speech.
                         manual_chunks.clear()
@@ -303,7 +313,7 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
                 if on_meter:
                     on_meter(0.0)
                 if on_status:
-                    on_status("Recording")
+                    on_status("Listening to computer" if manual == SYSTEM_AUDIO_TALK_MODE else "Recording")
             else:
                 clear_capture()
                 if not streaming:
@@ -381,12 +391,15 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
                         continue
                 if perf_counter() >= next_check:
                     next_check = perf_counter() + 0.04
-                    device, is_muted, manual_mode, talk_active = (
-                        input_controls() if input_controls else (args.device, False, 0, False))
-                    controls = (device, is_muted)
+                    device, is_muted, manual_mode, talk_active, use_system_audio = read_controls()
+                    controls = ("system", False) if use_system_audio else ("mic", device, is_muted)
                     mode_changed = manual_mode != manual
                     input_changed = active_input != controls
-                    if input_open and not input_changed and manual == CORNER_PEEK_TALK_MODE and manual_mode == 0 and talking:
+                    if input_open and manual == SYSTEM_AUDIO_TALK_MODE and talking and (not use_system_audio or not talk_active):
+                        capture.close()
+                        input_open = False
+                        finish_manual_capture()
+                    elif input_open and not input_changed and manual == CORNER_PEEK_TALK_MODE and manual_mode == 0 and talking:
                         finish_manual_capture()
                     if input_changed or mode_changed:
                         update_meter(None)
@@ -407,7 +420,24 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
                         clear_capture()
                         active_input = controls
                         input_open = False
-                        if is_muted:
+                        if use_system_audio:
+                            try:
+                                from system_audio import SystemAudioStream
+
+                                talking = bool(manual and talk_active)
+                                capture.enter_context(SystemAudioStream(
+                                    samplerate=RATE, blocksize=window, callback=record))
+                                input_open = True
+                                if talking and on_meter:
+                                    on_meter(0.0)
+                            except (OSError, RuntimeError) as error:
+                                talking = False
+                                if input_controls is None:
+                                    raise
+                                print(f"Computer audio unavailable: {error}", file=sys.stderr, flush=True)
+                                if on_status:
+                                    on_status("Computer audio unavailable")
+                        elif is_muted:
                             if on_status:
                                 on_status("Microphone muted")
                         else:
@@ -429,7 +459,12 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
                         if manual and talking and not talk_active:
                             finish_manual_capture()
                         if on_status and (input_changed or mode_changed or talk_changed):
-                            on_status("Recording" if manual and talk_active else idle_status())
+                            if manual == SYSTEM_AUDIO_TALK_MODE and talk_active:
+                                on_status("Listening to computer")
+                            elif manual and talk_active:
+                                on_status("Recording")
+                            else:
+                                on_status(idle_status())
                         talking = bool(manual and talk_active)
                         if talking and talk_changed and on_meter:
                             on_meter(0.0)
@@ -499,6 +534,7 @@ def main():
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--file", type=Path, help="Audio file for transcription or comparison")
     source.add_argument("--mic", action="store_true", help="Listen on the microphone until Ctrl+C")
+    source.add_argument("--system-audio", action="store_true", help="Listen to Windows computer audio until Ctrl+C")
     source.add_argument("--devices", action="store_true", help="List local audio devices")
     parser.add_argument("--engine", choices=(*ENGINES, "all"))
     parser.add_argument("--models", type=Path, default=MODEL_DIR)
@@ -510,8 +546,8 @@ def main():
     parser.add_argument("--json", action="store_true", help="Emit JSON lines for a caller to consume")
     args = parser.parse_args()
     args.engine = args.engine or ("all" if args.file else "parakeet")
-    if args.mic and args.engine == "all":
-        parser.error("Choose one engine for microphone mode.")
+    if (args.mic or args.system_audio) and args.engine == "all":
+        parser.error("Choose one engine for live listening mode.")
     if args.threads < 1:
         parser.error("--threads must be at least one.")
     try:
@@ -519,7 +555,7 @@ def main():
             import sounddevice as sd
 
             print(sd.query_devices())
-        elif args.mic:
+        elif args.mic or args.system_audio:
             listen(args)
         else:
             compare_file(args)

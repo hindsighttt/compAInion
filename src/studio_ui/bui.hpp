@@ -5,6 +5,7 @@
 
 #include <imgui.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 
@@ -17,36 +18,36 @@ enum class Icon {
     Play, Pause, PlayReverse, JumpStart, JumpEnd, PrevKey, NextKey, Loop,
     ViewFinal, ViewAO, ViewNormals, ViewDepth, ViewShadow,
     Viewport3D, Outliner, Properties, Timeline, TextEditor, ClipLibrary,
-    Filter, Check, Close, Plus, Character, Gear, Warning, Live, Ortho, Overlay, Logo,
+    Filter, Check, Close, Plus, Character, Gear, Warning, Live, Ortho, Overlay, Logo, Chat,
 };
 
-// Theme colors as 0xRRGGBBAA.
+// Theme colors as 0xRRGGBBAA. Mutable entries are updated live by applyTheme().
 namespace theme {
-inline constexpr std::uint32_t editorBorder = 0x0a0a0aff;
-inline constexpr std::uint32_t topBar = 0x0e0e0eff;
-inline constexpr std::uint32_t header = 0x121212ff;
-inline constexpr std::uint32_t region = 0x0f0f0fff;
-inline constexpr std::uint32_t viewport = 0x0f0f0fff;
-inline constexpr std::uint32_t outliner = 0x0f0f0fff;
-inline constexpr std::uint32_t panel = 0x151515ff;
-inline constexpr std::uint32_t navBar = 0x0c0c0cff;
-inline constexpr std::uint32_t field = 0x262626ff;
-inline constexpr std::uint32_t fieldHover = 0x303030ff;
-inline constexpr std::uint32_t fieldActive = 0x0b0b0bff;
-inline constexpr std::uint32_t textField = 0x0b0b0bff;
-inline constexpr std::uint32_t menuField = 0x121212ff;
-inline constexpr std::uint32_t menuBack = 0x0f0f0fff;
-inline constexpr std::uint32_t menuOutline = 0x1a1a1aff;
-inline constexpr std::uint32_t outline = 0x1a1a1aff;
-inline constexpr std::uint32_t emboss = 0x00000026;
-inline constexpr std::uint32_t selection = 0x4772b3ff;
-inline constexpr std::uint32_t text = 0xe6e6e6ff;
-inline constexpr std::uint32_t textDim = 0xa6a6a6ff;
-inline constexpr std::uint32_t textMuted = 0x7a7a7aff;
-inline constexpr std::uint32_t tooltip = 0x0b0b0bff;
-inline constexpr std::uint32_t scrubbing = 0x0b0b0bff;
-inline constexpr std::uint32_t outlinerActive = 0x27406bff;
-inline constexpr std::uint32_t outlinerSelected = 0x172338ff;
+inline std::uint32_t editorBorder = 0x0a0a0aff;
+inline std::uint32_t topBar = 0x0e0e0eff;
+inline std::uint32_t header = 0x121212ff;
+inline std::uint32_t region = 0x0f0f0fff;
+inline std::uint32_t viewport = 0x0f0f0fff;
+inline std::uint32_t outliner = 0x0f0f0fff;
+inline std::uint32_t panel = 0x151515ff;
+inline std::uint32_t navBar = 0x0c0c0cff;
+inline std::uint32_t field = 0x262626ff;
+inline std::uint32_t fieldHover = 0x303030ff;
+inline std::uint32_t fieldActive = 0x0b0b0bff;
+inline std::uint32_t textField = 0x0b0b0bff;
+inline std::uint32_t menuField = 0x121212ff;
+inline std::uint32_t menuBack = 0x0f0f0fff;
+inline std::uint32_t menuOutline = 0x1a1a1aff;
+inline std::uint32_t outline = 0x1a1a1aff;
+inline std::uint32_t emboss = 0x00000026;
+inline std::uint32_t selection = 0x4772b3ff;
+inline std::uint32_t text = 0xe6e6e6ff;
+inline std::uint32_t textDim = 0xa6a6a6ff;
+inline std::uint32_t textMuted = 0x7a7a7aff;
+inline std::uint32_t tooltip = 0x0b0b0bff;
+inline std::uint32_t scrubbing = 0x0b0b0bff;
+inline std::uint32_t outlinerActive = 0x27406bff;
+inline std::uint32_t outlinerSelected = 0x172338ff;
 inline constexpr std::uint32_t activeObject = 0xffaf29ff;
 inline constexpr std::uint32_t selectedObject = 0xed5700ff;
 inline constexpr std::uint32_t axisX = 0xff3352ff;
@@ -64,6 +65,23 @@ inline constexpr std::uint32_t iconFolder = 0xccad63ff;
 inline constexpr std::uint32_t warning = 0xe8a33dff;
 inline constexpr std::uint32_t live = 0x53992eff;
 } // namespace theme
+
+struct ThemeSettings {
+    int preset = 0; // 0 = Default, 1 = Obsidian, 2 = Custom
+    std::array<float, 3> background{0x0a / 255.0f, 0x0a / 255.0f, 0x0a / 255.0f};
+    std::array<float, 3> surface{0x0f / 255.0f, 0x0f / 255.0f, 0x0f / 255.0f};
+    std::array<float, 3> panel{0x15 / 255.0f, 0x15 / 255.0f, 0x15 / 255.0f};
+    std::array<float, 3> control{0x26 / 255.0f, 0x26 / 255.0f, 0x26 / 255.0f};
+    std::array<float, 3> border{0x1a / 255.0f, 0x1a / 255.0f, 0x1a / 255.0f};
+    std::array<float, 3> accent{0x47 / 255.0f, 0x72 / 255.0f, 0xb3 / 255.0f};
+    std::array<float, 3> text{0xe6 / 255.0f, 0xe6 / 255.0f, 0xe6 / 255.0f};
+    std::array<float, 3> textDim{0xa6 / 255.0f, 0xa6 / 255.0f, 0xa6 / 255.0f};
+    bool operator==(const ThemeSettings&) const = default;
+};
+
+inline constexpr const char* themePresetNames[]{"Default", "Obsidian", "Custom"};
+ThemeSettings themePreset(int index);
+void applyTheme(const ThemeSettings& settings);
 
 // Fonts, style and scale. Call setup once after ImGui::CreateContext.
 void setup(float scale);
@@ -131,7 +149,7 @@ bool propVector(const char* label, float* xyz, float speed, const char* format =
 bool propText(const char* label, char* buffer, std::size_t capacity, const char* placeholder = "");
 bool propShortcut(const char* label, const char* binding, bool recording);
 void propInfo(const char* label, const char* value);
-void propNote(const char* text, std::uint32_t tint = theme::textDim);
+void propNote(const char* text, std::uint32_t tint = 0);
 bool propButtons(const char* first, const char* second = nullptr, const char* third = nullptr,
                  int* pressed = nullptr);
 void hint(const char* text);

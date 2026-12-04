@@ -14,6 +14,7 @@ compAInion is a real-time desktop companion. A toon-shaded 3D character renders 
 - [Voice chat](#voice-chat)
 - [Companion capabilities](#companion-capabilities)
 - [Desktop agent](#desktop-agent)
+- [Phone app](#phone-app)
 - [Speech-to-text tools](#speech-to-text-tools)
 - [Lip sync](#lip-sync)
 - [ZZZ Studio pose tools](#zzz-studio-pose-tools)
@@ -336,8 +337,29 @@ She can hand tasks to installed coding CLIs, read their reports and continue the
 - "Ask Claude Code to review the shader loader and report its top findings."
 - "Give Codex the failing test and have it report what it changed."
 - "Continue the latest Codex run and ask it to verify the remaining test."
+- "Stop Claude, it's going the wrong way, and tell it to only touch the tests." While a run is working she can interrupt it, send it a follow-up, or queue a follow-up for when it finishes. The CLIs take no new input mid-turn in headless mode, so a follow-up stops the run and resumes its session with your message.
 
 **Review** mode uses each CLI's review permissions, and **Work** mode allows edits and commands. Reports are saved in `build/voice-chat/agent-runs/` and survive restarts. Closing the viewer cancels a running agent.
+
+## Phone app
+
+The compAInion mobile app (a separate repository, built for Expo Go) shows the live character full screen on your phone, plays her voice with lip sync, lets you type or send voice notes, and lets you approve her desktop actions remotely. The PC side is `tools/remote_bridge.py`, which runs inside voice chat and is off by default.
+
+```powershell
+python tools\remote_bridge.py --enable
+```
+
+This turns it on, creates a pairing token in `build\voice-chat\remote.key`, and prints the addresses to type into the app. Restart voice chat to apply it, and allow `python.exe` on private networks when Windows Firewall asks. `--disable` turns it off, and `--new-token` unpairs every phone. You can also pass `--remote` to `voice_chat.py` for one session.
+
+- **She is drawn on the phone, not streamed as video.** The app's full-screen stage is a page the bridge serves at `/stage` (`tools/remote_stage`): WebGL 2 ports of `src/renderer.cpp` and the model loader, running this PC's own shaders from `shaders/` (converted to GLSL ES as they load). The phone downloads her GLB once and keeps it. The viewer (`src/remote_view.cpp`) sends a scene manifest (what `src/avatar.cpp` decided about the model: draw order, material flags, bounds) and the render settings, then her pose 20 times a second (10 with the app's data saver): about 6 KB each, roughly 120 KB/s. The phone interpolates between poses and applies the mouth shapes itself, in step with the voice it plays.
+- **When you change `src/renderer.cpp`, `src/avatar.cpp` or the shader uniforms, update `tools/remote_stage/stage.js` to match.** Shader edits that keep the same uniforms reach the phone without changes. To check that the phone still matches the PC, open `http://localhost:8765/stage#token=<token>&debug=1` in a desktop browser and run `await __snapshot({framing: 'full'})` in its console: the PC renders the same pose, and the page shows both pictures side by side with their difference and returns how far apart they are.
+- Questions from the phone are answered on the phone only: the PC still moves her mouth, but plays silence.
+- Phone messages wait until she is idle, like scheduled tasks, so they never talk over you at the PC.
+- Approvals appear on the phone and the PC at the same time, and the first answer wins.
+- Voice notes are decoded with FFmpeg and transcribed by a second copy of the speech model, loaded on the first voice note.
+- Use it on your own network or over Tailscale. Never forward the port to the internet: anyone with the token can ask her to act on your PC. A tunnel such as ngrok works for testing, but free plans have small monthly data allowances, and the first visit downloads her whole model (about 57 MB for Cissia).
+
+Run the tests with `python tools\test_remote_bridge.py`.
 
 ## Speech-to-text tools
 

@@ -861,23 +861,45 @@ async function runChat(viewer, viewerClosed, fishKey, deepseekKey, signal, readP
             }
         };
         let speaking = false;
+        // The phone app (tools/remote_bridge.py) gets a copy of every spoken block, about 16 per JSON line.
+        const remote = process.env.WAIFU_REMOTE_AUDIO === "1" ? [] : null;
+        const sendRemote = end => {
+            if (!remote || (!remote.length && !end)) return;
+            process.stdout.write(JSON.stringify({ remoteAudio: Buffer.concat(remote.splice(0)).toString("base64"),
+                ...(end ? { end: true } : {}) }) + "\n");
+        };
+        const forward = async packet => {
+            if (remote) {
+                remote.push(Buffer.from(packet));
+                if (remote.length >= 16) sendRemote(false);
+            }
+            if (settings.phoneOnly && packet.readInt16LE(0) > -100) {
+                const silent = Buffer.alloc(packet.length);
+                packet.copy(silent, 0, 0, 2);
+                await write(silent);
+            } else await write(packet);
+        };
         // Place each emotion where its sentence should be heard, estimated from the speaking rate.
         const packetsPerCharacter = fishSampleRate / 256 / (spokenCharactersPerSecond * (Number(settings.fishSpeed) || 1));
         const pending = cues.map(cue => ({ emotion: cue.emotion,
             packet: Math.floor(Math.min(cue.at, shownLength) * packetsPerCharacter) }));
-        for await (const packet of speechPackets(audio, fishSampleRate)) {
-            signal.throwIfAborted();
-            while (pending.length && pending[0].packet <= speech.packets) await write(emotionCue(pending.shift().emotion));
-            if (!speaking) {
-                waitingForPlayback = true;
-                speaking = true;
+        try {
+            for await (const packet of speechPackets(audio, fishSampleRate)) {
+                signal.throwIfAborted();
+                while (pending.length && pending[0].packet <= speech.packets) await forward(emotionCue(pending.shift().emotion));
+                if (!speaking) {
+                    waitingForPlayback = true;
+                    speaking = true;
+                }
+                await forward(packet);
+                ++speech.packets;
             }
-            await write(packet);
-            ++speech.packets;
+            signal.throwIfAborted();
+            speech.complete = true;
+            if (cues.length) await forward(emotionCue(0));
+        } finally {
+            sendRemote(true);
         }
-        signal.throwIfAborted();
-        speech.complete = true;
-        if (cues.length) await write(emotionCue(0));
         if (!speaking) throw new Error("Speech provider returned no audio");
         // Let the audio device finish the last samples before unmuting the microphone.
         const padding = Buffer.alloc(514);
@@ -999,6 +1021,9 @@ async function runChat(viewer, viewerClosed, fishKey, deepseekKey, signal, readP
                     animationControl: command.animationControl === true,
                     screenAccess: command.screenAccess === true,
                     clipboardAccess: command.clipboardAccess === true,
+                    // Asked from the phone app: she speaks only there. The PC still gets the visemes, so her
+                    // mouth moves in the streamed picture, but the samples it plays are silent.
+                    phoneOnly: command.phoneOnly === true,
                     fishVoiceReference: command.fishVoiceReference,
                     replyDelayMs: Number.isInteger(command.replyDelayMs)
                         ? Math.max(0, Math.min(3000, command.replyDelayMs)) : 400,

@@ -2,6 +2,7 @@
 
 #include "character_profile.hpp"
 #include "desktop_overlay.hpp"
+#include "studio_ui/bui.hpp"
 
 #include <array>
 #include <cstddef>
@@ -108,6 +109,10 @@ struct VoiceControls : CharacterVoice {
     int talkMode = 0;
     Shortcut talkShortcut{GLFW_KEY_V, legacyVoiceModifiers};
     Shortcut muteShortcut{GLFW_KEY_UNKNOWN, legacyVoiceModifiers};
+    // 0 = Hold, 1 = Toggle. Captures Windows computer playback audio instead of the microphone while active.
+    int systemAudioMode = 0;
+    Shortcut systemAudioShortcut{GLFW_KEY_UNKNOWN, 0};
+    [[nodiscard]] bool systemAudioActive() const { return systemAudioActive_; }
     // Lets Cissia check the cursor and look at the screen or a window when asked. Off unless turned on.
     bool screenAccess = false;
     // Lets Cissia read the clipboard (text, images, copied files) when asked. Off unless turned on.
@@ -122,11 +127,15 @@ struct VoiceControls : CharacterVoice {
     [[nodiscard]] std::optional<CaptureRequest> takeCaptureRequest() { return std::exchange(captureRequest_, std::nullopt); }
     // Tells the capture side the request was applied, so it can take the picture.
     void acknowledgeCapture(std::uint64_t id) const;
+    // Sends a typed message from Studio's viewport prompt box into the active voice chat session.
+    void sendMessage(std::string_view text) const;
 
 private:
     bool talkActive_ = false;
+    bool systemAudioActive_ = false;
     bool publishedTalk_ = false;
     bool publishedCornerManual_ = false;
+    bool publishedSystemAudio_ = false;
     bool talkStarted_ = false;
     std::uint64_t animationRequestId_ = 0;
     std::optional<std::string> animationRequest_;
@@ -134,9 +143,12 @@ private:
     std::optional<CaptureRequest> captureRequest_;
     bool talkDown_ = false;
     bool muteDown_ = false;
+    bool systemAudioDown_ = false;
     int previousMode_ = 0;
+    int previousSystemAudioMode_ = 0;
     Shortcut previousTalkShortcut_;
     Shortcut previousMuteShortcut_;
+    Shortcut previousSystemAudioShortcut_;
     double nextStatusSample_ = 0.0;
     double nextMcpRead_ = 0.0;
     double nextAppsRead_ = 0.0;
@@ -215,6 +227,8 @@ private:
 
     std::string gpuMemoryLine();
     void rescaleLayout(float ratio);
+    void loadTheme();
+    void saveTheme() const;
     void loadSystemPromptDraft();
     void saveSystemPromptDraft();
 #ifdef _WIN32
@@ -228,6 +242,9 @@ private:
     bool startWithWindows_ = false;
     std::optional<CornerPreviewRequest> cornerPreviewRequest_;
     unsigned int cornerPreviewTexture_{};
+    unsigned int promptCardTexture_{};
+    int promptCardWidth_{};
+    int promptCardHeight_{};
     std::string cornerPreviewError_;
     bool cornerPreviewCloseup_{};
     bool cornerPreviewLight_{};
@@ -270,12 +287,16 @@ private:
     bool settingsOptional_ = true;
     bool visible_ = true;
     bool performanceOverlayVisible_ = true;
+    bool promptBoxVisible_ = true;
     bool playbackVisible_ = true;
+    std::array<char, 1024> promptDraft_{};
     bool liveRequested_ = false;
     bool frameRequested_ = false;
     bool timelineVisible_ = false;
     StudioRect viewport_{};
     std::string layoutFilename_;
+    std::filesystem::path themeFile_;
+    bui::ThemeSettings theme_;
     float uiScale_ = 0.0f;
     int selectedSection_ = -1;
     int activeSection_ = -1;

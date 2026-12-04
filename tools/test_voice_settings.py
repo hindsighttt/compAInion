@@ -71,12 +71,15 @@ class VoiceSettingsTest(unittest.TestCase):
     def test_corner_peek_talk_state(self):
         state = self.controls.with_name("talk.txt")
         for contents, mode, expected in (
-            ("1\n", 1, (1, True)),
-            ("1\n", 0, (0, False)),
-            ("0 1\n", 0, (voice_chat.CORNER_PEEK_TALK_MODE, False)),
-            ("1 1\n", 0, (voice_chat.CORNER_PEEK_TALK_MODE, True)),
-            ("1 1\n", 2, (2, True)),
-            ("0\n", 0, (0, False)),
+            ("1\n", 1, (1, True, False)),
+            ("1\n", 0, (0, False, False)),
+            ("0 1\n", 0, (voice_chat.CORNER_PEEK_TALK_MODE, False, False)),
+            ("1 1\n", 0, (voice_chat.CORNER_PEEK_TALK_MODE, True, False)),
+            ("1 1\n", 2, (2, True, False)),
+            ("0\n", 0, (0, False, False)),
+            ("1 0 1\n", 0, (voice_chat.SYSTEM_AUDIO_TALK_MODE, True, True)),
+            ("1 0 1\n", 1, (voice_chat.SYSTEM_AUDIO_TALK_MODE, True, True)),
+            ("0 0 1\n", 0, (voice_chat.SYSTEM_AUDIO_TALK_MODE, False, True)),
         ):
             with self.subTest(contents=contents, mode=mode):
                 state.write_text(contents, encoding="utf-8")
@@ -105,6 +108,17 @@ class VoiceSettingsTest(unittest.TestCase):
             with self.subTest(speed=speed):
                 self.write_controls(self.settings._replace(fish_speed=speed))
                 self.assertEqual(voice_chat.read_voice_settings(), expected)
+
+    def test_studio_message_queue(self):
+        inbox = voice_chat.VOICE_DIR / "studio-messages"
+        inbox.mkdir()
+        (inbox / "0001.txt").write_text("first message\n", encoding="utf-8")
+        (inbox / "0002.txt").write_text("   \n", encoding="utf-8")
+        (inbox / "0003.txt").write_text("second message\n", encoding="utf-8")
+        (inbox / "0004.txt.tmp").write_text("ignored staging\n", encoding="utf-8")
+        self.assertEqual(voice_chat.pop_studio_message(voice_chat.VOICE_DIR), "first message")
+        self.assertEqual(voice_chat.pop_studio_message(voice_chat.VOICE_DIR), "second message")
+        self.assertIsNone(voice_chat.pop_studio_message(voice_chat.VOICE_DIR))
 
 
 if __name__ == "__main__":

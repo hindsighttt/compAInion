@@ -5,6 +5,7 @@
 #ifdef _WIN32
 #include "desktop_overlay.hpp"
 #include "speech_stream.hpp"
+#include "remote_view.hpp"
 #include "app_ducking.hpp"
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -318,6 +319,13 @@ void drawCornerPeekFrame(waifu::Renderer& renderer, const waifu::Avatar& avatar,
     waifu::DesktopOverlay::composeCornerBackground(surface, presentation);
 }
 
+void drawCardFrame(waifu::Renderer& renderer, const waifu::Avatar& avatar, const Camera& camera,
+                   const waifu::RenderSettings& settings, waifu::DesktopOverlay::Surface surface,
+                   const waifu::DesktopPresentation& presentation) {
+    drawLiveFrame(renderer, avatar, camera, settings, surface.width, surface.height, surface.pixels);
+    waifu::DesktopOverlay::composeCard(surface, presentation.card);
+}
+
 class CornerPreview {
 public:
     CornerPreview() {
@@ -349,7 +357,11 @@ public:
         Camera camera;
         camera.frameCornerPortrait(avatar.bounds(), presentation);
         pixels_.resize(static_cast<std::size_t>(size) * height * 4);
-        drawCornerPeekFrame(renderer, avatar, camera, settings, {size, size, pixels_.data()}, presentation);
+        if (presentation.card.enabled) {
+            drawCardFrame(renderer, avatar, camera, settings, {size, size, pixels_.data()}, presentation);
+        } else {
+            drawCornerPeekFrame(renderer, avatar, camera, settings, {size, size, pixels_.data()}, presentation);
+        }
         waifu::DesktopOverlay::composeThoughtBubble({size, height, pixels_.data()}, size,
                                                    presentation.thoughtBubble, "Thinking through a reply...");
         glBindTexture(GL_TEXTURE_2D, texture_);
@@ -441,11 +453,27 @@ void verifyThoughtBubble(GLFWwindow* window) {
         std::ofstream(file, std::ios::trunc) << trimmed;
         return waifu::CornerPeekSettings::load(file);
     };
+    // Card mode adds four lines at the end (its options, then three colors). Files from before it end after the
+    // gradient falloffs and keep the default card.
+    constexpr int cardLines = 4;
+    const auto beforeCard = loadWithout(cardLines);
     // Files saved before the falloff sliders end at the bubble offset and keep a falloff of one.
-    const auto beforeFalloff = loadWithout(1);
+    const auto beforeFalloff = loadWithout(cardLines + 1);
     // Files saved before bubbles could move end at the microphone style and keep the default spot.
-    const auto beforeOffset = loadWithout(2);
+    const auto beforeOffset = loadWithout(cardLines + 2);
     std::filesystem::remove(file);
+    if (!beforeCard || *beforeCard != saved) fail("a settings file without a card did not load with the default card");
+
+    waifu::CornerPeekSettings cardSaved;
+    cardSaved.card = {true, true, 333, 21, 5, false, false, false, 3, 0.8f, 0.6f,
+                      {0.1f, 0.2f, 0.3f}, {0.4f, 0.5f, 0.6f}, {0.7f, 0.8f, 0.9f}};
+    cardSaved.cornerPeek = false;
+    const auto cardFile = std::filesystem::temp_directory_path() /
+                          ("waifu-card-check-" + std::to_string(GetCurrentProcessId()) + ".cfg");
+    cardSaved.save(cardFile);
+    const auto cardLoaded = waifu::CornerPeekSettings::load(cardFile);
+    std::filesystem::remove(cardFile);
+    if (!cardLoaded || *cardLoaded != cardSaved) fail("the card settings did not survive saving");
     if (!loaded || *loaded != saved) fail("the bubble offset or gradient falloff did not survive saving");
     auto expectedBeforeFalloff = saved;
     expectedBeforeFalloff.gradientAlphaFalloff = expectedBeforeFalloff.gradientColorFalloff = 1.0f;
@@ -562,6 +590,23 @@ void verifyRendering(GLFWwindow* window, waifu::Renderer& renderer, waifu::Avata
         }
         std::cout << "Corner Peek rendered " << portraitPixels << " opaque portrait pixels and " << haloPixels
                   << " partially transparent pixels\n";
+        {
+            waifu::DesktopPresentation cardPresentation;
+            cardPresentation.card.enabled = true;
+            const int cardSize = cardPresentation.card.size + 2 * waifu::DesktopOverlay::cardMargin(cardPresentation.card);
+            std::vector<std::uint8_t> card(static_cast<std::size_t>(cardSize) * cardSize * 4);
+            drawCardFrame(renderer, avatar, portrait, settings, {cardSize, cardSize, card.data()}, cardPresentation);
+            std::size_t solid = 0;
+            for (std::size_t i = 0; i < card.size(); i += 4) {
+                if (card[i + 3] == 255) ++solid;
+                if (std::max({card[i], card[i + 1], card[i + 2]}) > card[i + 3])
+                    throw std::runtime_error("Card smoke test found a non-premultiplied pixel");
+            }
+            const auto centre = card.data() + (static_cast<std::size_t>(cardSize / 2) * cardSize + cardSize / 2) * 4;
+            if (card[3] != 0 || centre[3] != 255 || solid < static_cast<std::size_t>(cardSize) * cardSize / 2)
+                throw std::runtime_error("Card smoke test did not draw an opaque card with clear corners");
+            std::cout << "Card rendered " << solid << " opaque pixels\n";
+        }
         verifyThoughtBubble(window);
 #endif
         if (glGetError() != GL_NO_ERROR) throw std::runtime_error("Live smoke test failed with an OpenGL error");
@@ -836,6 +881,8 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
 #ifdef _WIN32
     std::optional<waifu::SpeechStream> speech;
     if (speechEnabled) speech.emplace(speechSampleRate);
+    // The phone app's picture of her: only set when the phone bridge is on (tools/remote_bridge.py).
+    const auto remoteView = waifu::RemoteView::fromEnvironment();
     // Created only once the toggle is on, so with it off no thread or COM work exists at all.
     std::optional<waifu::AppDucker> ducker;
 #endif
@@ -1016,11 +1063,19 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         float yaw = 0.0f, pitch = 0.0f;
         bool operator==(const LiveView&) const = default;
     };
-    const auto liveViewFile = voiceDirectory.empty() ? fs::path{} : voiceDirectory / "live-view.cfg";
+    // The card and the free-standing figure keep separate spots, so each has its own file.
+    const auto liveViewFileFor = [&](bool card) {
+        return voiceDirectory.empty() ? fs::path{} : voiceDirectory / (card ? "live-card.cfg" : "live-view.cfg");
+    };
+    std::optional<bool> liveViewLoaded; // Which of the two saved views is loaded.
     std::optional<LiveView> savedLiveView;
     double liveViewChanged = -1.0;
-    if (!liveViewFile.empty()) {
-        std::ifstream in(liveViewFile);
+    const auto loadLiveView = [&](bool card) {
+        liveViewLoaded = card;
+        savedLiveView.reset();
+        const auto file = liveViewFileFor(card);
+        if (file.empty()) return;
+        std::ifstream in(file);
         LiveView view;
         if (in >> view.placement.x >> view.placement.y >> view.placement.scale >> view.yaw >> view.pitch &&
             std::isfinite(view.yaw) && std::isfinite(view.pitch)) {
@@ -1028,7 +1083,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
             overlay.restorePlacement(view.placement);
             savedLiveView = view;
         }
-    }
+    };
     const auto currentLiveView = [&]() -> std::optional<LiveView> {
         if (tuning.desktopPresentation().cornerPeek) return std::nullopt;
         const auto placement = overlay.placement();
@@ -1036,6 +1091,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         return LiveView{*placement, liveCamera.yaw, liveCamera.pitch};
     };
     const auto saveLiveView = [&](const LiveView& view) {
+        const auto liveViewFile = liveViewFileFor(liveViewLoaded.value_or(false));
         if (liveViewFile.empty()) return;
         auto staging = liveViewFile;
         staging += ".tmp";
@@ -1067,8 +1123,13 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         try {
             const auto& presentation = tuning.desktopPresentation();
             overlay.open(handle, presentation);
-            if (presentation.cornerPeek) {
+            if (liveViewLoaded != presentation.card.enabled) loadLiveView(presentation.card.enabled);
+            if (presentation.cornerPeek || presentation.card.enabled) {
                 liveCamera.frameCornerPortrait(avatar->bounds(), presentation);
+                if (presentation.card.enabled && savedLiveView) {
+                    liveCamera.yaw = savedLiveView->yaw;
+                    liveCamera.pitch = savedLiveView->pitch;
+                }
             } else {
                 liveCamera.frame(avatar->bounds());
                 liveCamera.distance *= 0.9f;
@@ -1102,8 +1163,9 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         }
         if (microphoneOverlay) {
             try {
-                microphoneOverlay->update(glfwGetTime(), voice->microphoneOverlay && !voice->muteMicrophone,
-                                          handle);
+                microphoneOverlay->update(
+                    glfwGetTime(), voice->microphoneOverlay && (!voice->muteMicrophone || voice->systemAudioActive()),
+                    handle);
             } catch (const std::exception& error) {
                 std::cerr << "Microphone overlay: " << error.what() << '\n';
                 microphoneOverlay.reset();
@@ -1115,8 +1177,12 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
             liveCamera.yaw -= view.rotateX * 0.007f;
             liveCamera.pitch = std::clamp(liveCamera.pitch + view.rotateY * 0.007f, -0.6f, 0.9f);
             if (view.reset) {
-                liveCamera.frame(avatar->bounds());
-                liveCamera.distance *= 0.9f;
+                if (tuning.desktopPresentation().card.enabled) {
+                    liveCamera.frameCornerPortrait(avatar->bounds(), tuning.desktopPresentation());
+                } else {
+                    liveCamera.frame(avatar->bounds());
+                    liveCamera.distance *= 0.9f;
+                }
             }
             // Save shortly after she stops being moved, turned or resized, not on every mouse step.
             if (const auto current = currentLiveView(); current && current != savedLiveView) {
@@ -1407,12 +1473,15 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         if (previousClip != clip || wasPaused != paused) setTitle();
         previous = now;
 #ifdef _WIN32
+        if (remoteView) remoteView->update(*avatar, settings, renderer.shaderDirectory(), now);
         if (live) {
             try {
                 const bool replying = (voice && voice->replyInProgress()) || (speech && speech->playing());
                 const auto surface = overlay.surface(elapsed, replying);
                 if (surface.pixels) {
-                    if (tuning.desktopPresentation().cornerPeek) {
+                    if (tuning.desktopPresentation().card.enabled) {
+                        drawCardFrame(renderer, *avatar, liveCamera, settings, surface, tuning.desktopPresentation());
+                    } else if (tuning.desktopPresentation().cornerPeek) {
                         drawCornerPeekFrame(renderer, *avatar, liveCamera, settings, surface,
                                             tuning.desktopPresentation());
                     } else {

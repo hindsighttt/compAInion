@@ -4,6 +4,7 @@
 
 #include <glad/gl.h>
 #include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/packing.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <glm/gtc/type_ptr.hpp>
 
@@ -19,6 +20,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -26,6 +28,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -85,6 +88,16 @@ struct Primitive {
     GLuint positionVbo{}, normalVbo{};
     std::vector<glm::vec3> basePositions, morphedPositions, baseNormals, morphedNormals;
     std::vector<float> appliedWeights;
+    // Where the phone finds the same data: the glTF primitive, and per map (base, material, normal, occlusion)
+    // the texture, coordinate set and KHR_texture_transform that upload() applied.
+    const cgltf_primitive* source{};
+    struct MapSource {
+        int texture = -1;
+        int set = 0;
+        glm::vec2 offset{0.0f};
+        glm::mat2 transform{1.0f};
+    };
+    std::array<MapSource, 4> maps{};
 };
 
 struct Transform {
@@ -355,6 +368,7 @@ struct Avatar::Impl {
                   glm::vec3(std::numeric_limits<float>::lowest())};
     std::size_t triangles{};
     GLuint jointBuffer{}, jointTexture{}, white{}, matcap{}, palette{};
+    int matcapIndex = -1, paletteIndex = -1;
 
     ~Impl() {
         for (const auto& primitive : primitives) {
@@ -703,6 +717,7 @@ struct Avatar::Impl {
         }
         auto& primitive = primitives.emplace_back();
         primitive.node = &node;
+        primitive.source = &source;
         primitive.texture = white;
         primitive.materialTexture = white;
         primitive.normalTexture = white;
@@ -771,6 +786,7 @@ struct Avatar::Impl {
                 uv[i].transform = {c * transform.scale[0], s * transform.scale[0],
                                    -s * transform.scale[1], c * transform.scale[1]};
             }
+            primitive.maps[i] = {static_cast<int>(map->texture - data->textures), set, uv[i].offset, uv[i].transform};
         }
         const auto jointData = unpack(attribute(source, cgltf_attribute_type_joints));
         const auto weightData = unpack(attribute(source, cgltf_attribute_type_weights));
@@ -1051,8 +1067,14 @@ void Avatar::Impl::load(const std::filesystem::path& path) {
     for (std::size_t i = 0; i < data->textures_count; ++i) {
         const auto& info = data->textures[i];
         const std::string_view name(info.name ? info.name : "");
-        if (name == "WaifuAI matcap atlas v1") matcap = texture(&info, path.parent_path(), true);
-        if (name == "WaifuAI toon palette v1") palette = texture(&info, path.parent_path(), false);
+        if (name == "WaifuAI matcap atlas v1") {
+            matcap = texture(&info, path.parent_path(), true);
+            matcapIndex = static_cast<int>(i);
+        }
+        if (name == "WaifuAI toon palette v1") {
+            palette = texture(&info, path.parent_path(), false);
+            paletteIndex = static_cast<int>(i);
+        }
     }
     const auto* scene = data->scene ? data->scene : (data->scenes_count ? data->scenes : nullptr);
     if (scene) {
@@ -1257,6 +1279,162 @@ void Avatar::advancePose(std::size_t clip, float seconds, float elapsed, float p
 void Avatar::draw(const MeshUniforms& uniforms, const glm::mat4& viewProjection, MeshPass pass,
                   bool blendedCasters) const {
     impl_->draw(uniforms, viewProjection, pass, blendedCasters);
+}
+
+namespace {
+
+// Nodes the pose carries a transform for: every node with a drawn primitive, in first-drawn order.
+std::vector<std::size_t> drawnNodes(const std::vector<Primitive>& primitives, const cgltf_node* nodes) {
+    std::vector<std::size_t> order;
+    for (const auto& primitive : primitives) {
+        const auto index = static_cast<std::size_t>(primitive.node - nodes);
+        if (std::find(order.begin(), order.end(), index) == order.end()) order.push_back(index);
+    }
+    return order;
+}
+
+template<class T>
+void append(std::vector<std::uint8_t>& out, const T& value) {
+    const auto at = out.size();
+    out.resize(at + sizeof(T));
+    std::memcpy(out.data() + at, &value, sizeof(T));
+}
+
+} // namespace
+
+std::string Avatar::remoteScene() const {
+    const auto& impl = *impl_;
+    const auto* nodes = impl.data->nodes;
+    std::ostringstream json;
+    json.precision(9);
+    const auto vec = [&](const float* values, int count) {
+        json << '[';
+        for (int i = 0; i < count; ++i) json << (i ? "," : "") << values[i];
+        json << ']';
+    };
+    json << "{\"format\":1,\"nodes\":" << impl.data->nodes_count << ",\"joints\":" << impl.joints.size()
+         << ",\"skins\":[";
+    for (std::size_t i = 0; i < impl.skinOffsets.size(); ++i) json << (i ? "," : "") << impl.skinOffsets[i];
+    json << "],\"bounds\":";
+    const std::array<float, 6> bounds{impl.bounds.min.x, impl.bounds.min.y, impl.bounds.min.z,
+                                      impl.bounds.max.x, impl.bounds.max.y, impl.bounds.max.z};
+    vec(bounds.data(), 6);
+    json << ",\"meshNodes\":[";
+    const auto drawn = drawnNodes(impl.primitives, nodes);
+    for (std::size_t i = 0; i < drawn.size(); ++i) json << (i ? "," : "") << drawn[i];
+    json << "],\"morphNodes\":[";
+    bool first = true;
+    for (std::size_t i = 0; i < impl.restWeights.size(); ++i) {
+        if (impl.restWeights[i].empty()) continue;
+        json << (first ? "" : ",") << '[' << i << ',' << impl.restWeights[i].size() << ']';
+        first = false;
+    }
+    json << "],\"speech\":";
+    if (impl.hasSpeechMorphs) {
+        json << "{\"node\":" << impl.speechNode << ",\"targets\":[";
+        for (std::size_t i = 0; i < impl.speechMorphs.size(); ++i) json << (i ? "," : "") << impl.speechMorphs[i];
+        json << "]}";
+    } else {
+        json << "null";
+    }
+    json << ",\"matcap\":" << impl.matcapIndex << ",\"palette\":" << impl.paletteIndex << ",\"primitives\":[";
+    for (std::size_t i = 0; i < impl.primitives.size(); ++i) {
+        const auto& primitive = impl.primitives[i];
+        const auto& node = *primitive.node;
+        const auto& mesh = *node.mesh;
+        const int skin = node.skin ? impl.skinOffsets[static_cast<std::size_t>(node.skin - impl.data->skins)] : -1;
+        json << (i ? "," : "") << "{\"node\":" << (primitive.node - nodes)
+             << ",\"mesh\":" << (node.mesh - impl.data->meshes)
+             << ",\"primitive\":" << (primitive.source - mesh.primitives) << ",\"skin\":" << skin
+             << ",\"alpha\":" << primitive.alpha << ",\"cutoff\":" << primitive.cutoff
+             << ",\"doubleSided\":" << (primitive.doubleSided ? "true" : "false")
+             << ",\"unlit\":" << (primitive.unlit ? "true" : "false")
+             << ",\"layered\":" << (primitive.layered ? "true" : "false") << ",\"color\":";
+        vec(glm::value_ptr(primitive.color), 4);
+        json << ",\"metallicRoughness\":";
+        vec(glm::value_ptr(primitive.metallicRoughness), 2);
+        json << ",\"normalScale\":" << primitive.normalScale << ",\"occlusionStrength\":" << primitive.occlusionStrength
+             << ",\"toonData\":" << primitive.toonData << ",\"paletteOffset\":" << primitive.paletteOffset
+             << ",\"faceJoint\":" << primitive.faceJoint << ",\"center\":";
+        vec(glm::value_ptr(primitive.center), 3);
+        json << ",\"maps\":[";
+        for (std::size_t m = 0; m < primitive.maps.size(); ++m) {
+            const auto& map = primitive.maps[m];
+            const std::array<float, 6> transform{map.offset.x, map.offset.y, map.transform[0][0], map.transform[0][1],
+                                                 map.transform[1][0], map.transform[1][1]};
+            json << (m ? "," : "") << "{\"texture\":" << map.texture << ",\"set\":" << map.set << ",\"transform\":";
+            vec(transform.data(), 6);
+            json << '}';
+        }
+        json << "]}";
+    }
+    json << "]}";
+    return json.str();
+}
+
+void Avatar::writeRemotePose(std::vector<std::uint8_t>& out, std::uint8_t flags) const {
+    const auto& impl = *impl_;
+    const auto& joints = impl.joints;
+    // Skinning matrices are almost always rotation plus translation. Those go as a 16-bit quaternion and a
+    // 16-bit translation (14 bytes); a joint with scale or shear (a hidden prop scaled to zero, say) goes as a
+    // half-float 4x3 matrix (24 bytes). A bitmask after the header marks the matrix joints.
+    const glm::vec3 center = (impl.bounds.min + impl.bounds.max) * 0.5f;
+    float range = 1e-3f;
+    std::vector<std::uint8_t> matrixJoints((joints.size() + 7) / 8, 0);
+    for (std::size_t j = 0; j < joints.size(); ++j) {
+        const auto& joint = joints[j];
+        const glm::mat3 basis(joint);
+        bool rigid = glm::determinant(basis) > 0.0f;
+        for (int c = 0; c < 3 && rigid; ++c) {
+            if (std::abs(glm::length(basis[c]) - 1.0f) > 2e-3f ||
+                std::abs(glm::dot(basis[c], basis[(c + 1) % 3])) > 2e-3f) rigid = false;
+        }
+        if (!rigid) matrixJoints[j / 8] |= static_cast<std::uint8_t>(1u << (j % 8));
+        else {
+            const glm::vec3 offset = glm::abs(glm::vec3(joint[3]) - center);
+            range = std::max({range, offset.x, offset.y, offset.z});
+        }
+    }
+    append(out, static_cast<std::uint8_t>(2));
+    append(out, flags);
+    append(out, static_cast<std::uint16_t>(joints.size()));
+    const auto ground = groundMotion();
+    for (int i = 0; i < 3; ++i) append(out, ground[i]);
+    for (int i = 0; i < 3; ++i) append(out, center[i]);
+    append(out, range);
+    out.insert(out.end(), matrixJoints.begin(), matrixJoints.end());
+    const auto quantize = [](float value) {
+        return static_cast<std::int16_t>(std::lround(std::clamp(value, -1.0f, 1.0f) * 32767.0f));
+    };
+    for (std::size_t j = 0; j < joints.size(); ++j) {
+        const auto& joint = joints[j];
+        if (!(matrixJoints[j / 8] & (1u << (j % 8)))) {
+            glm::mat3 basis(joint);
+            for (int c = 0; c < 3; ++c) basis[c] = glm::normalize(basis[c]);
+            auto rotation = glm::normalize(glm::quat_cast(basis));
+            if (rotation.w < 0.0f) rotation = -rotation;
+            for (const float value : {rotation.x, rotation.y, rotation.z, rotation.w}) append(out, quantize(value));
+            const glm::vec3 offset = (glm::vec3(joint[3]) - center) / range;
+            for (int i = 0; i < 3; ++i) append(out, quantize(offset[i]));
+        } else {
+            for (int c = 0; c < 4; ++c) {
+                for (int r = 0; r < 3; ++r) append(out, static_cast<std::uint16_t>(glm::packHalf1x16(joint[c][r])));
+            }
+        }
+    }
+    for (const auto node : drawnNodes(impl.primitives, impl.data->nodes)) {
+        const auto& world = impl.world[node];
+        for (int c = 0; c < 4; ++c) {
+            for (int r = 0; r < 3; ++r) append(out, world[c][r]);
+        }
+    }
+    for (std::size_t i = 0; i < impl.restWeights.size(); ++i) {
+        if (impl.restWeights[i].empty()) continue;
+        const auto& weights = impl.animatedWeights[i];
+        for (std::size_t j = 0; j < impl.restWeights[i].size(); ++j) {
+            append(out, static_cast<std::uint16_t>(glm::packHalf1x16(j < weights.size() ? weights[j] : 0.0f)));
+        }
+    }
 }
 
 } // namespace waifu

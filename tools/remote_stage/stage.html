@@ -1,0 +1,30 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>compAInion stage</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; touch-action: none;
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+    /* The phone app's dark glass look: deep violet, with coloured glows for its frosted panels to pick up. */
+    background: radial-gradient(circle at 86% 14%, rgba(142, 130, 255, 0.42), rgba(142, 130, 255, 0) 34%),
+                radial-gradient(circle at 8% 70%, rgba(64, 200, 224, 0.28), rgba(64, 200, 224, 0) 38%),
+                radial-gradient(circle at 90% 88%, rgba(191, 90, 242, 0.32), rgba(191, 90, 242, 0) 40%),
+                radial-gradient(ellipse 70% 50% at 50% 42%, rgba(70, 58, 120, 0.45), rgba(0, 0, 0, 0) 70%),
+                linear-gradient(165deg, #1b1633 0%, #0e0b1c 55%, #07060d 100%); }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  #status { position: fixed; left: 24px; right: 24px; top: 46%; text-align: center; color: rgba(235, 235, 245, 0.6);
+    font: 13px -apple-system, system-ui, sans-serif; pointer-events: none; }
+  #status.error { color: #ff453a; top: 30%; }
+  #compare { position: fixed; inset: 0; display: none; background: #000; }
+  #compare canvas { position: absolute; top: 0; height: 100%; width: 33.33%; object-fit: contain; }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<div id="status">Starting…</div>
+<div id="compare"></div>
+<!-- stage.js -->
+</body>
+</html>

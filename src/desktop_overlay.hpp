@@ -39,8 +39,33 @@ struct ThoughtBubbleSettings {
     bool operator==(const ThoughtBubbleSettings&) const = default;
 };
 
+// Card mode: a rounded graphite card holding her portrait, styled like the microphone overlay. It can be dragged
+// anywhere in Live and either stays on top or appears like the corner peek and hides when it is not needed.
+struct CardSettings {
+    static constexpr int minSize = 160;
+    static constexpr int maxSize = 560;
+    bool enabled = false;
+    bool peek = false; // False: always on top. True: shown with the peek shortcut or a reply, hidden otherwise.
+    int size = 300;
+    int rounding = 34;
+    int padding = 8; // Frame thickness around the portrait.
+    bool graphite = true; // The microphone overlay's graphite frame. Off uses the frame and border colors.
+    bool shadow = true;
+    bool innerOutline = true;
+    int borderWidth = 1;
+    float opacity = 1.0f;
+    float backdropOpacity = 1.0f;
+    std::array<float, 3> frame{0.04f, 0.04f, 0.05f};
+    std::array<float, 3> border{0.25f, 0.25f, 0.25f};
+    std::array<float, 3> backdrop{0.0f, 0.0f, 0.0f};
+    bool operator==(const CardSettings&) const = default;
+};
+
 struct CornerPeekSettings {
     bool cornerPeek = false;
+    CardSettings card;
+    // Whether the portrait appears and hides on demand (corner peek, or card mode set to peek).
+    [[nodiscard]] bool peekMode() const { return cornerPeek || (card.enabled && card.peek); }
     int corner = 3; // Top left, top right, bottom left, bottom right.
     Shortcut peek{GLFW_KEY_F8, GLFW_MOD_CONTROL | GLFW_MOD_SHIFT};
     int size = 440;
@@ -121,6 +146,10 @@ public:
     void present(std::string_view thought = {});
     [[nodiscard]] static CornerLayout previewLayout(GLFWwindow* studioWindow, const DesktopPresentation& presentation);
     static void composeCornerBackground(Surface surface, const DesktopPresentation& presentation);
+    // Room around the card for its shadow, in pixels on each side. The card surface is size + 2 * margin square.
+    [[nodiscard]] static int cardMargin(const CardSettings& card);
+    // Frames the rendered portrait in the card: backdrop, graphite or custom frame, rounded clip, shadow.
+    static void composeCard(Surface surface, const CardSettings& card);
     static void composeThoughtBubble(Surface surface, int portraitSize, const ThoughtBubbleSettings& settings,
                                      std::string_view thought);
     // Where composeThoughtBubble draws the bubble body, in pixels from the top left of the overlay.

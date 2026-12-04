@@ -57,7 +57,7 @@ constexpr const char* viewTips[]{"Final\nThe finished toon render.", "Ambient Oc
                                  "Shadow Depth\nShow the key light's shadow map."};
 
 enum Tab { TabRender, TabLighting, TabLook, TabCharacter, TabVoice, TabMicrophone, TabAnimation, TabDesktop,
-           TabShortcuts, TabDiagnostics, TabCount };
+           TabAppearance, TabShortcuts, TabDiagnostics, TabCount };
 struct TabInfo {
     const char* name;
     Icon icon;
@@ -73,6 +73,7 @@ constexpr TabInfo tabs[]{
     {"Microphone", Icon::Microphone, theme::iconData, true},
     {"Animation", Icon::Animation, theme::iconModifier, true},
     {"Desktop", Icon::Desktop, theme::iconScene, false},
+    {"Appearance", Icon::Gear, theme::iconShading, false},
     {"Shortcuts", Icon::Keyboard, theme::iconScene, true},
     {"Diagnostics", Icon::Diagnostics, theme::iconScene, false},
 };
@@ -483,11 +484,18 @@ struct StudioUi {
         return changed;
     }
 
-    static std::vector<Shortcut> voiceConflicts(const TuningPanel& t, bool talk) {
-        const Shortcut other = talk ? t.frame_.voice->muteShortcut : t.frame_.voice->talkShortcut;
+    static std::vector<Shortcut> voiceConflicts(const TuningPanel& t, int which) {
+        const auto* voice = t.frame_.voice;
         std::vector<Shortcut> conflicts(t.desktopPresentation_.studio.begin(), t.desktopPresentation_.studio.end());
-        conflicts.push_back(effectiveVoiceShortcut(other, false));
-        conflicts.push_back(effectiveVoiceShortcut(other, true));
+        if (which != 0) {
+            conflicts.push_back(effectiveVoiceShortcut(voice->muteShortcut, false));
+            conflicts.push_back(effectiveVoiceShortcut(voice->muteShortcut, true));
+        }
+        if (which != 1) {
+            conflicts.push_back(effectiveVoiceShortcut(voice->talkShortcut, false));
+            conflicts.push_back(effectiveVoiceShortcut(voice->talkShortcut, true));
+        }
+        if (which != 2) conflicts.push_back(voice->systemAudioShortcut);
 #ifdef _WIN32
         conflicts.push_back(t.desktopPresentation_.peek);
         conflicts.push_back(t.desktopPresentation_.openStudio);
@@ -776,7 +784,7 @@ struct StudioUi {
         if (bui::beginPanel("Playback", true)) {
             changed |= bui::propInt("Volume", &voice->volume, 0, 100, "%d%%");
             changed |= bui::propCheck("Mute voice", &voice->muteVoice);
-            const auto conflicts = voiceConflicts(t, false);
+            const auto conflicts = voiceConflicts(t, 0);
             changed |= shortcutRow(t, 20, "Mute Shortcut", voice->muteShortcut, conflicts, true);
             changed |= bui::propInt("Reply Delay", &voice->replyDelayMs, 0, 3000, "%d ms");
             bui::hint("With full buffering, wait this long after audio is ready. Otherwise, prebuffer this much audio.");
@@ -812,10 +820,20 @@ struct StudioUi {
             static constexpr const char* talkModes[]{"Always", "Hold", "Toggle"};
             changed |= bui::propExpand("Mic Mode", &voice->talkMode, talkModes, 3);
             bui::hint("Hold or toggle to talk also lets you interrupt her mid-sentence.");
-            const auto conflicts = voiceConflicts(t, true);
+            const auto conflicts = voiceConflicts(t, 1);
             changed |= shortcutRow(t, 21, "Push to Talk", voice->talkShortcut, conflicts);
         }
         bui::endPanel();
+#ifdef _WIN32
+        if (bui::beginPanel("Computer Audio", true)) {
+            static constexpr const char* systemAudioModes[]{"Hold", "Toggle"};
+            changed |= bui::propExpand("Mode", &voice->systemAudioMode, systemAudioModes, 2);
+            const auto conflicts = voiceConflicts(t, 2);
+            changed |= shortcutRow(t, 22, "Listen to Computer", voice->systemAudioShortcut, conflicts, true);
+            bui::hint("While active, she listens to your computer's audio (such as Discord) instead of your microphone.");
+        }
+        bui::endPanel();
+#endif
         if (changed) saveVoice(t);
     }
 
@@ -994,21 +1012,24 @@ struct StudioUi {
         }
         bui::endPanel();
 
-        if (bui::beginPanel("Corner Peek", true, &d.cornerPeek)) {
-            static constexpr const char* corners[]{"Top Left", "Top Right", "Bottom Left", "Bottom Right"};
-            bui::propEnum("Screen Corner", &d.corner, corners, 4);
+        static constexpr const char* corners[]{"Top Left", "Top Right", "Bottom Left", "Bottom Right"};
+        // How the portrait is called up, shared by Corner Peek and a Card Mode set to peek.
+        const auto peekTrigger = [&] {
             static constexpr const char* activationModes[]{"Toggle Shortcut", "Hold Shortcut", "Hold and Hover"};
             static constexpr PeekActivation activations[]{PeekActivation::ToggleShortcut, PeekActivation::HoldShortcut,
                                                           PeekActivation::HoldAndHover};
             int activation = static_cast<int>(std::ranges::find(activations, d.activation) - std::begin(activations));
             if (bui::propEnum("Activation", &activation, activationModes, 3)) d.activation = activations[activation];
             const std::array conflicts{d.openStudio, voice ? effectiveVoiceShortcut(voice->talkShortcut, true) : Shortcut{},
-                                       voice ? effectiveVoiceShortcut(voice->muteShortcut, true) : Shortcut{}};
+                                       voice ? effectiveVoiceShortcut(voice->muteShortcut, true) : Shortcut{},
+                                       voice ? voice->systemAudioShortcut : Shortcut{}};
             shortcutRow(t, 30, "Peek Shortcut", d.peek, conflicts);
             const auto shortcut = shortcutName(d.peek);
+            const bool card = d.card.enabled;
             switch (d.activation) {
             case PeekActivation::HoldAndHover:
-                bui::propNote(("In Live, hold " + shortcut + " and move the pointer into the chosen corner.").c_str());
+                bui::propNote((card ? "In Live, hold " + shortcut + " and move the pointer over the card."
+                                    : "In Live, hold " + shortcut + " and move the pointer into the chosen corner.").c_str());
                 break;
             case PeekActivation::HoldShortcut:
                 bui::propNote(("In Live, hold " + shortcut + " to show the portrait. Release to hide it.").c_str());
@@ -1019,6 +1040,12 @@ struct StudioUi {
             }
             bui::propCheck("Listen while peek is open", &d.listenWithPeek);
             bui::hint("Opening the portrait starts recording. Closing it sends what you said. Microphone mute still applies.");
+        };
+
+        const bool cornerWasOn = d.cornerPeek;
+        if (bui::beginPanel("Corner Peek", true, &d.cornerPeek)) {
+            bui::propEnum("Screen Corner", &d.corner, corners, 4);
+            peekTrigger();
             bui::propInt("Overlay Size", &d.size, 260, 640, "%d px");
             if (bui::beginPanel("Portrait", true)) {
                 bui::propFloat("Zoom and Crop", &d.portraitZoom, 0.60f, 1.65f, "%.2fx", false);
@@ -1043,7 +1070,51 @@ struct StudioUi {
         }
         bui::endPanel();
 
-        if (d.cornerPeek && bui::beginPanel("Corner Peek Preview", true)) {
+        if (bui::beginPanel("Card Mode", true, &d.card.enabled)) {
+            auto& c = d.card;
+            bui::hint("Shows her in a rounded card styled like the microphone overlay. In Live, drag the card anywhere, "
+                      "drag its edges or corners (or scroll over it) to resize it, and double-click it to put it back.");
+            static constexpr const char* behaviors[]{"Always on Top", "Peek"};
+            int behavior = c.peek ? 1 : 0;
+            if (bui::propExpand("Behavior", &behavior, behaviors, 2)) c.peek = behavior == 1;
+            bui::hint(c.peek ? "The card appears when you call it up or she replies, and hides when it is not needed."
+                             : "The card stays in front of other windows.");
+            bui::propEnum("Starting Corner", &d.corner, corners, 4);
+            if (c.peek) peekTrigger();
+            bui::propInt("Card Size", &c.size, CardSettings::minSize, CardSettings::maxSize, "%d px");
+            if (bui::beginPanel("Portrait", true)) {
+                bui::propFloat("Zoom and Crop", &d.portraitZoom, 0.60f, 1.65f, "%.2fx", false);
+                bui::propFloat("Portrait Height", &d.portraitHeight, -0.32f, 0.32f, "%+.2f", false);
+                bui::hint("Moves the character up or down inside the card.");
+                bui::propColor("Backdrop", c.backdrop.data());
+                bui::propFloat("Backdrop Opacity", &c.backdropOpacity, 0.0f, 1.0f, "%.2f");
+            }
+            bui::endPanel();
+            if (bui::beginPanel("Frame", true)) {
+                bui::propCheck("Graphite frame", &c.graphite);
+                bui::hint("The microphone overlay's look. Turn off to choose the frame and border colors.");
+                bui::propInt("Corner Rounding", &c.rounding, 0, 120, "%d px");
+                bui::propInt("Frame Thickness", &c.padding, 0, 24, "%d px");
+                bui::propCheck("Inner outline", &c.innerOutline);
+                bui::propCheck("Shadow", &c.shadow);
+                bui::propFloat("Card Opacity", &c.opacity, 0.15f, 1.0f, "%.2f");
+                if (!c.graphite) {
+                    bui::propColor("Frame Color", c.frame.data());
+                    bui::propInt("Border Width", &c.borderWidth, 0, 5, "%d px");
+                    if (c.borderWidth || c.innerOutline) bui::propColor("Border Color", c.border.data());
+                }
+            }
+            bui::endPanel();
+        }
+        bui::endPanel();
+        // Corner Peek and Card Mode are two looks for the same portrait: turning one on turns the other off.
+        if (d.cornerPeek && d.card.enabled) {
+            if (cornerWasOn) d.cornerPeek = false;
+            else d.card.enabled = false;
+        }
+
+        const bool previewing = d.cornerPeek || d.card.enabled;
+        if (previewing && bui::beginPanel("Live Preview", true)) {
             if (!bui::measuring() && !bui::searching()) {
                 int pressed = -1;
                 if (bui::propButtons(t.cornerPreviewCloseup_ ? "Show Screen" : "Show Close-up", nullptr, nullptr, &pressed))
@@ -1052,7 +1123,7 @@ struct StudioUi {
                 drawCornerPreview(t, px(300));
             }
         }
-        if (d.cornerPeek) bui::endPanel();
+        if (previewing) bui::endPanel();
 
         auto& thought = d.thoughtBubble;
         if (bui::beginPanel("Thought Bubble", false, &thought.enabled)) {
@@ -1097,6 +1168,7 @@ struct StudioUi {
         const auto* voice = t.frame_.voice;
         const auto talkLive = voice ? effectiveVoiceShortcut(voice->talkShortcut, true) : Shortcut{};
         const auto muteLive = voice ? effectiveVoiceShortcut(voice->muteShortcut, true) : Shortcut{};
+        const auto systemAudioShortcut = voice ? voice->systemAudioShortcut : Shortcut{};
         if (bui::beginPanel("Studio", true, nullptr, Icon::Keyboard)) {
             for (std::size_t i = 0; i < studioActions.size(); ++i) {
                 auto others = d.studio;
@@ -1105,15 +1177,16 @@ struct StudioUi {
                 if (voice) {
                     conflicts.push_back(effectiveVoiceShortcut(voice->talkShortcut, false));
                     conflicts.push_back(effectiveVoiceShortcut(voice->muteShortcut, false));
+                    conflicts.push_back(voice->systemAudioShortcut);
                 }
                 shortcutRow(t, static_cast<int>(i), studioActions[i], d.studio[i], conflicts);
             }
         }
         bui::endPanel();
         if (bui::beginPanel("Desktop", true)) {
-            const std::array peekConflicts{d.openStudio, talkLive, muteLive};
-            shortcutRow(t, 30, "Corner Peek", d.peek, peekConflicts);
-            const std::array openConflicts{d.peek, talkLive, muteLive};
+            const std::array peekConflicts{d.openStudio, talkLive, muteLive, systemAudioShortcut};
+            shortcutRow(t, 30, "Peek (Corner Peek and Card)", d.peek, peekConflicts);
+            const std::array openConflicts{d.peek, talkLive, muteLive, systemAudioShortcut};
             shortcutRow(t, 31, "Return to Studio", d.openStudio, openConflicts);
             if (voice) bui::propNote("Push-to-talk and mute shortcuts are under Microphone and Voice.");
             bui::propNote("Click a shortcut, then press the new key combination. Tap and release a modifier to use it "
@@ -1134,6 +1207,47 @@ struct StudioUi {
         bui::endPanel();
     }
 #endif
+
+    static void tabAppearance(TuningPanel& t) {
+        bool changed = false;
+        if (bui::beginPanel("Theme", true, nullptr, Icon::Gear)) {
+            int preset = t.theme_.preset;
+            if (bui::propEnum("Preset", &preset, bui::themePresetNames, 3)) {
+                if (preset == 0 || preset == 1) t.theme_ = bui::themePreset(preset);
+                else t.theme_.preset = 2;
+                changed = true;
+            }
+            bui::hint("Default keeps the original Studio look. Obsidian uses a deep dark palette.");
+            int pressed = -1;
+            if (bui::propButtons("Default", "Obsidian", nullptr, &pressed)) {
+                if (pressed == 0 || pressed == 1) {
+                    t.theme_ = bui::themePreset(pressed);
+                    changed = true;
+                }
+            }
+        }
+        bui::endPanel();
+        if (bui::beginPanel("Colors", true)) {
+            bool colorChanged = false;
+            colorChanged |= bui::propColor("Background", t.theme_.background.data());
+            colorChanged |= bui::propColor("Surface", t.theme_.surface.data());
+            colorChanged |= bui::propColor("Panels", t.theme_.panel.data());
+            colorChanged |= bui::propColor("Controls", t.theme_.control.data());
+            colorChanged |= bui::propColor("Borders", t.theme_.border.data());
+            colorChanged |= bui::propColor("Accent", t.theme_.accent.data());
+            colorChanged |= bui::propColor("Text", t.theme_.text.data());
+            colorChanged |= bui::propColor("Secondary Text", t.theme_.textDim.data());
+            if (colorChanged) {
+                t.theme_.preset = 2;
+                changed = true;
+            }
+        }
+        bui::endPanel();
+        if (changed) {
+            bui::applyTheme(t.theme_);
+            t.saveTheme();
+        }
+    }
 
     static void tabDiagnostics(TuningPanel& t) {
         auto& s = *t.frame_.settings;
@@ -1256,6 +1370,7 @@ struct StudioUi {
         case TabDesktop: tabDesktop(t); break;
         case TabShortcuts: tabShortcuts(t); break;
 #endif
+        case TabAppearance: tabAppearance(t); break;
         case TabDiagnostics: tabDiagnostics(t); break;
         default: break;
         }
@@ -1710,6 +1825,8 @@ struct StudioUi {
                 const std::string overlay = bindingName(t, StudioAction::Performance);
                 if (bui::menuItem("Performance Overlay", overlay.c_str(), t.performanceOverlayVisible_))
                     t.performanceOverlayVisible_ = !t.performanceOverlayVisible_;
+                if (t.frame_.voice && bui::menuItem("Prompt Box", nullptr, t.promptBoxVisible_, true, Icon::Chat))
+                    t.promptBoxVisible_ = !t.promptBoxVisible_;
                 ImGui::EndPopup();
             }
             ImGui::SameLine();
@@ -1738,7 +1855,14 @@ struct StudioUi {
             }
             ImGui::SameLine();
             const float shadingWidth = 5 * px(22) + 4 * px(1);
-            alignRight(shadingWidth + px(22) + px(10));
+            const float extraToggle = t.frame_.voice ? px(22) + px(4) : 0.0f;
+            alignRight(shadingWidth + px(22) + extraToggle + px(10));
+            if (t.frame_.voice) {
+                if (bui::toolButton("##prompt_toggle", Icon::Chat, t.promptBoxVisible_,
+                                    "Prompt Box\nShow or hide the message prompt box in the viewport."))
+                    t.promptBoxVisible_ = !t.promptBoxVisible_;
+                ImGui::SameLine(0, px(4));
+            }
             if (bui::toolButton("##overlay", Icon::Overlay, t.performanceOverlayVisible_,
                                 "Viewport Overlays\nShow the frame rate over the viewport."))
                 t.performanceOverlayVisible_ = !t.performanceOverlayVisible_;
@@ -1766,6 +1890,171 @@ struct StudioUi {
         ImGui::End();
         ImGui::PopStyleVar(2);
         ImGui::PopStyleColor();
+
+        // Floating message prompt box centered at the bottom of the viewport, reusing Card mode's graphite shell.
+        if (t.frame_.voice && t.promptBoxVisible_ && v.width >= px(260) && v.height >= px(160)) {
+            auto* voice = t.frame_.voice;
+            const float boxW = std::floor(std::clamp(static_cast<float>(v.width) - px(48), px(260), px(580)));
+            const float boxH = std::floor(px(86));
+            const float x = std::floor(static_cast<float>(v.x) + (static_cast<float>(v.width) - boxW) * 0.5f);
+            const float y = std::floor(static_cast<float>(v.y) + static_cast<float>(v.height) - boxH - px(16));
+#ifdef _WIN32
+            CardSettings promptCard;
+            promptCard.graphite = true;
+            promptCard.shadow = true;
+            promptCard.innerOutline = true;
+            promptCard.padding = std::max(3, static_cast<int>(std::lround(px(4))));
+            promptCard.rounding = static_cast<int>(std::lround(px(20)));
+            promptCard.backdrop = {0x11 / 255.0f, 0x11 / 255.0f, 0x14 / 255.0f};
+            promptCard.backdropOpacity = 0.96f;
+            promptCard.opacity = 1.0f;
+            const int margin = DesktopOverlay::cardMargin(promptCard);
+            const int texW = static_cast<int>(boxW) + 2 * margin;
+            const int texH = static_cast<int>(boxH) + 2 * margin;
+            if (!t.promptCardTexture_ || t.promptCardWidth_ != texW || t.promptCardHeight_ != texH) {
+                std::vector<std::uint8_t> pixels(static_cast<std::size_t>(texW) * static_cast<std::size_t>(texH) * 4, 0);
+                DesktopOverlay::composeCard({texW, texH, pixels.data()}, promptCard);
+                // composeCard writes premultiplied BGRA; convert to straight RGBA for ImGui's alpha blending.
+                for (std::size_t i = 0; i < pixels.size(); i += 4) {
+                    const std::uint8_t b = pixels[i + 0];
+                    const std::uint8_t g = pixels[i + 1];
+                    const std::uint8_t r = pixels[i + 2];
+                    const std::uint8_t a = pixels[i + 3];
+                    if (a > 0) {
+                        pixels[i + 0] = static_cast<std::uint8_t>(std::min(255, static_cast<int>(r) * 255 / a));
+                        pixels[i + 1] = static_cast<std::uint8_t>(std::min(255, static_cast<int>(g) * 255 / a));
+                        pixels[i + 2] = static_cast<std::uint8_t>(std::min(255, static_cast<int>(b) * 255 / a));
+                    } else {
+                        pixels[i + 0] = pixels[i + 1] = pixels[i + 2] = 0;
+                    }
+                }
+                if (!t.promptCardTexture_) glGenTextures(1, &t.promptCardTexture_);
+                glBindTexture(GL_TEXTURE_2D, t.promptCardTexture_);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, texW, texH, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+                glBindTexture(GL_TEXTURE_2D, 0);
+                t.promptCardWidth_ = texW;
+                t.promptCardHeight_ = texH;
+            }
+#else
+            const int margin = 0;
+#endif
+            constexpr auto promptFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                                         ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings |
+                                         ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoFocusOnAppearing;
+            ImGui::SetNextWindowPos({x - static_cast<float>(margin), y - static_cast<float>(margin)});
+            ImGui::SetNextWindowSize({boxW + static_cast<float>(2 * margin), boxH + static_cast<float>(2 * margin)});
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
+            const bool promptOpen = ImGui::Begin("##viewport_prompt", nullptr, promptFlags);
+            ImGui::PopStyleVar();
+            if (promptOpen) {
+                auto* list = ImGui::GetWindowDrawList();
+                const ImVec2 winMin{x - static_cast<float>(margin), y - static_cast<float>(margin)};
+                const ImVec2 winMax{x + boxW + static_cast<float>(margin), y + boxH + static_cast<float>(margin)};
+#ifdef _WIN32
+                if (t.promptCardTexture_) {
+                    list->AddImage(static_cast<ImTextureID>(static_cast<std::uintptr_t>(t.promptCardTexture_)),
+                                   winMin, winMax, {0.0f, 1.0f}, {1.0f, 0.0f});
+                }
+#else
+                list->AddRectFilled({x, y}, {x + boxW, y + boxH}, bui::color(theme::panel, 0.96f), px(20));
+                list->AddRect({x, y}, {x + boxW, y + boxH}, bui::color(theme::outline), px(20), 0, px(1));
+#endif
+
+                const auto active = std::ranges::find(t.characters_, t.activeCharacter_, &CharacterEntry::id);
+                const std::string charName = active != t.characters_.end() ? active->name : "Cissia";
+                const std::string placeholder = "Ask " + charName + " anything...";
+
+                const float padX = px(18);
+                const float padTop = px(14);
+                ImGui::SetCursorScreenPos({x + padX, y + padTop});
+                ImGui::SetNextItemWidth(boxW - padX * 2.0f);
+                ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
+                ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0, 0, 0, 0));
+                ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0, 0, 0, 0));
+                ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
+                ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));
+                ImGui::PushStyleColor(ImGuiCol_Text, bui::color(theme::text));
+                ImGui::PushStyleColor(ImGuiCol_TextDisabled, bui::color(theme::textDim));
+                ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {0, px(3)});
+                static bool refocusPrompt = false;
+                if (refocusPrompt) {
+                    ImGui::SetKeyboardFocusHere();
+                    refocusPrompt = false;
+                }
+                const bool enterPressed = ImGui::InputTextWithHint(
+                    "##studio_prompt_input", placeholder.c_str(), t.promptDraft_.data(), t.promptDraft_.size(),
+                    ImGuiInputTextFlags_EnterReturnsTrue);
+                ImGui::PopStyleVar();
+                ImGui::PopStyleColor(7);
+
+                // Bottom row inside the card: character/status on the left, minimal mic icon & circular send button on the right.
+                const float footerCenterY = y + boxH - px(24);
+                const bool busy = voice->replyInProgress();
+                const std::uint32_t dotColor = busy ? theme::warning : (voice->muteMicrophone ? theme::textMuted : theme::selection);
+                list->AddCircleFilled({x + padX + px(4), footerCenterY}, px(3.5f), bui::color(dotColor), 16);
+                const std::string footerText = charName + "  -  " + voice->status();
+                const ImVec2 footerSize = ImGui::CalcTextSize(footerText.c_str());
+                list->AddText({x + padX + px(14), footerCenterY - footerSize.y * 0.5f}, bui::color(theme::textDim),
+                              footerText.c_str());
+
+                const std::string_view draftView(t.promptDraft_.data());
+                const bool hasText = std::ranges::any_of(draftView, [](unsigned char ch) { return !std::isspace(ch); });
+
+                // Circular send button on the far right (matching the screenshot's crisp circular button).
+                const float sendSize = px(28);
+                const ImVec2 sendPos{x + boxW - padX - sendSize, footerCenterY - sendSize * 0.5f};
+                ImGui::SetCursorScreenPos(sendPos);
+                const bool sendClicked = ImGui::InvisibleButton("##studio_prompt_send", {sendSize, sendSize});
+                const bool sendHovered = ImGui::IsItemHovered();
+                const ImVec2 sendCenter = sendPos + ImVec2(sendSize * 0.5f, sendSize * 0.5f);
+                const ImU32 circleFill = hasText
+                    ? (sendHovered ? bui::color(0xffffffff) : bui::color(0xececf0ff))
+                    : (sendHovered ? bui::color(0x2e2e34ff) : bui::color(0x222227ff));
+                list->AddCircleFilled(sendCenter, sendSize * 0.5f, circleFill, 28);
+                const ImU32 arrowTint = hasText ? bui::color(0x0b0b0dff) : bui::color(theme::textDim);
+                const float a = px(4.5f);
+                list->AddLine({sendCenter.x, sendCenter.y + a}, {sendCenter.x, sendCenter.y - a}, arrowTint, px(1.8f));
+                list->AddLine({sendCenter.x - a * 0.85f, sendCenter.y - a * 0.1f}, {sendCenter.x, sendCenter.y - a},
+                              arrowTint, px(1.8f));
+                list->AddLine({sendCenter.x + a * 0.85f, sendCenter.y - a * 0.1f}, {sendCenter.x, sendCenter.y - a},
+                              arrowTint, px(1.8f));
+                bui::hint("Send message  (Enter)");
+
+                // Clean icon-only mic toggle just left of the send button (no solid square fill).
+                const float micSize = px(26);
+                const ImVec2 micPos{sendPos.x - micSize - px(8), footerCenterY - micSize * 0.5f};
+                ImGui::SetCursorScreenPos(micPos);
+                if (ImGui::InvisibleButton("##studio_prompt_mic", {micSize, micSize})) {
+                    voice->muteMicrophone = !voice->muteMicrophone;
+                    saveVoice(t);
+                }
+                const bool micHovered = ImGui::IsItemHovered();
+                const ImVec2 micCenter = micPos + ImVec2(micSize * 0.5f, micSize * 0.5f);
+                if (micHovered) list->AddCircleFilled(micCenter, micSize * 0.5f, bui::color(0xffffff18), 24);
+                const ImU32 micTint = voice->muteMicrophone
+                    ? bui::color(theme::textMuted)
+                    : bui::color(micHovered ? theme::text : theme::textDim);
+                bui::drawIcon(list, Icon::Microphone, micCenter, px(14), micTint);
+                if (voice->muteMicrophone) {
+                    const float r = px(6.5f);
+                    list->AddLine({micCenter.x - r, micCenter.y + r}, {micCenter.x + r, micCenter.y - r},
+                                  bui::color(theme::warning), px(1.6f));
+                }
+                bui::hint(voice->muteMicrophone ? "Unmute microphone" : "Mute microphone");
+
+                if ((enterPressed || sendClicked) && hasText) {
+                    guarded(t, [&] { voice->sendMessage(draftView); });
+                    t.promptDraft_.fill('\0');
+                    if (enterPressed) refocusPrompt = true;
+                }
+            }
+            ImGui::End();
+        }
     }
 
     // ----- Layout --------------------------------------------------------------------------------------
