@@ -36,6 +36,14 @@ static_assert(sizeof(Block) == 514);
 struct SpeechStream::Impl {
     HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
     ma_device device{};
+    bool deviceOpen = false;
+    unsigned sampleRate = 16000;
+    // Bumped by every audio callback. If it stops moving while audio is queued, the device died
+    // (sleep, lock screen, headset or driver reset) and is reopened.
+    std::atomic<unsigned> heartbeat{0};
+    unsigned seenHeartbeat = 0;
+    std::chrono::steady_clock::time_point heartbeatChangedAt = std::chrono::steady_clock::now();
+    std::chrono::steady_clock::time_point lastReopen{};
     std::array<Block, capacity> queue{};
     std::atomic<unsigned> read{0}, written{0};
     std::atomic<unsigned> drainAt{0}, completedTurns{0};
@@ -63,6 +71,7 @@ struct SpeechStream::Impl {
 
     static void render(ma_device* device, void* output, const void*, ma_uint32 frames) {
         auto& self = *static_cast<Impl*>(device->pUserData);
+        self.heartbeat.fetch_add(1, std::memory_order_relaxed);
         auto* pcm = static_cast<std::int16_t*>(output);
         const auto gainTarget = self.volume.load(std::memory_order_relaxed);
         auto next = self.read.load(std::memory_order_relaxed);
@@ -138,37 +147,69 @@ struct SpeechStream::Impl {
             self.currentViseme.store(silence, std::memory_order_relaxed);
         }
     }
+
+    // Opens the default output device again. Queued audio and fade state live outside the device, so
+    // playback simply resumes. Returns false when Windows has no usable output yet.
+    bool open() {
+        auto config = ma_device_config_init(ma_device_type_playback);
+        config.playback.format = ma_format_s16;
+        config.playback.channels = 1;
+        config.sampleRate = sampleRate;
+        config.periodSizeInMilliseconds = 16;
+        config.periods = 2;
+        config.performanceProfile = ma_performance_profile_low_latency;
+        config.dataCallback = render;
+        config.pUserData = this;
+        if (ma_device_init(nullptr, &config, &device) != MA_SUCCESS) return false;
+        if (ma_device_start(&device) != MA_SUCCESS) {
+            ma_device_uninit(&device);
+            return false;
+        }
+        deviceOpen = true;
+        heartbeatChangedAt = std::chrono::steady_clock::now();
+        return true;
+    }
+
+    void close() {
+        if (!deviceOpen) return;
+        ma_device_uninit(&device);
+        deviceOpen = false;
+    }
+
+    // Called from poll(): reopen the device if its callback has gone quiet.
+    void watchDevice() {
+        const auto now = std::chrono::steady_clock::now();
+        const auto beat = heartbeat.load(std::memory_order_relaxed);
+        if (beat != seenHeartbeat) {
+            seenHeartbeat = beat;
+            heartbeatChangedAt = now;
+        }
+        const bool alive = deviceOpen && ma_device_get_state(&device) == ma_device_state_started &&
+                           now - heartbeatChangedAt < std::chrono::seconds(1);
+        if (alive || now - lastReopen < std::chrono::seconds(1)) return;
+        lastReopen = now;
+        std::cerr << "Audio output stopped; reopening the playback device" << std::endl;
+        close();
+        open();
+    }
 };
 
 SpeechStream::SpeechStream(unsigned sampleRate) : impl_(std::make_unique<Impl>()) {
     if (GetFileType(impl_->input) != FILE_TYPE_PIPE) throw std::runtime_error("Launch speech playback through play_lipsync.mjs");
-    auto config = ma_device_config_init(ma_device_type_playback);
-    config.playback.format = ma_format_s16;
-    config.playback.channels = 1;
-    config.sampleRate = sampleRate;
+    impl_->sampleRate = sampleRate;
     impl_->gainStep = 100.0f / static_cast<float>(sampleRate);
     impl_->fadeStep = 1.0f / (interruptFadeSeconds * static_cast<float>(sampleRate));
     // Keep similar buffer durations at either input rate.
     impl_->queueLimit = std::min(capacity, (sampleRate * 128 + 1000 * blockFrames - 1) / (1000 * blockFrames));
     impl_->prebuffer = (sampleRate * 32 + 1000 * blockFrames - 1) / (1000 * blockFrames);
-    config.periodSizeInMilliseconds = 16;
-    config.periods = 2;
-    config.performanceProfile = ma_performance_profile_low_latency;
-    config.dataCallback = Impl::render;
-    config.pUserData = impl_.get();
-    if (ma_device_init(nullptr, &config, &impl_->device) != MA_SUCCESS) {
-        throw std::runtime_error("Could not open the audio playback device");
-    }
-    if (ma_device_start(&impl_->device) != MA_SUCCESS) {
-        ma_device_uninit(&impl_->device);
-        throw std::runtime_error("Could not start audio playback");
-    }
+    if (!impl_->open()) throw std::runtime_error("Could not open the audio playback device");
 }
 
-SpeechStream::~SpeechStream() { ma_device_uninit(&impl_->device); }
+SpeechStream::~SpeechStream() { impl_->close(); }
 
 void SpeechStream::poll() {
     auto& stream = *impl_;
+    stream.watchDevice();
     if (stream.playbackStarted.exchange(false, std::memory_order_acq_rel)) {
         std::cout << "Speech playback started" << std::endl;
     }
