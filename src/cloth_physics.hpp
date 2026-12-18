@@ -31,7 +31,7 @@ public:
     void build(const std::vector<Node>& nodes, const std::vector<std::size_t>& order);
 
     // Rewrites `world` for every dynamic bone and its descendants. `local` holds each node's animated
-    // local matrix for this frame. A negative or very long `elapsed` (a seek or a hitch) resets the rig.
+    // local matrix for this frame. A negative `elapsed` (seek or loop) or a hitch resets the rig.
     // `groundShift` is the character's travel across the ground that the app cancels out on screen
     // (running clips carry the body forward and wrap back each loop). Simulating relative to it keeps
     // cloth from being dragged behind a body that is not really moving.

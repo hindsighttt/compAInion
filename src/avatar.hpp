@@ -52,7 +52,7 @@ public:
     void setEmotion(std::optional<std::size_t> faceClip, float elapsed);
     void pose(std::size_t clip, float seconds);
     void advancePose(std::size_t clip, float seconds, float elapsed, float previewTime,
-                     const HairMotionSettings& hair);
+                     const HairMotionSettings& hair, bool looped = false);
     void draw(const MeshUniforms& uniforms, const glm::mat4& viewProjection, MeshPass pass,
               bool blendedCasters = false) const;
 

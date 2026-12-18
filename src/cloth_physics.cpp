@@ -183,6 +183,7 @@ void ClothRig::updateReach(float scale) {
 }
 
 void ClothRig::reset() {
+    accumulator_ = 0.0f;
     for (auto& joint : joints_) joint.initialized = false;
 }
 
@@ -196,9 +197,9 @@ void ClothRig::simulate(std::vector<glm::mat4>& world, const std::vector<glm::ma
     if (restart) reset();
     // Whole fixed steps fit into this frame; the remainder carries over. Each step's inputs are interpolated
     // to the moment it falls on within the frame.
-    const float carried = restart ? 0.0f : accumulator_;
+    const float carried = accumulator_;
     const int steps = restart ? 0 : static_cast<int>((carried + elapsed) / step + 1e-3f);
-    accumulator_ = restart ? 0.0f : std::max(carried + elapsed - static_cast<float>(steps) * step, 0.0f);
+    if (!restart) accumulator_ = std::max(carried + elapsed - static_cast<float>(steps) * step, 0.0f);
 
     const float scale = settings.colliders ? settings.colliderScale : 0.0f;
     if (scale != reachScale_) updateReach(scale);

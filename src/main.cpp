@@ -1430,6 +1430,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
             voiceTarget.reset();
             pendingVoiceTarget.reset();
         }
+        bool looped = false;
         if (avatar->clipCount()) {
             const auto duration = avatar->clipDuration(clip);
             const bool reachesEnd = time >= duration || (!paused && time + elapsed >= duration);
@@ -1451,8 +1452,10 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
                 } else {
                     time += elapsed;
                     if (time >= duration) {
-                        if (looping) time = std::fmod(time, duration);
-                        else {
+                        if (looping) {
+                            time = std::fmod(time, duration);
+                            looped = true;
+                        } else {
                             time = duration;
                             paused = true;
                         }
@@ -1466,7 +1469,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         } else if (avatar->hasHairMotion(clip) || voiceTarget) {
             if (!settings.hair.preview) previewTime = 0.0f;
             else if (!paused && elapsed <= 0.15f) previewTime += elapsed;
-            avatar->advancePose(clip, time, elapsed, previewTime, settings.hair);
+            avatar->advancePose(clip, time, elapsed, previewTime, settings.hair, looped);
         } else if (avatar->clipCount() || speechEnabled) {
             avatar->pose(clip, time);
         }

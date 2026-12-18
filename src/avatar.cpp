@@ -522,10 +522,12 @@ struct Avatar::Impl {
     }
 
     void updatePose(std::size_t clipIndex, float seconds, float elapsed = -1.0f, float previewTime = 0.0f,
-                    const HairMotionSettings* hair = nullptr) {
+                    const HairMotionSettings* hair = nullptr, bool looped = false) {
         // Cloth runs on every clip, including exact game rigs whose keys already carry the authored motion.
         const HairMotionSettings* motion = hair;
         const bool clothActive = motion && motion->cloth.enabled && !cloth.empty();
+        // A loop can teleport the animation targets while the frame clock advances normally.
+        const float physicsElapsed = looped ? -1.0f : elapsed;
         local = rest;
         animatedWeights = restWeights;
         glm::quat transitionHeadRotation(1.0f, 0.0f, 0.0f, 0.0f);
@@ -609,14 +611,14 @@ struct Avatar::Impl {
             }
             if (hairSprings.empty()) continue;
             if (auto& spring = hairSprings[i]; spring) {
-                if (!clothActive && hair && hair->enabled && hair->bendDegrees > 0.0f) spring->apply(world[i], elapsed, *hair);
+                if (!clothActive && hair && hair->enabled && hair->bendDegrees > 0.0f) spring->apply(world[i], physicsElapsed, *hair);
                 else spring->initialized = false;
             }
         }
         if (clothActive) {
             const glm::vec3 groundShift = followRoot ? glm::vec3(world[*followRoot][3]) * glm::vec3(1.0f, 0.0f, 1.0f)
                                                      : glm::vec3(0.0f);
-            cloth.simulate(world, localMatrix, parents, nodeOrder, elapsed, motion->cloth, groundShift);
+            cloth.simulate(world, localMatrix, parents, nodeOrder, physicsElapsed, motion->cloth, groundShift);
         }
         else cloth.reset();
 
@@ -1273,8 +1275,8 @@ void Avatar::setEmotion(std::optional<std::size_t> faceClip, float elapsed) {
 
 void Avatar::pose(std::size_t clip, float seconds) { impl_->updatePose(clip, seconds); }
 void Avatar::advancePose(std::size_t clip, float seconds, float elapsed, float previewTime,
-                         const HairMotionSettings& hair) {
-    impl_->updatePose(clip, seconds, elapsed, previewTime, &hair);
+                         const HairMotionSettings& hair, bool looped) {
+    impl_->updatePose(clip, seconds, elapsed, previewTime, &hair, looped);
 }
 void Avatar::draw(const MeshUniforms& uniforms, const glm::mat4& viewProjection, MeshPass pass,
                   bool blendedCasters) const {
