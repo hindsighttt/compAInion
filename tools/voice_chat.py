@@ -21,6 +21,7 @@ from remote_bridge import RemoteBridge, remote_enabled, remote_token
 from scheduled_tasks import describe_schedule
 from speech_to_text import (
     CORNER_PEEK_TALK_MODE, ENGINES, MODEL_DIR, RATE, SYSTEM_AUDIO_TALK_MODE, decode_long, listen, load_engine,
+    shared_microphone_settings,
 )
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -148,8 +149,10 @@ def write_microphone_list():
         if not info["max_input_channels"]:
             continue
         try:
-            sd.check_input_settings(device=index, channels=1, dtype="float32", samplerate=RATE)
-        except sd.PortAudioError:
+            extra_settings = shared_microphone_settings(sd, index)
+            sd.check_input_settings(
+                device=index, channels=1, dtype="float32", samplerate=RATE, extra_settings=extra_settings)
+        except (ValueError, sd.PortAudioError):
             continue
         label = f"{info['name']} ({apis[info['hostapi']]['name']})"
         compatible[index] = " ".join(label.split())
@@ -262,7 +265,7 @@ def run_session(args, session_directory):
     set_voice_status("Starting")
     if args.device is not None:
         if args.device not in microphones:
-            raise RuntimeError("The requested microphone does not support 16 kHz mono input.")
+            raise RuntimeError("The requested microphone is unavailable for shared 16 kHz mono capture.")
         settings = read_voice_settings()._replace(device=args.device)
         (VOICE_DIR / "controls.cfg").write_text(" ".join(map(str, settings)) + "\n", encoding="utf-8")
     command = [bundled_runtime("node/node.exe"), str(launcher), "--deepseek-chat", "--settings",

@@ -173,6 +173,18 @@ def compare_file(args):
         del decode, streaming
 
 
+def shared_microphone_settings(sd, device):
+    if sys.platform != "win32":
+        return None
+    info = sd.query_devices(device, kind="input")
+    backend = sd.query_hostapis(info["hostapi"])["name"]
+    if backend == "Windows WASAPI":
+        return sd.WasapiSettings(exclusive=False, auto_convert=True)
+    if backend not in ("MME", "Windows DirectSound"):
+        raise ValueError(f"{info['name']} ({backend}) cannot be used for shared microphone capture.")
+    return None
+
+
 def listen(args, on_final=None, should_stop=None, input_controls=None, on_status=None, on_meter=None,
            on_idle=None):
     """on_idle() is polled between utterances; it may return a callable to run with the mic muted."""
@@ -274,30 +286,34 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
 
     def run_muted(action):
         """Run a reply with the mic muted. In push-to-talk, pressing the key interrupts it and records at once."""
-        nonlocal talking, manual_samples
         muted.set()
         interrupted = Event()
         finished = Event()
         watcher = None
-        if manual and input_open and input_controls is not None:
+        if manual and input_controls is not None:
             initially_active = read_controls()[3]
             current_system = manual == SYSTEM_AUDIO_TALK_MODE
 
             def watch():
-                nonlocal talking, manual_samples
+                nonlocal talking, active_input, released_during_reply
                 previous = initially_active
                 while not finished.wait(0.02):
-                    _, _, _, active, next_system = read_controls()
-                    if active and not previous and next_system == current_system:
-                        # Start capturing before anything else so the first word isn't clipped.
-                        # The chat side sees the same key press and stops her speech.
-                        manual_chunks.clear()
-                        manual_samples = 0
+                    device, is_muted, mode, active, use_system_audio = read_controls()
+                    if interrupted.is_set():
+                        if not active or is_muted or mode != manual or use_system_audio != current_system:
+                            close_input()
+                            released_during_reply = True
+                            return
+                    elif active and not previous and not is_muted and mode == manual and use_system_audio == current_system:
                         clear_capture()
                         talking = True
-                        interrupted.set()
                         muted.clear()
-                        return
+                        active_input = ("system", False) if use_system_audio else ("mic", device, False)
+                        if open_input(device, use_system_audio):
+                            interrupted.set()
+                        else:
+                            talking = False
+                            muted.set()
                     previous = active
 
             watcher = Thread(target=watch, name="talk-interrupt", daemon=True)
@@ -308,13 +324,13 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
             finished.set()
             if watcher is not None:
                 watcher.join()
-            if interrupted.is_set():
+            if interrupted.is_set() and input_open:
                 # Status and meter updates belong on this thread; the watcher only flips capture on.
                 if on_meter:
                     on_meter(0.0)
                 if on_status:
                     on_status("Listening to computer" if manual == SYSTEM_AUDIO_TALK_MODE else "Recording")
-            else:
+            elif not interrupted.is_set():
                 clear_capture()
                 if not streaming:
                     vad.reset()
@@ -332,6 +348,8 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
 
     active_input = None
     input_open = False
+    released_during_reply = False
+    announced_input = False
     next_check = 0.0
     manual = 0
     talking = False
@@ -349,11 +367,56 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
         manual_chunks.append(samples)
         manual_samples += samples.size
 
-    def submit_manual():
-        if manual_samples < RATE // 8:
-            return
-        audio = np.concatenate(manual_chunks)
-        if float(np.sqrt(np.mean(audio * audio))) < 0.001:
+    def open_input(device, use_system_audio):
+        nonlocal input_open, announced_input
+        try:
+            if use_system_audio:
+                from system_audio import SystemAudioStream
+
+                capture.enter_context(SystemAudioStream(samplerate=RATE, blocksize=window, callback=record))
+            else:
+                stream = sd.InputStream(
+                    device=device, samplerate=RATE, channels=1, dtype="float32", latency="low",
+                    blocksize=window, callback=record, extra_settings=shared_microphone_settings(sd, device))
+                try:
+                    capture.enter_context(stream)
+                except BaseException:
+                    stream.close()
+                    raise
+        except (OSError, RuntimeError, ValueError, sd.PortAudioError) as error:
+            if input_controls is None:
+                raise
+            message = "Computer audio unavailable" if use_system_audio else "Microphone unavailable"
+            print(f"{message}: {error}", file=sys.stderr, flush=True)
+            if on_status:
+                on_status(message)
+            return False
+        input_open = True
+        if not announced_input and not use_system_audio:
+            print(f"Listening with {args.engine}. Press Ctrl+C to stop.", file=sys.stderr, flush=True)
+            announced_input = True
+        return True
+
+    def close_input():
+        nonlocal input_open
+        capture.close()
+        input_open = False
+
+    def finish_manual_capture():
+        nonlocal talking, manual_samples, released_during_reply
+        close_input()
+        talking = False
+        released_during_reply = False
+        update_meter(None)
+        while True:
+            try:
+                append_manual(captured.get_nowait())
+            except Empty:
+                break
+        audio = np.concatenate(manual_chunks) if manual_samples >= RATE // 8 else None
+        manual_chunks.clear()
+        manual_samples = 0
+        if audio is None or float(np.sqrt(np.mean(audio * audio))) < 0.001:
             return
         if on_status:
             on_status("Transcribing speech")
@@ -361,47 +424,27 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
         if text:
             finish_turn(text)
 
-    def finish_manual_capture():
-        nonlocal talking, manual_samples
-        talking = False
-        update_meter(None)
-        while True:
-            try:
-                append_manual(captured.get_nowait())
-            except Empty:
-                break
-        submit_manual()
-        manual_chunks.clear()
-        manual_samples = 0
-        clear_capture()
-
     try:
         with ExitStack() as capture:
             while True:
                 if should_stop is not None and should_stop():
                     return
-                if on_idle is not None and not talking and not manual_samples and not pending_texts and not (
-                        last_partial if streaming else vad.is_speech_detected()):
-                    action = on_idle()
-                    if action is not None:
-                        update_meter(None)
-                        run_muted(action)
-                        if on_status and not talking:
-                            on_status(idle_status() if input_open else "Microphone muted")
-                        continue
                 if perf_counter() >= next_check:
-                    next_check = perf_counter() + 0.04
+                    next_check = perf_counter() + 0.02
                     device, is_muted, manual_mode, talk_active, use_system_audio = read_controls()
                     controls = ("system", False) if use_system_audio else ("mic", device, is_muted)
                     mode_changed = manual_mode != manual
                     input_changed = active_input != controls
-                    if input_open and manual == SYSTEM_AUDIO_TALK_MODE and talking and (not use_system_audio or not talk_active):
-                        capture.close()
-                        input_open = False
+                    manual_released = not input_changed and not mode_changed and not talk_active
+                    system_ended = manual == SYSTEM_AUDIO_TALK_MODE and not use_system_audio
+                    peek_ended = not input_changed and manual == CORNER_PEEK_TALK_MODE and manual_mode == 0
+                    if talking and (manual_released or system_ended or peek_ended or released_during_reply):
                         finish_manual_capture()
-                    elif input_open and not input_changed and manual == CORNER_PEEK_TALK_MODE and manual_mode == 0 and talking:
-                        finish_manual_capture()
+                        if on_status and not talking:
+                            on_status(idle_status())
+                        continue
                     if input_changed or mode_changed:
+                        close_input()
                         update_meter(None)
                         manual_chunks.clear()
                         manual_samples = 0
@@ -415,61 +458,33 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
                             else:
                                 vad.reset()
                                 pending_texts.clear()
-                    if active_input != controls:
-                        capture.close()
-                        clear_capture()
                         active_input = controls
-                        input_open = False
-                        if use_system_audio:
-                            try:
-                                from system_audio import SystemAudioStream
-
-                                talking = bool(manual and talk_active)
-                                capture.enter_context(SystemAudioStream(
-                                    samplerate=RATE, blocksize=window, callback=record))
-                                input_open = True
-                                if talking and on_meter:
-                                    on_meter(0.0)
-                            except (OSError, RuntimeError) as error:
-                                talking = False
-                                if input_controls is None:
-                                    raise
-                                print(f"Computer audio unavailable: {error}", file=sys.stderr, flush=True)
-                                if on_status:
-                                    on_status("Computer audio unavailable")
-                        elif is_muted:
+                    wants_to_talk = bool(manual and talk_active and not is_muted)
+                    if input_changed or mode_changed or talking != wants_to_talk:
+                        talking = wants_to_talk
+                        if is_muted:
                             if on_status:
                                 on_status("Microphone muted")
-                        else:
-                            try:
-                                capture.enter_context(sd.InputStream(
-                                    device=device, samplerate=RATE, channels=1, dtype="float32",
-                                    latency="low", blocksize=window, callback=record))
-                                input_open = True
-                                print(f"Listening with {args.engine}. Press Ctrl+C to stop.", file=sys.stderr, flush=True)
-                            except sd.PortAudioError as error:
-                                if input_controls is None:
-                                    raise
-                                print(f"Microphone unavailable: {error}. Select another microphone in Voice.",
-                                      file=sys.stderr, flush=True)
+                        elif not manual or talking:
+                            if open_input(device, use_system_audio):
                                 if on_status:
-                                    on_status("Microphone unavailable")
-                    if input_open:
-                        talk_changed = talking != talk_active
-                        if manual and talking and not talk_active:
-                            finish_manual_capture()
-                        if on_status and (input_changed or mode_changed or talk_changed):
-                            if manual == SYSTEM_AUDIO_TALK_MODE and talk_active:
-                                on_status("Listening to computer")
-                            elif manual and talk_active:
-                                on_status("Recording")
-                            else:
-                                on_status(idle_status())
-                        talking = bool(manual and talk_active)
-                        if talking and talk_changed and on_meter:
-                            on_meter(0.0)
+                                    on_status(("Listening to computer" if use_system_audio else "Recording")
+                                              if talking else idle_status())
+                                if talking and on_meter:
+                                    on_meter(0.0)
+                        elif on_status:
+                            on_status(idle_status())
+                if on_idle is not None and not talking and not manual_samples and not pending_texts and not (
+                        last_partial if streaming else vad.is_speech_detected()):
+                    action = on_idle()
+                    if action is not None:
+                        update_meter(None)
+                        run_muted(action)
+                        if on_status and not talking:
+                            on_status("Microphone muted" if read_controls()[1] else idle_status())
+                        continue
                 if not input_open:
-                    sleep(0.1)
+                    sleep(0.02)
                     continue
                 try:
                     samples = captured.get(timeout=0.05 if input_controls else 0.25)
