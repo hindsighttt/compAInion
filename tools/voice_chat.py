@@ -16,7 +16,7 @@ from typing import NamedTuple
 
 from coding_delegates import AGENTS, command_prefix
 from desktop_agent import DesktopTools, windows_approval
-from model_setup import ensure_speech_models
+from model_setup import FLUID_SPEECH_PRO, ensure_speech_models, missing_models
 from remote_bridge import RemoteBridge, remote_enabled, remote_token
 from scheduled_tasks import describe_schedule
 from speech_to_text import (
@@ -58,6 +58,7 @@ class VoiceSettings(NamedTuple):
     clipboard_access: int = 0
     talk_modifiers: int = -1
     mute_voice_modifiers: int = -1
+    speech_model: int = 0
 
 
 def read_voice_settings():
@@ -96,6 +97,8 @@ def read_voice_settings():
                                     if -1 <= talk_modifiers <= 7 and -1 <= mute_modifiers <= 7:
                                         settings = settings._replace(talk_modifiers=talk_modifiers,
                                                                      mute_voice_modifiers=mute_modifiers)
+                                if voice_fields[8:9] == ["1"]:
+                                    settings = settings._replace(speech_model=1)
         return settings
     except (OSError, ValueError, TypeError):
         return VoiceSettings()
@@ -263,10 +266,13 @@ def run_session(args, session_directory):
     talk_state.write_text("0\n", encoding="utf-8")
     clear_studio_messages(VOICE_DIR)
     set_voice_status("Starting")
+    settings = read_voice_settings()
+    if args.engine is None:
+        args.engine = FLUID_SPEECH_PRO if settings.speech_model == 1 else "parakeet"
     if args.device is not None:
         if args.device not in microphones:
             raise RuntimeError("The requested microphone is unavailable for shared 16 kHz mono capture.")
-        settings = read_voice_settings()._replace(device=args.device)
+        settings = settings._replace(device=args.device)
         (VOICE_DIR / "controls.cfg").write_text(" ".join(map(str, settings)) + "\n", encoding="utf-8")
     command = [bundled_runtime("node/node.exe"), str(launcher), "--deepseek-chat", "--settings",
                str(first_file(PROJECT / "models" / "cissia-studio-render.cfg",
@@ -290,6 +296,10 @@ def run_session(args, session_directory):
         def transcribe(samples):
             # Loaded on the first voice note only: a second recognizer costs as much memory as the main one.
             if "decode" not in recognizer:
+                if args.engine in ("parakeet", FLUID_SPEECH_PRO) and missing_models(
+                    args.models, args.engine, include_vad=False
+                ):
+                    raise RuntimeError("The speech model is still downloading. Try the voice note again when it is ready.")
                 recognizer["decode"] = load_engine(args.engine, args)[0]
             return decode_long(recognizer["decode"], samples)
 
@@ -462,9 +472,9 @@ def converse(args, command, environment, desktop, finished_agents, microphones, 
                     return 0 if ok else 1
                 finally:
                     set_voice_status("Ready")
-            if args.engine == "parakeet":
+            if args.engine in ("parakeet", FLUID_SPEECH_PRO):
                 # First run: fetch the speech model now that Studio is open to show the progress.
-                ensure_speech_models(args.models, set_voice_status, lambda: chat.poll() is not None)
+                ensure_speech_models(args.models, set_voice_status, lambda: chat.poll() is not None, engine=args.engine)
                 set_voice_status("Ready")
 
             def input_controls():
@@ -553,7 +563,7 @@ def main():
     parser.add_argument("--system-prompt", type=Path, default=SYSTEM_PROMPT,
                         help="UTF-8 prompt file (default: cissia-system-prompt.txt in the project)")
     parser.add_argument("--agents-status", action="store_true", help="List detected coding CLIs and exit")
-    parser.add_argument("--engine", choices=ENGINES, default="parakeet")
+    parser.add_argument("--engine", choices=ENGINES, help="Override the speech model selected in Studio")
     parser.add_argument("--device", type=int, help="Microphone index from speech_to_text.py --devices")
     parser.add_argument("--language", help="Whisper language code. Default is auto.")
     parser.add_argument("--remote", action="store_true",

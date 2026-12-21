@@ -172,6 +172,8 @@ VoiceControls::VoiceControls(const std::filesystem::path& directory, std::filesy
         talkShortcut.modifiers = talkModifiers;
         muteShortcut.modifiers = muteModifiers;
     }
+    int recognizer;
+    if (settings >> recognizer && recognizer == 1) speechModel = 1;
     std::ranges::copy(fishVoiceReference, fishVoiceDraft.begin());
     fishModel = std::clamp(fishModel, 0, IM_ARRAYSIZE(fishModels) - 1);
     fishQuality = std::clamp(fishQuality, 0, IM_ARRAYSIZE(fishQualities) - 1);
@@ -443,7 +445,7 @@ void VoiceControls::save() const {
             << ' ' << replyTransitionPreset << ' ' << transitionMotion << ' ' << microphoneOverlay
             << ' ' << fishModel << ' ' << fishQuality << ' ' << fishSpeed << ' ' << fishVoiceReference
             << ' ' << waitForLoopEnd << ' ' << emotions << ' ' << animationControl << ' ' << screenAccess << ' ' << clipboardAccess
-            << ' ' << talkShortcut.modifiers << ' ' << muteShortcut.modifiers << '\n';
+            << ' ' << talkShortcut.modifiers << ' ' << muteShortcut.modifiers << ' ' << speechModel << '\n';
     });
     writeVoiceControl(settingsFile.parent_path() / "system-audio.cfg", [&](auto& out) {
         out << systemAudioMode << ' ' << systemAudioShortcut.key << ' ' << systemAudioShortcut.modifiers << '\n';

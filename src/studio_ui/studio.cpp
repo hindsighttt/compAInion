@@ -816,6 +816,13 @@ struct StudioUi {
 #endif
         }
         bui::endPanel();
+        if (bui::beginPanel("Transcription", true)) {
+            static constexpr const char* speechModels[]{"Parakeet v3", "Fluid Speech Pro"};
+            changed |= bui::propEnum("Speech Model", &voice->speechModel, speechModels, 2);
+            bui::hint("Changes apply when you restart compAInion.");
+            if (voice->speechModel == 1) bui::hint("Fluid Speech Pro downloads about 800 MB on first use.");
+        }
+        bui::endPanel();
         if (bui::beginPanel("Talking", true)) {
             static constexpr const char* talkModes[]{"Always", "Hold", "Toggle"};
             changed |= bui::propExpand("Mic Mode", &voice->talkMode, talkModes, 3);

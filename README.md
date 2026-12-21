@@ -259,7 +259,7 @@ Run the viewer with no arguments, or start the launcher directly:
 ```
 
 The pipeline:
-1. She listens with local Parakeet speech-to-text. No microphone audio leaves your computer.
+1. She transcribes speech locally. Parakeet v3 is the default. To use Fluid Speech Pro, select it under **Properties → Microphone → Speech Model** and restart compAInion. The first launch with Pro downloads about 800 MB. No microphone audio leaves your computer. [Fluid Speech Pro model card](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx)
 2. DeepSeek receives the transcript and recent turns.
 3. Fish Audio speaks the reply while lip sync animates her mouth.
 
@@ -269,7 +269,7 @@ The microphone pauses while she talks. Close the viewer or press Ctrl+C to end t
 | --- | --- |
 | `--live` | Start in Live mode |
 | `--text "Hello"` | Send one typed message instead of using the microphone |
-| `--engine parakeet\|whisper\|whisper-base\|zipformer` | Choose the recognizer |
+| `--engine parakeet\|fluid-speech-pro\|whisper\|whisper-base\|zipformer` | Override the recognizer selected in Studio |
 | `--device N` | Choose the microphone |
 | `--choose-character` | Pick a saved character first |
 | `--workspace folder` | Folder her tools work in (default: this project) |

@@ -68,6 +68,13 @@ class VoiceSettingsTest(unittest.TestCase):
         expected = settings._replace(device=2, fish_voice_reference=self.voice_id.lower())
         self.assertEqual(voice_chat.read_voice_settings(), expected)
 
+    def test_speech_model_round_trip_and_default_for_older_files(self):
+        pro = self.settings._replace(speech_model=1)
+        self.write_controls(pro)
+        self.assertEqual(voice_chat.read_voice_settings().speech_model, 1)
+        self.write_controls(pro[:-1])
+        self.assertEqual(voice_chat.read_voice_settings().speech_model, 0)
+
     def test_corner_peek_talk_state(self):
         state = self.controls.with_name("talk.txt")
         for contents, mode, expected in (

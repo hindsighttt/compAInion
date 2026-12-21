@@ -15,13 +15,14 @@ import unicodedata
 
 import numpy as np
 
+from model_setup import FLUID_SPEECH_PRO, FLUID_SPEECH_PRO_FILES, PARAKEET, ensure_speech_models, missing_models
+
 RATE = 16000
 CORNER_PEEK_TALK_MODE = 3
 SYSTEM_AUDIO_TALK_MODE = 4
 MODEL_DIR = Path(__file__).resolve().parents[1] / "build" / "stt-models"
-PARAKEET = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
 ZIPFORMER = "sherpa-onnx-streaming-zipformer-en-20M-2023-02-17"
-ENGINES = ("parakeet", "whisper", "whisper-base", "zipformer")
+ENGINES = ("parakeet", FLUID_SPEECH_PRO, "whisper", "whisper-base", "zipformer")
 # The longest audio handed to the recognizer in one call. Longer recordings are decoded in pieces cut at
 # their quietest moment, so there is no limit on how long the user may talk.
 DECODE_PIECE = 28 * RATE
@@ -80,12 +81,17 @@ def load_engine(name, args):
 
     import sherpa_onnx
 
-    if name == "parakeet":
-        folder = args.models / PARAKEET
+    if name in ("parakeet", FLUID_SPEECH_PRO):
+        fluid_pro = name == FLUID_SPEECH_PRO
+        folder = args.models / (FLUID_SPEECH_PRO if fluid_pro else PARAKEET)
+        if fluid_pro:
+            for file in FLUID_SPEECH_PRO_FILES:
+                model_file(folder, file)
         recognizer = sherpa_onnx.OfflineRecognizer.from_transducer(
-            encoder=model_file(folder, "encoder.int8.onnx"),
+            encoder=model_file(folder, "encoder-model.int8.onnx" if fluid_pro else "encoder.int8.onnx"),
             decoder=model_file(folder, "decoder.int8.onnx"),
-            joiner=model_file(folder, "joiner.int8.onnx"), tokens=model_file(folder, "tokens.txt"),
+            joiner=model_file(folder, "joiner.int8.onnx"),
+            tokens=model_file(folder, "vocab.txt" if fluid_pro else "tokens.txt"),
             model_type="nemo_transducer", sample_rate=RATE, num_threads=args.threads)
 
         def decode(samples):
@@ -160,7 +166,11 @@ def compare_file(args):
     if not audio.size:
         raise ValueError("The input file contains no audio.")
     reference = args.reference.read_text(encoding="utf-8-sig") if args.reference else None
-    for name in ENGINES if args.engine == "all" else (args.engine,):
+    engines = (args.engine,)
+    if args.engine == "all":
+        engines = tuple(name for name in ENGINES if name != FLUID_SPEECH_PRO or not missing_models(
+            args.models, FLUID_SPEECH_PRO, include_vad=False))
+    for name in engines:
         start = perf_counter()
         decode, streaming = load_engine(name, args)
         loaded = perf_counter()
@@ -571,8 +581,14 @@ def main():
 
             print(sd.query_devices())
         elif args.mic or args.system_audio:
+            if args.engine == FLUID_SPEECH_PRO:
+                ensure_speech_models(args.models, lambda status: print(status, file=sys.stderr),
+                                     engine=FLUID_SPEECH_PRO)
             listen(args)
         else:
+            if args.engine == FLUID_SPEECH_PRO and args.file.is_file():
+                ensure_speech_models(args.models, lambda status: print(status, file=sys.stderr),
+                                     engine=FLUID_SPEECH_PRO, include_vad=False)
             compare_file(args)
     except (ValueError, RuntimeError, OSError) as error:
         parser.exit(1, f"Speech recognition: {error}\n")

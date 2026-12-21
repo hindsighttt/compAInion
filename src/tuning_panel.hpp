@@ -87,6 +87,7 @@ struct VoiceControls : CharacterVoice {
     std::filesystem::path desktopPermissionFile;
     std::vector<std::pair<int, std::string>> microphones;
     int microphone = -1;
+    int speechModel = 0;
     bool muteMicrophone = false;
     bool muteVoice = false;
     int desktopPermissions = 0;

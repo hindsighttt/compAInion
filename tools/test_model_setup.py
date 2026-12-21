@@ -6,6 +6,7 @@ import tarfile
 from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
+from unittest.mock import patch
 
 import model_setup
 
@@ -56,6 +57,37 @@ class ModelSetup(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             model_setup.download(f"{model_setup.RELEASES}/{model_setup.VAD}", self.models / "x", "Test",
                                  lambda _: None, lambda: True, attempts=1)
+
+    def test_pro_downloads_external_weights_and_repairs_incomplete_files(self):
+        files = {"encoder-model.int8.onnx": b"graph", "encoder-model.int8.onnx.data": b"external weights"}
+        for file, data in files.items():
+            (self.served / file).write_bytes(data)
+        sizes = {file: len(data) for file, data in files.items()}
+        progress = []
+        engine = model_setup.FLUID_SPEECH_PRO
+        with (
+            patch.object(model_setup, "FLUID_SPEECH_PRO_URL", model_setup.RELEASES),
+            patch.dict(model_setup.FLUID_SPEECH_PRO_FILES, sizes, clear=True),
+        ):
+            ensure_pro = partial(model_setup.ensure_speech_models, self.models, progress.append,
+                                 engine=engine, include_vad=False)
+            self.assertTrue(ensure_pro())
+            self.assertFalse(ensure_pro())
+            self.assertFalse((self.models / model_setup.VAD).exists())
+            self.assertFalse((self.models / model_setup.PARAKEET).exists())
+            folder = self.models / engine
+            weights = folder / "encoder-model.int8.onnx.data"
+            weights.write_bytes(b"truncated")
+            self.assertTrue(ensure_pro())
+            self.assertEqual(weights.read_bytes(), files[weights.name])
+
+    def test_cancelled_download_removes_temporary_file(self):
+        self.models.mkdir()
+        cancelled = iter((False, True))
+        with self.assertRaisesRegex(RuntimeError, "Cancelled"):
+            model_setup.download(f"{model_setup.RELEASES}/{model_setup.VAD}", self.models / "x", "Test",
+                                 lambda _: None, lambda: next(cancelled))
+        self.assertEqual(list(self.models.iterdir()), [])
 
 
 if __name__ == "__main__":

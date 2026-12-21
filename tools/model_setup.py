@@ -1,36 +1,59 @@
-"""Download the speech-to-text model on first run, so the installer stays small.
-
-Only the default engine (Parakeet plus the voice-activity detector) is fetched here. The optional Whisper and
-Zipformer engines are still installed by setup_speech_to_text.ps1 for development checkouts.
-"""
+"""Download Parakeet, Fluid Speech Pro, and the voice detector when needed."""
 
 from pathlib import Path
 import tarfile
+from tempfile import NamedTemporaryFile
 from time import monotonic
 import urllib.request
 
 RELEASES = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models"
 PARAKEET = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
 PARAKEET_FILES = ("tokens.txt", "encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx")
+FLUID_SPEECH_PRO = "fluid-speech-pro"
+FLUID_SPEECH_PRO_URL = (
+    "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/fa588e9f87f1b9ad0ca2e2d8f7eaf84dc3803581"
+)
+FLUID_SPEECH_PRO_FILES = {
+    "vocab.txt": 93939,
+    "encoder-model.int8.onnx": 955592,
+    "encoder-model.int8.onnx.data": 745971712,
+    "decoder.int8.onnx": 4797,
+    "decoder.int8.onnx.data": 47251456,
+    "joiner.int8.onnx": 2754,
+    "joiner.int8.onnx.data": 6564352,
+}
 VAD = "silero_vad.onnx"
 
 
-def missing_models(models):
+def missing_models(models, engine="parakeet", *, include_vad=True):
     models = Path(models)
-    return [name for name, present in (
-        (PARAKEET, all((models / PARAKEET / file).is_file() for file in PARAKEET_FILES)),
-        (VAD, (models / VAD).is_file())) if not present]
+    missing = []
+    if engine == FLUID_SPEECH_PRO:
+        for file, size in FLUID_SPEECH_PRO_FILES.items():
+            path = models / FLUID_SPEECH_PRO / file
+            if not path.is_file() or path.stat().st_size != size:
+                missing.append(f"{FLUID_SPEECH_PRO}/{file}")
+    elif not all((models / PARAKEET / file).is_file() for file in PARAKEET_FILES):
+        missing.append(PARAKEET)
+    if include_vad and not (models / VAD).is_file():
+        missing.append(VAD)
+    return missing
 
 
-def download(url, destination, label, progress, cancelled, attempts=3):
+def download(url, destination, label, progress, cancelled, attempts=3, *, expected_size=None):
     """Stream url into destination (via a .part file), reporting progress("label 42%") about twice a second."""
     destination = Path(destination)
-    partial = destination.with_name(destination.name + ".part")
     for attempt in range(attempts):
+        if cancelled():
+            raise RuntimeError("Cancelled")
+        partial = None
         try:
             request = urllib.request.Request(url, headers={"User-Agent": "compAInion-setup"})
-            with urllib.request.urlopen(request, timeout=30) as response, partial.open("wb") as out:
-                total = int(response.headers.get("Content-Length") or 0)
+            with urllib.request.urlopen(request, timeout=30) as response, NamedTemporaryFile(
+                dir=destination.parent, prefix=destination.name + ".", suffix=".part", delete=False
+            ) as out:
+                partial = Path(out.name)
+                total = expected_size or int(response.headers.get("Content-Length") or 0)
                 done, shown = 0, 0.0
                 while chunk := response.read(1 << 20):
                     if cancelled():
@@ -41,20 +64,22 @@ def download(url, destination, label, progress, cancelled, attempts=3):
                         shown = monotonic()
                         progress(f"{label} {done * 100 // total}%" if total else f"{label} {done >> 20} MB")
             if total and done != total:
-                raise OSError("The download ended early")
+                raise OSError(f"Received {done} bytes, expected {total}")
             partial.replace(destination)
             return
         except (OSError, ValueError) as error:
-            partial.unlink(missing_ok=True)
             if attempt == attempts - 1:
                 raise RuntimeError(f"Could not download {label.lower()}: {error}. Check your internet connection "
                                    "and start compAInion again.") from error
+        finally:
+            if partial is not None:
+                partial.unlink(missing_ok=True)
 
 
-def ensure_speech_models(models, progress, cancelled=lambda: False):
-    """Make sure the default speech model exists under models, downloading what is missing."""
+def ensure_speech_models(models, progress, cancelled=lambda: False, *, engine="parakeet", include_vad=True):
+    """Download the requested recognizer and any voice detector it needs."""
     models = Path(models)
-    missing = missing_models(models)
+    missing = missing_models(models, engine, include_vad=include_vad)
     if not missing:
         return False
     models.mkdir(parents=True, exist_ok=True)
@@ -71,6 +96,13 @@ def ensure_speech_models(models, progress, cancelled=lambda: False):
             raise RuntimeError(f"Could not unpack the speech model: {error}") from error
         finally:
             archive.unlink(missing_ok=True)
-        if missing_models(models):
+        if missing_models(models, engine, include_vad=include_vad):
             raise RuntimeError("The speech model download was incomplete. Start compAInion again to retry.")
+    if engine == FLUID_SPEECH_PRO:
+        folder = models / FLUID_SPEECH_PRO
+        folder.mkdir(exist_ok=True)
+        for file, size in FLUID_SPEECH_PRO_FILES.items():
+            if f"{FLUID_SPEECH_PRO}/{file}" in missing:
+                download(f"{FLUID_SPEECH_PRO_URL}/{file}", folder / file, "Downloading Fluid Speech Pro",
+                         progress, cancelled, expected_size=size)
     return True
