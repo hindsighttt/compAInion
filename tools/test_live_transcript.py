@@ -169,14 +169,15 @@ class LiveTranscriptTest(unittest.TestCase):
             def __init__(self, *, callback, **settings):
                 self.callback = callback
 
-            def __enter__(self):
+            def start(self):
                 for _ in range(8):
                     self.callback(np.ones((RATE // 4, 1), dtype=np.float32), RATE // 4, None,
                                   SimpleNamespace(input_overflow=False))
-                return self
 
-            def __exit__(self, *exc_info):
+            def stop(self):
                 pass
+
+            close = stop
 
         def publish(kind, text=""):
             self.published.append((kind, text))

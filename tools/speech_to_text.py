@@ -1,7 +1,7 @@
 """Try local speech recognition on a microphone or the same audio file."""
 
 import argparse
-from contextlib import ExitStack, nullcontext, suppress
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 import json
 import os
 from pathlib import Path
@@ -32,6 +32,9 @@ DECODE_PIECE = 28 * RATE
 MAX_SPEECH_SECONDS = 12
 # After a split, how long without detected speech before the held text is sent anyway.
 CONTINUE_GRACE_SECONDS = 1.5
+# PortAudio is not thread-safe, and her stream closes just as dictation opens its own.
+STREAM_LOCK = Lock()
+STREAM_LOCK_SECONDS = 2.0
 
 
 def split_long_audio(audio, limit=DECODE_PIECE, frame=RATE // 10):
@@ -194,6 +197,29 @@ def shared_microphone_settings(sd, device):
     if backend not in ("MME", "Windows DirectSound"):
         raise ValueError(f"{info['name']} ({backend}) cannot be used for shared microphone capture.")
     return None
+
+
+@contextmanager
+def stream_lock():
+    """Held while a PortAudio stream is constructed or closed, never for start or stop: those touch only their
+    own stream. It gives up rather than wait for ever behind a call that hangs."""
+    if not STREAM_LOCK.acquire(timeout=STREAM_LOCK_SECONDS):
+        raise OSError("The audio system is not responding.")
+    try:
+        yield
+    finally:
+        STREAM_LOCK.release()
+
+
+def close_stream(stream):
+    try:
+        stream.stop()  # Waits for the last blocks, so it stays outside the lock.
+    finally:
+        try:
+            with stream_lock():
+                stream.close()
+        except OSError as error:  # Left open but stopped; closing beside a hung call could crash.
+            print(f"Could not close the microphone: {error}", file=sys.stderr, flush=True)
 
 
 class HerPreview:
@@ -470,14 +496,16 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
 
                 capture.enter_context(SystemAudioStream(samplerate=RATE, blocksize=window, callback=record))
             else:
-                stream = sd.InputStream(
-                    device=device, samplerate=RATE, channels=1, dtype="float32", latency="low",
-                    blocksize=window, callback=record, extra_settings=shared_microphone_settings(sd, device))
+                with stream_lock():
+                    stream = sd.InputStream(
+                        device=device, samplerate=RATE, channels=1, dtype="float32", latency="low",
+                        blocksize=window, callback=record, extra_settings=shared_microphone_settings(sd, device))
                 try:
-                    capture.enter_context(stream)
+                    stream.start()
                 except BaseException:
-                    stream.close()
+                    close_stream(stream)
                     raise
+                capture.callback(close_stream, stream)
         except (OSError, RuntimeError, ValueError, sd.PortAudioError) as error:
             if input_controls is None:
                 raise

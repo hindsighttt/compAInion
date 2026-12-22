@@ -46,15 +46,17 @@ class MicrophoneCaptureTest(unittest.TestCase):
             def __init__(self, *, callback, **settings):
                 self.callback = callback
 
-            def __enter__(self):
+            def start(self):
                 events.append("open")
                 closed.clear()
                 frames = np.ones((stt.RATE // 4, 1), dtype=np.float32)
                 self.callback(frames, len(frames), None, SimpleNamespace(input_overflow=False))
                 opened.set()
-                return self
 
-            def __exit__(self, *exc_info):
+            def stop(self):
+                pass
+
+            def close(self):
                 events.append("close")
                 opened.clear()
                 closed.set()
@@ -443,6 +445,188 @@ class DictationBesideConversationTest(unittest.TestCase):
             self.command("stop")
             wait_for(lambda: self.paster.pasted)
         self.assertEqual(self.final, ["heard 0.2"])
+
+
+class PortAudio:
+    """Records constructs and closes that ran at the same time; the real library is not thread-safe."""
+
+    def __init__(self, room):
+        self.room = room
+        self.guard = Lock()
+        self.busy = None
+        self.overlaps, self.threads = [], set()
+        self.hang = None  # A thread name whose next open does not return until `release` is set.
+        self.hung, self.release = Event(), Event()
+
+    def call(self, what):
+        name = current_thread().name
+        with self.guard:
+            self.threads.add(name)
+            if self.busy:
+                self.overlaps.append((self.busy, (name, what)))
+            self.busy = (name, what)
+        if what == "open" and name == self.hang:
+            self.hung.set()
+            self.release.wait(10)
+        sleep(0.15)  # Longer than the listener takes to notice `active`.
+        with self.guard:
+            self.busy = None
+
+    def stream(self, **settings):
+        self.call("open")
+        audio = self
+
+        class Stream(RoomStream):
+            def close(self):
+                self.stop()
+                audio.call("close")
+
+            def __exit__(self, *exc_info):
+                self.close()  # As sounddevice does.
+
+        return Stream(self.room, **settings)
+
+
+class DictationStreamLockTest(unittest.TestCase):
+    def setUp(self):
+        folder = self.enterContext(TemporaryDirectory())
+        self.folder = Path(folder)
+        self.room = Room()
+        self.addCleanup(self.room.close)
+        self.audio = PortAudio(self.room)
+        self.stop = Event()
+        self.enterContext(patch.object(dictation, "TAIL_SECONDS", 0.02))
+        self.errors = self.enterContext(patch("sys.stderr", new_callable=io.StringIO))
+        sd = SimpleNamespace(InputStream=self.audio.stream, PortAudioError=ConnectionError)
+        self.enterContext(patch.dict(sys.modules, {"sounddevice": sd}))
+        for module in (stt, dictation):
+            self.enterContext(patch.object(module, "shared_microphone_settings", return_value=None))
+        self.enterContext(patch.object(
+            stt, "load_engine", return_value=(lambda samples: "words", StreamingRecognizer())))
+        self.dictation = Dictation(self.folder, lambda: None, lambda level: None, Paster())
+
+    def listen(self):
+        statuses = []
+        self.listener = Thread(name="listener", daemon=True, target=stt.listen,
+                               args=(SimpleNamespace(engine="test", json=False),),
+                               kwargs=dict(on_final=lambda text: None, on_status=statuses.append,
+                                           input_controls=lambda: (None, False, 0, False, False),
+                                           should_stop=self.stop.is_set, dictation=self.dictation))
+
+        def finish():
+            self.audio.release.set()
+            self.stop.set()
+            self.listener.join(5)
+            for thread in self.dictation._threads:
+                thread.join(5)
+
+        self.listener.start()
+        self.addCleanup(finish)
+        wait_for(lambda: statuses)
+
+    def command(self, content):
+        (self.folder / "dictation.txt").write_text(content + "\n", encoding="utf-8")
+
+    def test_streams_are_never_opened_or_closed_at_the_same_time(self):
+        self.listen()
+        for ident in range(1, 4):
+            self.command(f"{ident} recording")
+            wait_for(lambda: self.dictation.active)
+            sleep(0.2)
+            self.command(f"{ident} stop")
+            wait_for(lambda: not self.dictation.active)
+            sleep(0.2)
+        self.stop.set()
+        self.listener.join(5)
+        self.assertEqual(self.audio.overlaps, [])
+        self.assertEqual(self.audio.threads, {"listener", "dictation-capture"})
+
+    def test_a_hung_open_does_not_hang_the_conversation_or_its_exit(self):
+        self.listen()
+        self.audio.hang = "dictation-capture"
+        with patch.object(stt, "STREAM_LOCK_SECONDS", 0.2), patch.object(dictation, "CLOSE_SECONDS", 0.5):
+            self.command("1 recording")
+            self.assertTrue(self.audio.hung.wait(2))
+            sleep(0.4)
+            started = monotonic()
+            self.stop.set()
+            self.listener.join(3)
+            self.assertFalse(self.listener.is_alive())
+            self.assertLess(monotonic() - started, 2)
+        self.assertEqual(self.audio.overlaps, [])
+        self.assertIn("Could not close the microphone", self.errors.getvalue())
+
+
+class SplittingDetector:
+    """A voice detector that splits the first speech it hears, then keeps the listener busy until `resume`."""
+
+    def __init__(self):
+        self.segments, self.split = [], False
+        self.busy, self.resume = Event(), Event()
+
+    def accept_waveform(self, samples):
+        if samples.max() and not self.split:
+            self.split = True
+            self.segments.append(np.full(stt.MAX_SPEECH_SECONDS * stt.RATE, samples.max(), dtype=np.float32))
+
+    def empty(self):
+        if self.split and not self.segments and not self.busy.is_set():
+            self.busy.set()
+            self.resume.wait(3)
+        return not self.segments
+
+    @property
+    def front(self):
+        return SimpleNamespace(samples=self.segments[0])
+
+    def pop(self):
+        self.segments.pop(0)
+
+    def is_speech_detected(self):
+        return False
+
+    def reset(self):
+        self.segments.clear()
+
+
+class DictationSplitSpeechTest(unittest.TestCase):
+    def test_held_split_speech_is_not_sent_after_a_dictation(self):
+        room = Room()
+        self.addCleanup(room.close)
+        vad = SplittingDetector()
+        final, stop = [], Event()
+        fake = SimpleNamespace(active=False, start=lambda decode, live: None, close=lambda: None)
+        sherpa = SimpleNamespace(
+            VadModelConfig=lambda: SimpleNamespace(silero_vad=SimpleNamespace(window_size=512)),
+            VoiceActivityDetector=lambda config, buffer_size_in_seconds: vad)
+        sd = SimpleNamespace(InputStream=lambda **settings: RoomStream(room, **settings), PortAudioError=OSError)
+        self.enterContext(patch.dict(sys.modules, {"sounddevice": sd, "sherpa_onnx": sherpa}))
+        self.enterContext(patch("sys.stderr", new_callable=io.StringIO))
+        self.enterContext(patch.object(stt, "shared_microphone_settings", return_value=None))
+        self.enterContext(patch.object(stt, "model_file", return_value="vad"))
+        self.enterContext(patch.object(stt, "load_engine", return_value=(lambda samples: "half a sentence", None)))
+        self.enterContext(patch.object(stt, "CONTINUE_GRACE_SECONDS", 0.05))
+        listener = Thread(daemon=True, target=stt.listen, args=(SimpleNamespace(engine="test", models=Path()),),
+                          kwargs=dict(on_final=final.append, input_controls=lambda: (None, False, 0, False, False),
+                                      should_stop=stop.is_set, dictation=fake))
+
+        def finish():
+            vad.resume.set()
+            stop.set()
+            listener.join(3)
+
+        listener.start()
+        self.addCleanup(finish)
+        wait_for(lambda: room.streams)
+        room.level = 0.2
+        self.assertTrue(vad.busy.wait(2))
+        fake.active = True  # A whole dictation passes while the listener is busy.
+        sleep(0.15)
+        fake.active = False
+        room.level = 0.0
+        vad.resume.set()
+        sleep(0.3)
+        self.assertEqual(final, [])
 
 
 class DictationLifetimeTest(unittest.TestCase):

@@ -14,7 +14,7 @@ import numpy as np
 
 from live_transcript import latest_samples
 from paste_text import Outcome, Paster
-from speech_to_text import RATE, decode_long, shared_microphone_settings
+from speech_to_text import RATE, close_stream, decode_long, shared_microphone_settings, stream_lock
 
 POLL_SECONDS = 0.02
 TAIL_SECONDS = 0.2  # The last word is often still being said when the key comes up.
@@ -30,8 +30,9 @@ def open_microphone(device, callback):
     """A shared stream that is not started yet, so it does not take the microphone from anyone."""
     import sounddevice as sd
 
-    return sd.InputStream(device=device, samplerate=RATE, channels=1, dtype="float32", latency="low",
-                          blocksize=512, callback=callback, extra_settings=shared_microphone_settings(sd, device))
+    with stream_lock():
+        return sd.InputStream(device=device, samplerate=RATE, channels=1, dtype="float32", latency="low",
+                              blocksize=512, callback=callback, extra_settings=shared_microphone_settings(sd, device))
 
 
 class Recording:
@@ -165,7 +166,7 @@ class Dictation:
             try:
                 stream.start()
             except BaseException:
-                stream.close()
+                close_stream(stream)
                 raise
         except Exception as error:  # PortAudio raises its own exception type.
             self._active = False
@@ -196,10 +197,7 @@ class Dictation:
         recording, self._recording = self._recording, None
         if recording:
             try:
-                try:
-                    recording.stream.stop()  # Delivers the blocks still on their way.
-                finally:
-                    recording.stream.close()
+                close_stream(recording.stream)  # Stopping delivers the blocks still on their way.
             except Exception as error:
                 print(f"Could not close the microphone: {error}", file=sys.stderr, flush=True)
         self._active = replaced  # Before the meter, so a failure there cannot leave it set.
