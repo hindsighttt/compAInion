@@ -6,7 +6,7 @@
 # Output: build\package\compAInion-Setup-<version>.exe (and the staged folder in build\package\stage).
 # Needs: Visual Studio C++ tools, Python 3 with Jinja2 and pip, internet access, and Inno Setup 6 (winget install JRSoftware.InnoSetup).
 param(
-    [string]$Version = '0.3.3',
+    [string]$Version = '0.3.4',
     [switch]$SkipBuild,        # Reuse build\package\cmake from an earlier run.
     [switch]$IncludeModels     # Also bundle the character models in models\. Only do this for models you may redistribute.
 )
@@ -50,7 +50,8 @@ $cmake = Find-Cmake
 $out = Join-Path $work 'cmake'
 if (-not $SkipBuild) {
     Step 'Building compAInion (Release)'
-    & $cmake -S $project -B $out
+    # Keep the packaged viewer independent of a machine-wide Visual C++ redistributable.
+    & $cmake -S $project -B $out '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded$<$<CONFIG:Debug>:Debug>'
     if ($LASTEXITCODE) { throw 'CMake configure failed.' }
     & $cmake --build $out --config Release --parallel --target waifu_viewer
     if ($LASTEXITCODE) { throw 'Build failed.' }
@@ -68,6 +69,9 @@ $tools = New-Item -ItemType Directory -Force (Join-Path $stage 'tools')
 Get-ChildItem (Join-Path $project 'tools') -File |
     Where-Object { $_.Extension -in '.py', '.mjs', '.txt' -and $_.Name -notmatch '^(test_|apply_|import_|patch_|merge-|zzz_)' } |
     Copy-Item -Destination $tools
+# The phone bridge serves the stage and shader sources from the install folder.
+Copy-Item (Join-Path $project 'tools/remote_stage') $tools -Recurse
+Copy-Item (Join-Path $project 'shaders') $stage -Recurse
 # play_lipsync.mjs imports desktop_agent.mjs and mcp_client.mjs from its own folder (build\Release) as well.
 # voice_chat.py reads the prompts from the install root; the viewer's copies stay in build\Release.
 foreach ($file in 'cissia-system-prompt.txt', 'cissia-operating-prompt.txt') {

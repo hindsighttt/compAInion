@@ -2,14 +2,19 @@
 
 #define NOMINMAX
 #include <windows.h>
+#include <mmdeviceapi.h>
+#include <wrl/client.h>
 #include <miniaudio.h>
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
+#include <cwchar>
 #include <iostream>
+#include <mutex>
 #include <stdexcept>
 
 namespace waifu {
@@ -23,6 +28,8 @@ constexpr int emotionBase = -100;
 constexpr int emotionCount = 7;
 constexpr float interruptFadeSeconds = 0.07f;
 constexpr auto discardTimeout = std::chrono::seconds(2);
+constexpr auto deviceCheckInterval = std::chrono::seconds(1);
+constexpr std::array playbackBackends{ma_backend_wasapi, ma_backend_dsound, ma_backend_winmm};
 constexpr unsigned blockFrames = 256;
 constexpr unsigned capacity = 24;
 
@@ -36,14 +43,11 @@ static_assert(sizeof(Block) == 514);
 struct SpeechStream::Impl {
     HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
     ma_device device{};
-    bool deviceOpen = false;
     unsigned sampleRate = 16000;
-    // Bumped by every audio callback. If it stops moving while audio is queued, the device died
-    // (sleep, lock screen, headset or driver reset) and is reopened.
+    // The device worker uses this to detect a stalled callback after sleep or device removal.
     std::atomic<unsigned> heartbeat{0};
-    unsigned seenHeartbeat = 0;
-    std::chrono::steady_clock::time_point heartbeatChangedAt = std::chrono::steady_clock::now();
-    std::chrono::steady_clock::time_point lastReopen{};
+    std::atomic<bool> outputReady{false};
+    bool reportedOutputReady = false;
     std::array<Block, capacity> queue{};
     std::atomic<unsigned> read{0}, written{0};
     std::atomic<unsigned> drainAt{0}, completedTurns{0};
@@ -160,41 +164,62 @@ struct SpeechStream::Impl {
         config.performanceProfile = ma_performance_profile_low_latency;
         config.dataCallback = render;
         config.pUserData = this;
-        if (ma_device_init(nullptr, &config, &device) != MA_SUCCESS) return false;
+        // WASAPI's endpoint notification and device teardown can wait on one another.
+        // The worker checks for default output changes and reopens the stream itself.
+        config.wasapi.noAutoStreamRouting = MA_TRUE;
+        // Keep retrying for a real output if Windows temporarily has no playback device.
+        if (ma_device_init_ex(playbackBackends.data(), static_cast<ma_uint32>(playbackBackends.size()),
+                              nullptr, &config, &device) != MA_SUCCESS) return false;
         if (ma_device_start(&device) != MA_SUCCESS) {
             ma_device_uninit(&device);
             return false;
         }
-        deviceOpen = true;
-        heartbeatChangedAt = std::chrono::steady_clock::now();
         return true;
     }
 
-    void close() {
-        if (!deviceOpen) return;
-        ma_device_uninit(&device);
-        deviceOpen = false;
+    bool defaultOutputChanged(IMMDeviceEnumerator* devices) {
+        if (!devices || ma_device_get_context(&device)->backend != ma_backend_wasapi) return false;
+        Microsoft::WRL::ComPtr<IMMDevice> endpoint;
+        if (FAILED(devices->GetDefaultAudioEndpoint(eRender, eConsole, &endpoint))) return false;
+        LPWSTR id = nullptr;
+        if (FAILED(endpoint->GetId(&id))) return false;
+        const bool changed = std::wcscmp(id, device.playback.id.wasapi) != 0;
+        CoTaskMemFree(id);
+        return changed;
     }
 
-    // Called from poll(): reopen the device if its callback has gone quiet.
-    void watchDevice() {
-        const auto now = std::chrono::steady_clock::now();
-        const auto beat = heartbeat.load(std::memory_order_relaxed);
-        if (beat != seenHeartbeat) {
+    // Windows audio calls can block while endpoints are being reset. Keep them off the UI thread.
+    void runDevice(std::stop_token stop) {
+        const bool com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
+        Microsoft::WRL::ComPtr<IMMDeviceEnumerator> devices;
+        if (com) CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&devices));
+        std::mutex mutex;
+        std::condition_variable_any wake;
+        std::unique_lock lock(mutex);
+        bool deviceOpen = false;
+        unsigned seenHeartbeat = heartbeat.load(std::memory_order_relaxed);
+        while (!stop.stop_requested()) {
+            const auto beat = heartbeat.load(std::memory_order_relaxed);
+            if (deviceOpen && (beat == seenHeartbeat || ma_device_get_state(&device) != ma_device_state_started ||
+                               defaultOutputChanged(devices.Get()))) {
+                outputReady.store(false, std::memory_order_relaxed);
+                ma_device_uninit(&device);
+                deviceOpen = false;
+            }
             seenHeartbeat = beat;
-            heartbeatChangedAt = now;
+            if (!deviceOpen && !stop.stop_requested()) {
+                deviceOpen = open();
+                outputReady.store(deviceOpen, std::memory_order_relaxed);
+            }
+            wake.wait_for(lock, stop, deviceCheckInterval, [] { return false; });
         }
-        const bool alive = deviceOpen && ma_device_get_state(&device) == ma_device_state_started &&
-                           now - heartbeatChangedAt < std::chrono::seconds(1);
-        if (alive || now - lastReopen < std::chrono::seconds(1)) return;
-        lastReopen = now;
-        std::cerr << "Audio output stopped; reopening the playback device" << std::endl;
-        close();
-        open();
+        if (deviceOpen) ma_device_uninit(&device);
+        devices.Reset();
+        if (com) CoUninitialize();
     }
 };
 
-SpeechStream::SpeechStream(unsigned sampleRate) : impl_(std::make_unique<Impl>()) {
+SpeechStream::SpeechStream(unsigned sampleRate) : impl_(std::make_shared<Impl>()) {
     if (GetFileType(impl_->input) != FILE_TYPE_PIPE) throw std::runtime_error("Launch speech playback through play_lipsync.mjs");
     impl_->sampleRate = sampleRate;
     impl_->gainStep = 100.0f / static_cast<float>(sampleRate);
@@ -202,14 +227,22 @@ SpeechStream::SpeechStream(unsigned sampleRate) : impl_(std::make_unique<Impl>()
     // Keep similar buffer durations at either input rate.
     impl_->queueLimit = std::min(capacity, (sampleRate * 128 + 1000 * blockFrames - 1) / (1000 * blockFrames));
     impl_->prebuffer = (sampleRate * 32 + 1000 * blockFrames - 1) / (1000 * blockFrames);
-    if (!impl_->open()) throw std::runtime_error("Could not open the audio playback device");
+    deviceWorker_ = std::jthread([stream = impl_](std::stop_token stop) { stream->runDevice(stop); });
 }
 
-SpeechStream::~SpeechStream() { impl_->close(); }
+SpeechStream::~SpeechStream() {
+    deviceWorker_.request_stop();
+    // A stuck driver must not hold up Exit. The worker keeps the callback state alive until it returns.
+    if (WaitForSingleObject(deviceWorker_.native_handle(), 500) != WAIT_OBJECT_0) deviceWorker_.detach();
+}
 
 void SpeechStream::poll() {
     auto& stream = *impl_;
-    stream.watchDevice();
+    const bool ready = stream.outputReady.load(std::memory_order_relaxed);
+    if (ready != stream.reportedOutputReady) {
+        stream.reportedOutputReady = ready;
+        std::cerr << (ready ? "Audio output ready" : "Audio output stopped; reopening the playback device") << std::endl;
+    }
     if (stream.playbackStarted.exchange(false, std::memory_order_acq_rel)) {
         std::cout << "Speech playback started" << std::endl;
     }
@@ -272,11 +305,17 @@ void SpeechStream::interrupt() {
     stream.discardSince = std::chrono::steady_clock::now();
 }
 
-int SpeechStream::viseme() const { return impl_->currentViseme.load(std::memory_order_relaxed); }
+int SpeechStream::viseme() const {
+    return impl_->outputReady.load(std::memory_order_relaxed) ? impl_->currentViseme.load(std::memory_order_relaxed) : silence;
+}
 
-bool SpeechStream::playing() const { return impl_->playing.load(std::memory_order_relaxed); }
+bool SpeechStream::playing() const {
+    return impl_->outputReady.load(std::memory_order_relaxed) && impl_->playing.load(std::memory_order_relaxed);
+}
 
-int SpeechStream::emotion() const { return impl_->currentEmotion.load(std::memory_order_relaxed); }
+int SpeechStream::emotion() const {
+    return impl_->outputReady.load(std::memory_order_relaxed) ? impl_->currentEmotion.load(std::memory_order_relaxed) : 0;
+}
 
 void SpeechStream::setVolume(float volume) { impl_->volume.store(volume, std::memory_order_relaxed); }
 

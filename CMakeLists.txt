@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(compAInion VERSION 0.3.3 LANGUAGES C CXX)
+project(compAInion VERSION 0.3.4 LANGUAGES C CXX)
 
 include(FetchContent)
 set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
