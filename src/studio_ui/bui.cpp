@@ -494,10 +494,13 @@ void drawIcon(ImDrawList* d, Icon icon, ImVec2 c, float s, ImU32 t) {
         d->AddTriangleFilled(p(-0.42f, 0.38f), p(-0.08f, 0.38f), p(-0.55f, 0.82f), t);
         break;
     case Icon::Logo: {
-        d->AddCircleFilled(p(-0.32f, -0.2f), h * 0.42f, t, 20);
-        d->AddCircleFilled(p(0.32f, -0.2f), h * 0.42f, t, 20);
-        const ImVec2 tri[]{p(-0.74f, -0.02f), p(0.74f, -0.02f), p(0, 0.82f)};
-        d->AddConvexPolyFilled(tri, 3, t);
+        // The website's mark: a speech bubble with two eyes, from its 24-unit SVG.
+        const auto mark = [&](float x, float y) { return p(x / 12.0f - 1.0f, y / 12.0f - 1.0f); };
+        d->AddCircleFilled(c, h * 0.875f, t, 32);
+        d->AddTriangleFilled(mark(7.3f, 21.4f), mark(2.0f, 22.5f), mark(3.2f, 17.5f), t);
+        const ImU32 eyes = color(0x1c0a12ff);
+        d->AddRectFilled(mark(7.6f, 8.6f), mark(10.1f, 14.6f), eyes, h * 0.104f);
+        d->AddRectFilled(mark(13.9f, 8.6f), mark(16.4f, 14.6f), eyes, h * 0.104f);
         break;
     }
     case Icon::Scene:
@@ -1592,7 +1595,7 @@ void openSettingsWindow(const char* id) { OpenPopup(id); }
 
 bool beginSettingsWindow(const char* id, bool* close) {
     const ImVec2 screen = GetMainViewport()->Size;
-    const ImVec2 size(ImFloor(ImMin(px(880), screen.x - px(32))), ImFloor(ImMin(px(640), screen.y - px(48))));
+    const ImVec2 size(ImFloor(ImMin(px(880), screen.x - px(32))), ImFloor(ImMin(px(640), screen.y - px(72)))); // Clear of the title bar.
     SetNextWindowPos(ImFloor(GetMainViewport()->Pos + (screen - size) * 0.5f));
     SetNextWindowSize(size);
     // The dimming has to go over the panels but keep the character recognizable behind the window.

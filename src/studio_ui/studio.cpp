@@ -13,6 +13,7 @@
 #include "settings_panel.hpp"
 #ifdef _WIN32
 #include "desktop_overlay.hpp"
+#include "window_frame.hpp"
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -99,6 +100,7 @@ ImGuiID dockId(int workspace) { return ImHashStr(workspaceNames[workspace], 0, I
 
 constexpr auto dockFlags = ImGuiDockNodeFlags_PassthruCentralNode | ImGuiDockNodeFlags_NoDockingOverCentralNode;
 
+float titleBarHeight() { return px(30); }
 float topBarHeight() { return px(34); }
 float statusBarHeight() { return px(22); }
 
@@ -1587,24 +1589,60 @@ struct StudioUi {
         if (home[index] >= 0 && tabAvailable(t, home[index])) t.tab_ = home[index];
     }
 
-    static void topBar(TuningPanel& t, float height) {
+#ifdef _WIN32
+    static void windowButtons(ImDrawList* list, const WindowFrame& frame, float height, ImU32 idle) {
+        using Button = WindowFrame::Button;
+        const Button hovered = frame.hovered(), pressed = frame.pressed();
+        const float width = px(46), arm = std::round(px(5)), line = std::max(1.0f, std::round(px(1)));
+        float x = ImGui::GetIO().DisplaySize.x - 3 * width;
+        for (const Button button : {Button::Minimize, Button::Maximize, Button::Close}) {
+            const bool hot = hovered == button, held = pressed == button;
+            if (hot) {
+                const std::uint32_t fill = button == Button::Close ? (held ? 0xb3271cff : 0xc42b1cff) : held ? 0xffffff12 : 0xffffff1f;
+                list->AddRectFilled({x, 0}, {x + width, height}, bui::color(fill));
+            }
+            const ImU32 tint = hot ? bui::color(0xffffffff) : idle;
+            const ImVec2 c(std::floor(x + width * 0.5f), std::floor(height * 0.5f));
+            if (button == Button::Minimize) {
+                list->AddRectFilled({c.x - arm, c.y}, {c.x + arm, c.y + line}, tint);
+            } else if (button == Button::Close) {
+                list->AddLine(c - ImVec2(arm, arm), c + ImVec2(arm, arm), tint, line);
+                list->AddLine(c + ImVec2(-arm, arm), c + ImVec2(arm, -arm), tint, line);
+            } else if (frame.maximized()) {
+                const float back = std::round(px(2));
+                list->AddRect(c + ImVec2(-arm, back - arm), c + ImVec2(arm - back, arm), tint, px(1), 0, line);
+                const ImVec2 corner[]{c + ImVec2(back - arm, -arm), c + ImVec2(arm, -arm), c + ImVec2(arm, arm - back)};
+                for (int i = 0; i < 2; ++i) list->AddLine(corner[i], corner[i + 1], tint, line);
+            } else {
+                list->AddRect(c - ImVec2(arm, arm), c + ImVec2(arm, arm), tint, px(1), 0, line);
+            }
+            x += width;
+        }
+    }
+#endif
+
+    // The window's own title bar: logo, menus, what is open, and the window buttons. Stays when panels are hidden.
+    static void titleBar(TuningPanel& t, float height) {
         auto& io = ImGui::GetIO();
         ImGui::SetNextWindowPos({0, 0});
         ImGui::SetNextWindowSize({io.DisplaySize.x, height});
         ImGui::PushStyleColor(ImGuiCol_WindowBg, bui::color(theme::topBar));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
-        ImGui::Begin("##topbar", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoDocking |
+        ImGui::Begin("##titlebar", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoDocking |
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNavFocus);
         ImGui::PopStyleVar();
         ImGui::PopStyleColor();
         auto* list = ImGui::GetWindowDrawList();
         const float rowY = (height - px(22)) * 0.5f;
-        bui::drawIcon(list, Icon::Logo, {px(18), height * 0.5f}, px(15), bui::color(0xff7eb3ff));
-        ImGui::SetCursorScreenPos({px(32), rowY});
+        bui::drawIcon(list, Icon::Logo, {px(18), height * 0.5f}, px(18), bui::color(0xff7aa8ff));
+        ImGui::SetCursorScreenPos({px(34), rowY});
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {px(2), 0});
         if (bui::pulldown("File")) {
             if (bui::menuItem("Save Character", nullptr, false, !t.activeCharacter_.empty(), Icon::Check)) requestSave(t);
-            if (bui::menuItem("Save As New Character...")) openSaveAs(t);
+            if (bui::menuItem("Save As New Character...")) {
+                openSaveAs(t);
+                t.visible_ = true;
+            }
             if (bui::menuItem("Save Rendering Settings", nullptr, false, t.activeCharacter_.empty())) requestSave(t);
             const std::string reload = bindingName(t, StudioAction::Reload);
             if (bui::menuItem("Reload Settings", reload.c_str())) requestReload(t);
@@ -1615,19 +1653,27 @@ struct StudioUi {
         }
         ImGui::SameLine();
         if (bui::pulldown("Edit")) {
-            if (bui::menuItem("Settings...", SettingsUi::shortcut, false, true, Icon::Gear)) SettingsUi::open(t);
+            // Everything here opens in the panels, so bring them back if they are hidden.
+            const auto show = [&](bool chosen) {
+                if (chosen) t.visible_ = true;
+                return chosen;
+            };
+            if (show(bui::menuItem("Settings...", SettingsUi::shortcut, false, true, Icon::Gear))) SettingsUi::open(t);
             ImGui::Separator();
 #ifdef _WIN32
-            if (bui::menuItem("Shortcuts...", nullptr, false, true, Icon::Keyboard)) SettingsUi::open(t, SettingsPageId::Shortcuts);
-            if (bui::menuItem("Desktop Settings...", nullptr, false, true, Icon::Desktop)) t.tab_ = TabDesktop;
+            if (show(bui::menuItem("Shortcuts...", nullptr, false, true, Icon::Keyboard))) SettingsUi::open(t, SettingsPageId::Shortcuts);
+            if (show(bui::menuItem("Desktop Settings...", nullptr, false, true, Icon::Desktop))) t.tab_ = TabDesktop;
 #endif
-            if (bui::menuItem("Rendering Settings...", nullptr, false, true, Icon::Render)) t.tab_ = TabRender;
+            if (show(bui::menuItem("Rendering Settings...", nullptr, false, true, Icon::Render))) t.tab_ = TabRender;
             ImGui::EndPopup();
         }
         ImGui::SameLine();
         if (bui::pulldown("Window")) {
             for (int i = 0; i < 4; ++i)
-                if (bui::menuItem(workspaceNames[i], nullptr, t.workspace_ == i)) switchWorkspace(t, i);
+                if (bui::menuItem(workspaceNames[i], nullptr, t.workspace_ == i)) {
+                    switchWorkspace(t, i);
+                    t.visible_ = true;
+                }
             ImGui::Separator();
             if (bui::menuItem("Reset Layout")) t.resetLayout_ = true;
             const std::string overlay = bindingName(t, StudioAction::Performance);
@@ -1636,17 +1682,56 @@ struct StudioUi {
             const std::string timeline = bindingName(t, StudioAction::Timeline);
             if (bui::menuItem("Timeline", timeline.c_str(), t.playbackVisible_)) t.playbackVisible_ = !t.playbackVisible_;
             const std::string panels = bindingName(t, StudioAction::Panels);
-            if (bui::menuItem("Hide Panels", panels.c_str())) t.visible_ = false;
+            if (bui::menuItem(t.visible_ ? "Hide Panels" : "Show Panels", panels.c_str())) t.visible_ = !t.visible_;
             ImGui::EndPopup();
         }
+        ImGui::SameLine();
+        const float menusEnd = ImGui::GetCursorScreenPos().x;
         ImGui::PopStyleVar();
+#ifdef _WIN32
+        if (t.windowFrame_) {
+            const bool focused = t.windowFrame_->focused();
+            const float buttonWidth = px(46);
+            const float left = menusEnd + px(12), right = io.DisplaySize.x - 3 * buttonWidth - px(12);
+            const auto active = std::ranges::find(t.characters_, t.activeCharacter_, &CharacterEntry::id);
+            const std::string title = (active != t.characters_.end() ? active->name : *t.frame_.modelName) + " - compAInion Studio";
+            const ImVec2 size = ImGui::CalcTextSize(title.c_str());
+            if (right - left > px(60)) {
+                // Centered in the window, moved over only when the menus or buttons are in the way.
+                const float x = std::floor(std::max(left, std::min((io.DisplaySize.x - size.x) * 0.5f, right - size.x)));
+                const float y = std::floor((height - size.y) * 0.5f);
+                ImGui::PushStyleColor(ImGuiCol_Text, bui::color(focused ? theme::text : theme::textMuted));
+                ImGui::RenderTextEllipsis(list, {x, y}, {right, y + size.y}, right, title.c_str(), nullptr, &size);
+                ImGui::PopStyleColor();
+            }
+            windowButtons(list, *t.windowFrame_, height, bui::color(focused ? theme::text : theme::textMuted));
+            const auto& popups = ImGui::GetCurrentContext()->OpenPopupStack;
+            const bool menuOpen = !popups.empty() && popups.back().Window && !(popups.back().Window->Flags & ImGuiWindowFlags_Modal);
+            t.windowFrame_->setLayout({static_cast<int>(height), static_cast<int>(buttonWidth), static_cast<int>(menusEnd), menuOpen});
+        }
+#endif
+        ImGui::End();
+    }
+
+    // Workspace tabs, the open character and Go Live.
+    static void topBar(TuningPanel& t, float top, float height) {
+        auto& io = ImGui::GetIO();
+        ImGui::SetNextWindowPos({0, top});
+        ImGui::SetNextWindowSize({io.DisplaySize.x, height});
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, bui::color(theme::topBar));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
+        ImGui::Begin("##topbar", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoDocking |
+                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNavFocus);
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor();
+        auto* list = ImGui::GetWindowDrawList();
+        const float rowY = top + (height - px(22)) * 0.5f;
 
         // Workspace tabs.
-        ImGui::SameLine(0, px(18));
-        float x = ImGui::GetCursorScreenPos().x;
+        float x = px(8);
         for (int i = 0; i < 4; ++i) {
             const ImVec2 size(ImGui::CalcTextSize(workspaceNames[i]).x + px(22), height - px(5));
-            const ImRect bb({x, px(5)}, {x + size.x, height});
+            const ImRect bb({x, top + px(5)}, {x + size.x, top + height});
             ImGui::SetCursorScreenPos(bb.Min);
             ImGui::PushID(i);
             ImGui::InvisibleButton("##workspace", bb.GetSize());
@@ -2104,7 +2189,15 @@ struct StudioUi {
         auto& io = ImGui::GetIO();
         t.saveViewOptions();
         // Keep every workspace's layout alive while the panels are hidden.
-        if (!t.visible_ || t.viewport_.width <= 0 || t.viewport_.height <= 0) {
+        const bool drawable = t.viewport_.width > 0 && t.viewport_.height > 0;
+        const float titleHeight = titleBarHeight();
+        if (drawable) {
+            titleBar(t, titleHeight);
+            const int below = static_cast<int>(titleHeight);
+            t.viewport_.y = below;
+            t.viewport_.height = std::max(0, t.viewport_.height - below);
+        }
+        if (!t.visible_ || !drawable) {
             for (int i = 0; i < 4; ++i)
                 if (ImGui::DockBuilderGetNode(dockId(i))) ImGui::DockSpace(dockId(i), {}, dockFlags | ImGuiDockNodeFlags_KeepAliveOnly);
             return;
@@ -2120,8 +2213,8 @@ struct StudioUi {
         t.shortcutRowClicked_ = false;
         const bool cancelRecording = t.recordingId_ >= 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
 
-        const float top = topBarHeight(), bottom = statusBarHeight();
-        topBar(t, top);
+        const float top = titleHeight + topBarHeight(), bottom = statusBarHeight();
+        topBar(t, titleHeight, topBarHeight());
         statusBar(t, bottom);
 
         // Host window that holds the active workspace's dock layout.
