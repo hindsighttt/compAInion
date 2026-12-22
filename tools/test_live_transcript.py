@@ -122,6 +122,19 @@ class LiveTranscriptTest(unittest.TestCase):
             wait_for(lambda: live._failed and not live._busy)
         self.assertFalse(live.due())
 
+    def test_notice_shows_with_preview_off(self):
+        live = self.make(lambda audio: "words")
+        with patch.object(live_transcript, "CLEAR_FINAL_SECONDS", 0.05):
+            live.finish("Older.")
+        self.enabled = False
+        live._next_check = 0.0
+        with patch.object(live_transcript, "CLEAR_FINAL_SECONDS", 0.3):
+            live.notice("Microphone unavailable.")
+            sleep(0.15)  # The older final text would have been cleared by now.
+            self.assertFalse(live.due())
+            self.assertEqual(self.published[-1], ("notice", "Microphone unavailable."))
+            wait_for(lambda: self.published[-1] == ("clear", ""))
+
     def test_file(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "live-transcript.txt"

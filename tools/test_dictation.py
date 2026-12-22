@@ -1,0 +1,350 @@
+import io
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+from time import monotonic, sleep
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+import dictation
+from dictation import BLOCKED, COPIED, MICROPHONE, Dictation
+from live_transcript import RATE, LiveTranscript, transcript_file
+from paste_text import Outcome
+from speech_to_text import split_long_audio
+
+
+def wait_for(condition, seconds=3):
+    deadline = monotonic() + seconds
+    while not condition():
+        if monotonic() > deadline:
+            raise AssertionError("timed out")
+        sleep(0.005)
+
+
+def settle():
+    """Long enough for several polls of the control files."""
+    sleep(0.1)
+
+
+class FakeStream:
+    def __init__(self, callback, level):
+        self.callback, self.level = callback, level
+        self.closed = False
+
+    def feed(self, level=None, samples=RATE // 2):
+        level = self.level if level is None else level
+        self.callback(np.full((samples, 1), level, dtype=np.float32), samples, None, SimpleNamespace())
+
+    def start(self):
+        self.feed()
+
+    def stop(self):
+        pass
+
+    def close(self):
+        self.closed = True
+
+
+class FakePaster:
+    def __init__(self):
+        self.pasted, self.copied = [], []
+        self.outcome = Outcome.PASTED
+        self.error = None
+
+    def paste(self, text):
+        if self.error:
+            raise self.error
+        self.pasted.append(text)
+        return self.outcome
+
+    def copy(self, text):
+        self.copied.append(text)
+
+
+class FakeLive:
+    settled = 0
+
+    def __init__(self):
+        self.calls, self.offered = [], []
+
+    def due(self):
+        return not self.offered
+
+    def offer(self, audio):
+        self.offered.append(audio.size)
+
+    def hold(self):
+        self.calls.append(("hold",))
+
+    def finish(self, text):
+        self.calls.append(("finish", text))
+
+    def clear(self):
+        self.calls.append(("clear",))
+
+    def notice(self, text):
+        self.calls.append(("notice", text))
+
+
+class DictationTest(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.streams, self.levels, self.heard = [], [], []
+        self.level = 0.1
+        self.microphone_error = None
+        self.paster, self.live = FakePaster(), FakeLive()
+        self.text = "hello"
+        tail = patch.object(dictation, "TAIL_SECONDS", 0.02)
+        tail.start()
+        self.addCleanup(tail.stop)
+        errors = patch("sys.stderr", new_callable=io.StringIO)
+        self.errors = errors.start()
+        self.addCleanup(errors.stop)
+
+    def open_stream(self, device, callback):
+        if self.microphone_error:
+            raise self.microphone_error
+        self.streams.append(FakeStream(callback, self.level))
+        return self.streams[-1]
+
+    def decode(self, samples):
+        self.heard.append(samples)
+        return self.text
+
+    def start(self, decode=None, live=None):
+        self.dictation = Dictation(self.folder, lambda: None, self.levels.append, self.paster, self.open_stream)
+        self.dictation.start(decode or self.decode, live or self.live)
+        self.addCleanup(self.dictation.close)
+
+    def write(self, name, content):
+        (self.folder / name).write_text(content + "\n", encoding="utf-8")
+
+    def command(self, content):
+        self.write("dictation.txt", content)
+
+    def available(self):
+        return (self.folder / "dictation-available.txt").read_text(encoding="utf-8").strip()
+
+    def begin(self, ident):
+        count = len(self.streams)
+        self.command(f"{ident} recording")
+        wait_for(lambda: len(self.streams) > count and self.levels and self.levels[-1] is not None)
+
+    def end(self, ident, how="stop"):
+        self.command(f"{ident} {how}")
+        wait_for(lambda: self.streams[-1].closed and not self.dictation.active)
+
+    def dictate(self, ident):
+        self.begin(ident)
+        self.end(ident)
+
+    def test_records_until_stop_and_pastes(self):
+        self.start()
+        self.assertFalse(self.dictation.active)
+        self.begin(1)
+        self.assertTrue(self.dictation.active)
+        wait_for(lambda: self.live.offered)
+        self.end(1)
+        wait_for(lambda: ("finish", "hello") in self.live.calls)
+        settle()
+        self.assertEqual(self.paster.pasted, ["hello"])
+        self.assertEqual(len(self.streams), 1)
+        self.assertAlmostEqual(self.levels[0], 0.1, places=5)
+        self.assertIsNone(self.levels[-1])
+
+    def test_keeps_tail_after_stop(self):
+        self.start()
+        with patch.object(dictation, "TAIL_SECONDS", 0.2):
+            self.begin(1)
+            self.command("1 stop")
+            sleep(0.06)
+            self.assertTrue(self.dictation.active)
+            self.streams[0].feed(0.5)
+            wait_for(lambda: self.paster.pasted)
+        self.assertEqual(np.count_nonzero(self.heard[0] == 0.5), RATE // 2)
+
+    def test_cancel_discards(self):
+        self.start()
+        self.begin(1)
+        self.end(1, "cancel")
+        settle()
+        self.assertEqual((self.heard, self.paster.pasted), ([], []))
+        self.assertEqual(self.live.calls[-1], ("clear",))
+
+    def test_state_left_from_last_session_is_ignored(self):
+        self.command("7 recording")
+        self.write("dictation-copy.txt", "3")
+        self.start()
+        settle()
+        self.command("8 stop")  # Its recording was never seen.
+        settle()
+        self.command("half")
+        settle()
+        self.assertEqual(self.streams, [])
+        self.dictate(9)
+        wait_for(lambda: self.paster.pasted)
+        settle()
+        self.assertEqual(self.paster.copied, [])
+
+    def test_new_recording_finishes_the_current_one(self):
+        self.start()
+        self.begin(1)
+        self.begin(2)
+        self.assertTrue(self.streams[0].closed)
+        self.assertTrue(self.dictation.active)
+        self.end(2)
+        wait_for(lambda: len(self.paster.pasted) == 2)
+
+    def test_silence_is_not_decoded(self):
+        self.level = 0.0005
+        self.start()
+        self.dictate(1)
+        settle()
+        self.assertEqual((self.heard, self.paster.pasted), ([], []))
+        self.assertEqual(self.live.calls[-1], ("clear",))
+
+    def test_empty_text_is_not_pasted(self):
+        self.start()
+        self.dictate(1)
+        wait_for(lambda: self.paster.pasted)
+        self.text = ""
+        self.dictate(2)
+        wait_for(lambda: len(self.heard) == 2)
+        self.write("dictation-copy.txt", "1")
+        wait_for(lambda: self.paster.copied)
+        self.assertEqual((self.paster.pasted, self.paster.copied), (["hello"], ["hello"]))
+
+    def test_second_recording_while_first_decodes(self):
+        release = Event()
+        answers = iter(["first", "second"])
+
+        def decode(samples):
+            release.wait(3)
+            return next(answers)
+
+        self.start(decode)
+        self.dictate(1)
+        self.dictate(2)
+        self.assertEqual(self.paster.pasted, [])
+        release.set()
+        wait_for(lambda: len(self.paster.pasted) == 2)
+        self.assertEqual(self.paster.pasted, ["first", "second"])
+
+    def test_copy_last(self):
+        self.start()
+        self.dictate(1)
+        wait_for(lambda: self.paster.pasted)
+        self.write("dictation-copy.txt", "4")
+        wait_for(lambda: self.paster.copied)
+        settle()
+        self.assertEqual(self.paster.copied, ["hello"])
+
+    def test_available_flag(self):
+        self.write("dictation-available.txt", "1")
+        self.start()
+        self.assertEqual(self.available(), "0")
+        self.dictate(1)
+        wait_for(lambda: self.available() == "1")
+
+    def test_failed_paste_shows_notice_and_keeps_last(self):
+        self.paster.outcome = Outcome.BLOCKED
+        self.start()
+        self.dictate(1)
+        wait_for(lambda: ("notice", BLOCKED) in self.live.calls)
+        self.paster.outcome = Outcome.COPIED
+        self.dictate(2)
+        wait_for(lambda: ("notice", COPIED) in self.live.calls)
+        self.write("dictation-copy.txt", "1")
+        wait_for(lambda: self.paster.copied == ["hello"])
+
+    def test_busy_clipboard_keeps_last_without_a_notice(self):
+        self.paster.error = ValueError("The clipboard is busy.")
+        self.start()
+        self.dictate(1)
+        wait_for(lambda: "busy" in self.errors.getvalue())
+        self.write("dictation-copy.txt", "1")
+        wait_for(lambda: self.paster.copied == ["hello"])
+        self.assertNotIn("hello", self.errors.getvalue())
+        self.assertNotIn("notice", [call[0] for call in self.live.calls])
+
+    def test_failed_decode_keeps_working(self):
+        answers = iter([RuntimeError("secret words"), "hello"])
+
+        def decode(samples):
+            answer = next(answers)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        self.start(decode)
+        self.dictate(1)
+        self.dictate(2)
+        wait_for(lambda: self.paster.pasted == ["hello"])
+        self.assertNotIn("secret words", self.errors.getvalue())
+
+    def test_microphone_error_shows_notice(self):
+        self.microphone_error = OSError("no microphone")
+        self.start()
+        self.command("1 recording")
+        wait_for(lambda: ("notice", MICROPHONE) in self.live.calls)
+        wait_for(lambda: not self.dictation.active)
+        self.microphone_error = None
+        self.dictate(2)
+        wait_for(lambda: self.paster.pasted == ["hello"])
+        self.assertEqual(self.live.calls.count(("notice", MICROPHONE)), 1)
+
+    def test_text_never_reaches_disk(self):
+        live = LiveTranscript(transcript_file(self.folder / "live-transcript.txt"), lambda: False, split_long_audio)
+        self.addCleanup(live.close)
+        self.start(live=live)
+        self.dictate(1)
+        wait_for(lambda: self.paster.pasted)
+        settle()
+        for path in self.folder.iterdir():
+            self.assertNotIn(b"hello", path.read_bytes(), path.name)
+        self.assertNotIn("hello", self.errors.getvalue())
+
+    def test_works_without_a_preview(self):
+        self.dictation = Dictation(self.folder, lambda: None, self.levels.append, self.paster, self.open_stream)
+        self.paster.outcome = Outcome.COPIED
+        self.dictation.start(self.decode, None)
+        self.addCleanup(self.dictation.close)
+        self.dictate(1)
+        wait_for(lambda: self.paster.pasted == ["hello"])
+
+    def test_close_discards_the_recording(self):
+        self.start()
+        self.begin(1)
+        self.dictation.close()
+        self.assertTrue(self.streams[0].closed)
+        self.assertFalse(self.dictation.active)
+        self.assertEqual((self.heard, self.paster.pasted), ([], []))
+
+    def test_close_does_not_wait_for_a_decode_or_paste_after_it(self):
+        started, release, done = Event(), Event(), Event()
+
+        def decode(samples):
+            started.set()
+            release.wait(3)
+            done.set()
+            return "hello"
+
+        self.start(decode)
+        self.dictate(1)
+        self.assertTrue(started.wait(3))
+        began = monotonic()
+        self.dictation.close()
+        self.assertLess(monotonic() - began, 1)
+        release.set()
+        self.assertTrue(done.wait(3))
+        settle()
+        self.assertEqual(self.paster.pasted, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
