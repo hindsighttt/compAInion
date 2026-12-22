@@ -1,0 +1,2 @@
+// GLFW gives its windows the icon with this name. It is also the only one, so Explorer shows it for the exe.
+GLFW_ICON ICON "app_icon.ico"

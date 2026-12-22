@@ -558,7 +558,10 @@ struct DesktopOverlay::Impl {
         auto icon = trayIcon();
         icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
         icon.uCallbackMessage = trayMessage;
-        icon.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+        // Not LR_SHARED: that would hand back the larger copy GLFW already loaded for the window.
+        static const auto logo = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), L"GLFW_ICON", IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
+        icon.hIcon = logo ? logo : LoadIconW(nullptr, IDI_APPLICATION);
         const auto tip = L"compAInion Live (" + wideShortcutName(presentation.openStudio) + L" opens Studio)";
         lstrcpynW(icon.szTip, tip.c_str(), static_cast<int>(std::size(icon.szTip)));
         tray = Shell_NotifyIconW(NIM_ADD, &icon) != FALSE;
