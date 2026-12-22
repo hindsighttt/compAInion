@@ -200,6 +200,21 @@ class DictationTest(unittest.TestCase):
         self.end(2)
         wait_for(lambda: len(self.paster.pasted) == 2)
 
+    def test_another_id_ends_the_recording(self):
+        """The file only holds the latest line, so this recording's own stop can be missed."""
+        self.start()
+        for ident, command in ((1, "cancel"), (3, "stop")):
+            self.begin(ident)
+            for unreadable in ("", "half", f"{ident + 1} canc"):
+                self.command(unreadable)
+                settle()
+                self.assertTrue(self.dictation.active)
+            self.command(f"{ident + 1} {command}")
+            wait_for(lambda: self.streams[-1].closed and not self.dictation.active)
+        wait_for(lambda: len(self.paster.pasted) == 2)
+        settle()
+        self.assertEqual((len(self.streams), len(self.heard)), (2, 2))
+
     def test_silence_is_not_decoded(self):
         self.level = 0.0005
         self.start()

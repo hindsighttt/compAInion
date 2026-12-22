@@ -144,10 +144,11 @@ class Dictation:
             if recording:
                 self._finish(replaced=True)
             self._begin(ident)
-        elif recording and ident == recording.ident:
-            if command == "cancel":
+        elif recording and command in ("stop", "cancel"):
+            # Another id means this recording's own stop was overwritten before it was read, so it is over.
+            if command == "cancel" and ident == recording.ident:
                 self._discard()
-            elif command == "stop" and recording.stop_at is None:
+            elif recording.stop_at is None:
                 recording.stop_at = monotonic() + TAIL_SECONDS
                 if self._live:
                     self._live.hold()
