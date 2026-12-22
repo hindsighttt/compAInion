@@ -148,7 +148,7 @@ Open **Settings** with the gear in the top bar, **Edit → Settings...** or **Ct
 | **General** | Start with Windows, message box, timeline, performance overlay, VSync, layout reset |
 | **Appearance** | Theme and colors |
 | **Shortcuts** | Every Studio, desktop and voice shortcut |
-| **Microphone** | Input device, live level meter, mute, live transcript, listening mode, speech model, computer audio |
+| **Microphone** | Input device, live level meter, mute, live transcript, listening mode, speech model, dictation, computer audio |
 | **Voice** | Volume, Fish Audio model, quality, speed and voice ID, lowering other apps, reply timing |
 | **API Keys** | Add, replace or remove the DeepSeek, Fish Audio, Tavily and Brave Search keys |
 | **Behavior** | Emotions, animations, gestures and transitions |
@@ -171,7 +171,7 @@ The vertical tab strip groups every setting. The search field at the top filters
 | **Microphone** | Input device, mute, microphone overlay, live transcript, mic mode and push-to-talk |
 | **Animation** | Playback bar, reply animations, idle and thinking roles, hair motion or cloth physics |
 | **Desktop** | Live mode, Start with Windows, Corner Peek, portrait, gradient, live preview and thought bubble |
-| **Shortcuts** | Every Studio and desktop shortcut |
+| **Shortcuts** | Every Studio and desktop shortcut (the dictation shortcut is in **Settings**) |
 | **Diagnostics** | Frame-time graph, GPU, memory, viewport, MSAA, shadow map, shader status and reload |
 
 Each panel can be collapsed. Panels with a checkbox in the header turn the whole feature on or off. Drag a number to change it, click it to type a value, or hold **Shift** while dragging for fine steps.
@@ -199,7 +199,7 @@ Change any of these under **Properties → Shortcuts**. Click a binding and pres
 
 **Go Live** hides Studio and places her in a transparent, click-through overlay above ordinary windows, on the display that holds Studio. The current animation, render settings and voice session carry over. Live runs at up to 30 FPS. Right-drag on her to turn her, and double-click to reset the view.
 
-Press **Ctrl+Shift+F4** to return to Studio, or use **Open Studio** or **Exit compAInion** from the compAInion icon in the notification area.
+Press **Ctrl+Shift+F4** to return to Studio. The compAInion icon in the notification area is there in Studio and in Live: click it to open Studio, or right-click it for **Open Studio**, **Copy last dictation** and **Exit compAInion**.
 
 Under **Properties → Desktop**:
 
@@ -309,6 +309,29 @@ The microphone pauses while she talks. Close the viewer or press Ctrl+C to end t
 - Recordings have no length limit. Long speech is decoded in pieces at its quietest moments, and in Always mode it is sent only once you actually pause.
 
 Settings are saved in `build/voice-chat/controls.cfg` and apply to the next reply. The status bar and **Diagnostics** show the live voice state: listening, recording, transcribing, waiting for DeepSeek, generating audio or speaking.
+
+### Dictation
+
+Press a shortcut in any app, talk, and your words are pasted there. It works in Live and in Studio, uses the speech model you already chose, and never presses Enter. Voice chat must be running and finished loading.
+
+No shortcut is set at first, so dictation is off. Set **Dictation shortcut** under **Settings → Microphone → Dictation** (it is also listed under **Settings → Shortcuts**). It can be:
+- A function key (F1 to F24), Insert, Pause or Scroll Lock.
+- A single Ctrl, Shift or Alt, on either side.
+- Another key together with Ctrl or Alt.
+
+**Ctrl+V** can't be used, because it is what pastes your words, and neither can a shortcut compAInion already uses. With a single Ctrl, Shift or Alt, a press that is joined by another key or a mouse button, such as Right Ctrl+C, is left to that shortcut and doesn't dictate.
+
+**Shortcut mode** is one of:
+- **Hold:** talk while you hold the shortcut, and let go to paste. Presses shorter than 0.3 seconds are ignored.
+- **Toggle:** press once to start, again to paste.
+
+While you dictate, she doesn't hear you, whatever her listening mode, and it works with her microphone muted. She goes silent: a reply already under way carries on without sound.
+
+**Your clipboard.** Pasting puts your words on the clipboard and sends Ctrl+V. Half a second later, what you had copied before is put back, unless you copied something else in the meantime. Pasted dictations are marked to stay out of Windows clipboard history and cloud sync.
+
+If the desktop or taskbar is in front, or the app is running as administrator, the words can't be pasted. A message on screen says so, and your words stay on the clipboard for you to paste with Ctrl+V. If they went somewhere without a text box, right-click the tray icon and choose **Copy last dictation**. It is greyed out until there is one, and only the latest is kept, until voice chat closes. Opening the tray menu cancels a dictation in progress.
+
+**Privacy.** The audio and text stay on your PC: they are not sent to her, DeepSeek or Fish Audio, and are not logged. With **Show what I'm saying** on, the words also pass through a local preview file, `build\voice-chat\live-transcript.txt`. One exception: **Copy last dictation** is an ordinary copy, so Windows clipboard history, and its cloud sync if you turned that on, can keep those words.
 
 ## Companion capabilities
 
@@ -454,6 +477,7 @@ The viewer supports skeletal and node animation, morph targets, vertex colors, 3
 | `src/desktop_overlay.*` | Live overlay, Corner Peek, thought bubble, microphone overlay, live transcript |
 | `src/character_profile.*` | Character save and load |
 | `tools/voice_chat.py`, `tools/speech_to_text.py` | Voice session and local recognizers |
+| `tools/dictation.py`, `tools/paste_text.py`, `src/dictation_shortcut.hpp` | Dictation: recording and delivery, clipboard and paste, shortcut rules |
 | `tools/play_lipsync.mjs` | DeepSeek chat, Fish Audio speech and lip-sync streaming |
 | `tools/desktop_agent.py`, `tools/mcp_client.mjs`, `tools/coding_delegates.py` | Desktop tools, MCP client, coding-agent delegation |
 | `assets/` | Cesium Man sample (CC BY 4.0, [source](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CesiumMan)) and font licenses |
