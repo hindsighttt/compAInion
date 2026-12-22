@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -118,7 +119,7 @@ struct DesktopPresentation : CornerPeekSettings {
 
 class DesktopOverlay {
 public:
-    enum class Action { None, OpenStudio, Exit };
+    enum class Action { None, OpenStudio, Exit, CopyDictation };
     struct Surface {
         int width;
         int height;
@@ -136,7 +137,12 @@ public:
     DesktopOverlay();
     ~DesktopOverlay();
     void open(GLFWwindow* studioWindow, const DesktopPresentation& presentation);
-    void close();
+    void close(); // Ends Live. The tray icon stays.
+    // Adds the tray icon, which stays until destruction. Calling again keeps its tooltip on the Studio shortcut.
+    void showTray(const DesktopPresentation& presentation);
+    void setDictationAvailable(bool available);
+    // Called before the tray menu opens and repeatedly while it is open: the caller's loop is stopped then.
+    void whileMenuOpen(std::function<void()> work);
     [[nodiscard]] Action takeAction();
     // Mouse input on Cissia in Live mode. Dragging and scrolling are handled by the overlay itself; rotation
     // (right-drag, in screen pixels) and a double-click reset are passed on for the camera.
@@ -210,6 +216,9 @@ public:
     ~TranscriptOverlay();
     // aboveMeter leaves room for the microphone overlay underneath.
     void update(double now, bool enabled, bool aboveMeter, GLFWwindow* studioWindow);
+    // Reads the file and returns whether there is something to show. update does this itself. A message from the
+    // app shows even when not enabled.
+    bool advance(double now, bool enabled);
     void setCaptureHidden(bool hidden);
     // Draws the captions for this text off screen. Returns bottom-up premultiplied pixels and the line count.
     struct Picture {

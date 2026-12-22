@@ -34,6 +34,7 @@ constexpr wchar_t windowClass[] = L"WaifuAI.DesktopOverlay";
 constexpr UINT trayMessage = WM_APP + 1;
 constexpr int peekHotkeyId = 1;
 constexpr int dictationHotkeyId = 2;
+constexpr UINT_PTR menuTimerId = 1;
 // The microphone meter never takes the mouse.
 constexpr DWORD overlayStyles = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW |
                                 WS_EX_NOACTIVATE | WS_EX_TOPMOST;
@@ -482,7 +483,11 @@ struct DesktopOverlay::Impl {
     POINT position{};
     int portraitSize{};
     bool openStudioDown{};
-    bool tray{};
+    bool trayShown{}; // showTray was called. Explorer may still be without the icon until it restarts.
+    Shortcut tooltipShortcut;
+    bool dictationAvailable{};
+    std::function<void()> menuWork;
+    bool menuOpen{};
     bool active{};
     bool fineTimer{};
     DesktopPresentation presentation;
@@ -540,6 +545,10 @@ struct DesktopOverlay::Impl {
 
     ~Impl() {
         close();
+        if (trayShown) {
+            auto icon = trayIcon();
+            Shell_NotifyIconW(NIM_DELETE, &icon);
+        }
         if (window) DestroyWindow(window);
     }
 
@@ -568,7 +577,16 @@ struct DesktopOverlay::Impl {
         return icon;
     }
 
-    void addTray() {
+    void showTray(const DesktopPresentation& options) {
+        createWindow();
+        presentation.openStudio = options.openStudio;
+        if (trayShown && tooltipShortcut == options.openStudio) return;
+        trayShown = true;
+        updateTray();
+    }
+
+    // Adds the icon, or changes the one that is already there.
+    void updateTray() {
         auto icon = trayIcon();
         icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
         icon.uCallbackMessage = trayMessage;
@@ -576,10 +594,11 @@ struct DesktopOverlay::Impl {
         static const auto logo = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), L"GLFW_ICON", IMAGE_ICON,
             GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
         icon.hIcon = logo ? logo : LoadIconW(nullptr, IDI_APPLICATION);
-        const auto tip = L"compAInion Live (" + wideShortcutName(presentation.openStudio) + L" opens Studio)";
+        const auto tip = L"compAInion (" + wideShortcutName(presentation.openStudio) + L" opens Studio)";
         lstrcpynW(icon.szTip, tip.c_str(), static_cast<int>(std::size(icon.szTip)));
-        tray = Shell_NotifyIconW(NIM_ADD, &icon) != FALSE;
-        if (tray) {
+        tooltipShortcut = presentation.openStudio;
+        // An add can also fail because the icon exists, for instance after a timeout that still added it.
+        if (Shell_NotifyIconW(NIM_ADD, &icon) || Shell_NotifyIconW(NIM_MODIFY, &icon)) {
             icon.uVersion = NOTIFYICON_VERSION_4;
             Shell_NotifyIconW(NIM_SETVERSION, &icon);
         }
@@ -636,7 +655,7 @@ struct DesktopOverlay::Impl {
         }
         action = Action::None;
         openStudioDown = DesktopOverlay::globalShortcutDown(presentation.openStudio);
-        addTray();
+        if (trayShown) updateTray();
         // Live paces frames with timed waits; 1 ms timer resolution lets them land on time instead of
         // in 15.6 ms steps. Released again in close().
         if (!active && timeBeginPeriod(1) == TIMERR_NOERROR) fineTimer = true;
@@ -652,11 +671,6 @@ struct DesktopOverlay::Impl {
             fineTimer = false;
         }
         ShowWindow(window, SW_HIDE);
-        if (tray) {
-            auto icon = trayIcon();
-            Shell_NotifyIconW(NIM_DELETE, &icon);
-            tray = false;
-        }
     }
 
     // Fades the peeking portrait in or out. Automatic visibility follows the reply only; listening still follows
@@ -920,17 +934,26 @@ struct DesktopOverlay::Impl {
     }
 
     void showTrayMenu(POINT cursor) {
+        if (menuOpen) return; // The open menu's own loop delivers further clicks on the icon.
+        if (menuWork) menuWork();
         const auto menu = CreatePopupMenu();
         if (!menu) return;
         const auto openLabel = L"Open Studio\t" + wideShortcutName(presentation.openStudio);
         AppendMenuW(menu, MF_STRING, 1, openLabel.c_str());
+        AppendMenuW(menu, dictationAvailable ? MF_STRING : MF_STRING | MF_GRAYED, 3, L"Copy last dictation");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, 2, L"Exit compAInion");
         SetForegroundWindow(window);
+        menuOpen = true;
+        SetTimer(window, menuTimerId, 20, nullptr);
         switch (TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
                                cursor.x, cursor.y, 0, window, nullptr)) {
         case 1: action = Action::OpenStudio; break;
         case 2: action = Action::Exit; break;
+        case 3: action = Action::CopyDictation; break;
         }
+        KillTimer(window, menuTimerId);
+        menuOpen = false;
         DestroyMenu(menu);
         PostMessageW(window, WM_NULL, 0, 0);
     }
@@ -941,22 +964,19 @@ struct DesktopOverlay::Impl {
             SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
         }
         auto self = reinterpret_cast<Impl*>(GetWindowLongPtrW(window, GWLP_USERDATA));
-        if (self && self->active) {
+        if (self) {
+            // The tray icon is there in Studio too, so these do not depend on Live.
             if (message == self->taskbarCreated) {
-                self->addTray();
+                if (self->trayShown) self->updateTray();
                 return 0;
             }
-            if (message == WM_CLOSE) {
+            if (message == WM_CLOSE) { // The default would destroy the window the icon belongs to.
                 self->action = Action::Exit;
                 return 0;
             }
-            if (message == WM_HOTKEY && wparam == peekHotkeyId && self->peekHotkeyRegistered) {
-                self->peekToggled = !self->peekToggled;
+            if (message == WM_TIMER && wparam == menuTimerId) {
+                if (self->menuOpen && self->menuWork) self->menuWork();
                 return 0;
-            }
-            if (!self->presentation.cornerPeek && self->handleMouse(message, wparam)) {
-                if (message == WM_SETCURSOR) return TRUE;
-                return message == WM_MOUSEACTIVATE ? MA_NOACTIVATE : 0;
             }
             if (message == trayMessage) {
                 const auto event = LOWORD(lparam);
@@ -970,6 +990,16 @@ struct DesktopOverlay::Impl {
                 return 0;
             }
         }
+        if (self && self->active) {
+            if (message == WM_HOTKEY && wparam == peekHotkeyId && self->peekHotkeyRegistered) {
+                self->peekToggled = !self->peekToggled;
+                return 0;
+            }
+            if (!self->presentation.cornerPeek && self->handleMouse(message, wparam)) {
+                if (message == WM_SETCURSOR) return TRUE;
+                return message == WM_MOUSEACTIVATE ? MA_NOACTIVATE : 0;
+            }
+        }
         return DefWindowProcW(window, message, wparam, lparam);
     }
 };
@@ -980,7 +1010,12 @@ void DesktopOverlay::open(GLFWwindow* studioWindow, const DesktopPresentation& p
     impl_->open(studioWindow, presentation);
 }
 void DesktopOverlay::close() { impl_->close(); }
+void DesktopOverlay::showTray(const DesktopPresentation& presentation) { impl_->showTray(presentation); }
+void DesktopOverlay::setDictationAvailable(bool available) { impl_->dictationAvailable = available; }
+void DesktopOverlay::whileMenuOpen(std::function<void()> work) { impl_->menuWork = std::move(work); }
 DesktopOverlay::Action DesktopOverlay::takeAction() {
+    // Outside Live only the tray asks for things: the Peek and Return to Studio shortcuts are not watched.
+    if (!impl_->active) return std::exchange(impl_->action, Action::None);
     impl_->pollPeekShortcut();
     const auto action = std::exchange(impl_->action, Action::None);
     const bool down = globalShortcutDown(impl_->presentation.openStudio);
@@ -1436,6 +1471,7 @@ struct TranscriptOverlay::Impl {
     static constexpr float width = 480.0f, paddingX = 20.0f, paddingY = 11.0f, lineHeight = 22.0f, fontSize = 16.0f;
     static constexpr float margin = 4.0f; // Room for the shadow around the box.
     static constexpr double finalSeconds = 1.5;
+    static constexpr double noticeSeconds = 4.0;
     // The voice process refreshes a preview about once a second. Without news for this long it is gone or stuck.
     static constexpr double staleSeconds = 12.0;
     // New words appear one after another, but never lag this far behind the recognizer.
@@ -1453,7 +1489,7 @@ struct TranscriptOverlay::Impl {
     double lastFrame{}, updatedAt{}, nextWord{}, revealBy{};
     float dpiScale = 1.0f, opacity = 0.0f;
     int lines = 1;
-    bool active = false, final = false, captureHidden = false, repaint = true, fading = false;
+    bool active = false, final = false, notice = false, captureHidden = false, repaint = true, fading = false;
 
     explicit Impl(std::filesystem::path file) : textFile(std::move(file)) {
         // Text left over from a session that was cut off must not appear.
@@ -1486,19 +1522,21 @@ struct TranscriptOverlay::Impl {
         std::string kind, text;
         if (!(input >> sequence >> kind) || sequence == lastSequence) return;
         std::getline(input, text);
-        std::getline(input, text);
+        // Every whole file ends its text line. Without that it is half written; read it again.
+        if (!std::getline(input, text) || input.eof()) return;
         lastSequence = sequence;
         if (!text.empty() && text.back() == '\r') text.pop_back();
-        if (kind != "live" && kind != "final") {
-            // The final text fades out by its own clock.
-            if (!final) active = false;
+        if (kind != "live" && kind != "final" && kind != "notice") {
+            // A final text and a message fade out by their own clocks.
+            if (!final && !notice) active = false;
             return;
         }
         auto next = wide(text);
         if (next.empty()) return;
-        if (!active || final) shown = 0, lines = 1, wordShownAt.clear();
+        if (!active || final || notice || kind == "notice") shown = 0, lines = 1, wordShownAt.clear();
         active = true;
         final = kind == "final";
+        notice = kind == "notice";
         updatedAt = now;
         if (next == target && shown) return;
         const bool waiting = shown < target.size();
@@ -1616,12 +1654,18 @@ struct TranscriptOverlay::Impl {
         wordShownAt.resize(count, now);
     }
 
+    bool advance(double now, bool enabled) {
+        read(now); // Also while turned off, so old words do not appear when it is turned on.
+        const double seconds = notice ? noticeSeconds : final ? finalSeconds : staleSeconds;
+        if ((!enabled && !notice) || (active && now - updatedAt > seconds)) active = false;
+        return active;
+    }
+
     void update(double now, bool enabled, bool aboveMeter, GLFWwindow* studio) {
         const double elapsed = now - lastFrame;
         if (elapsed < 1.0 / 60.0) return;
         lastFrame = now;
-        read(now); // Also while turned off, so old words do not appear when it is turned on.
-        if (!enabled || (active && now - updatedAt > (final ? finalSeconds : staleSeconds))) active = false;
+        advance(now, enabled);
         if (active && opacity == 0.0f) {
             auto foreground = GetForegroundWindow();
             if (!foreground) foreground = glfwGetWin32Window(studio);
@@ -1671,6 +1715,7 @@ TranscriptOverlay::~TranscriptOverlay() = default;
 void TranscriptOverlay::update(double now, bool enabled, bool aboveMeter, GLFWwindow* studioWindow) {
     impl_->update(now, enabled, aboveMeter, studioWindow);
 }
+bool TranscriptOverlay::advance(double now, bool enabled) { return impl_->advance(now, enabled); }
 void TranscriptOverlay::setCaptureHidden(bool hidden) { impl_->setCaptureHidden(hidden); }
 TranscriptOverlay::Picture TranscriptOverlay::draw(std::string_view text, float scale) {
     Impl overlay{std::filesystem::path{}};

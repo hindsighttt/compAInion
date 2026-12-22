@@ -565,6 +565,32 @@ void verifyTranscript() {
     if (draw(std::string(300, 'w')).lines < 2) fail("a word wider than the box did not wrap");
     if (draw("\xC3\xA9t\xC3\xA9").pixels == draw("ete").pixels) fail("accented letters were not drawn");
     std::cout << "Live transcript wrapped to " << full.lines << " lines at " << full.width << 'x' << full.height << " px\n";
+
+    // Messages from the app, read from a file as the voice process writes it. Time is passed in.
+    const auto file = std::filesystem::temp_directory_path() /
+        ("waifu-transcript-" + std::to_string(GetCurrentProcessId()) + ".txt");
+    const auto write = [&](std::string_view content) { std::ofstream(file, std::ios::trunc) << content; };
+    write("1 notice\nLeft over\n");
+    TranscriptOverlay overlay(file);
+    if (overlay.advance(10.0, true)) fail("a message from an earlier run appeared");
+    write("2 notice\nHalf writ");
+    if (overlay.advance(11.0, false)) fail("a half-written file was shown");
+    write("2 notice\nHalf written\n");
+    if (!overlay.advance(12.0, false)) fail("a message did not show while turned off");
+    write("3 clear\n\n");
+    if (!overlay.advance(15.9, false)) fail("clearing removed a message");
+    if (overlay.advance(16.1, false)) fail("a message stayed longer than 4 seconds");
+    write("4 notice\nAgain\n");
+    overlay.advance(20.0, true);
+    write("5 live\nWords\n");
+    // Words stay longer than a message and hide when turned off.
+    if (!overlay.advance(21.0, true) || !overlay.advance(26.0, true)) fail("new words did not replace a message");
+    if (overlay.advance(26.1, false)) fail("words showed while turned off");
+    write("6 notice\nKept\n");
+    overlay.advance(27.0, true);
+    write("not a transcript");
+    if (!overlay.advance(28.0, true)) fail("a malformed file was not ignored");
+    std::filesystem::remove(file);
 }
 // Checks when the dictation shortcut starts, keeps and drops a recording, and which shortcuts it accepts.
 void verifyDictation() {
@@ -1244,9 +1270,16 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         fs::rename(staging, liveViewFile, error);
         if (!error) savedLiveView = view;
     };
+    overlay.showTray(tuning.desktopPresentation());
+    // The menu stops this loop, so a recording must not be left running behind it.
+    overlay.whileMenuOpen([&] {
+        if (voice) voice->updateDictation(true, glfwGetTime());
+    });
     const auto showStudio = [&] {
         overlay.close();
         live = false;
+        // Only when minimized: restoring a maximized window would shrink it.
+        if (glfwGetWindowAttrib(handle, GLFW_ICONIFIED)) glfwRestoreWindow(handle);
         glfwShowWindow(handle);
         if (!glfwGetWindowAttrib(handle, GLFW_VISIBLE)) glfwShowWindow(handle);
         glfwFocusWindow(handle);
@@ -1293,15 +1326,19 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         // Before Live waits for its next frame, so a press or release is not left behind.
         if (voice) voice->updateDictation(!live && tuning.recordingShortcut(), glfwGetTime());
 #ifdef _WIN32
-        if (live) {
-            switch (overlay.takeAction()) {
-            case waifu::DesktopOverlay::Action::OpenStudio: showStudio(); break;
-            case waifu::DesktopOverlay::Action::Exit: return;
-            case waifu::DesktopOverlay::Action::None: break;
-            }
-        } else if (tuning.takeLiveRequest()) {
-            goLive();
+        switch (overlay.takeAction()) {
+        case waifu::DesktopOverlay::Action::OpenStudio: showStudio(); break;
+        case waifu::DesktopOverlay::Action::Exit:
+            if (live) return;
+            glfwSetWindowShouldClose(handle, GLFW_TRUE); // The same as the window's close button.
+            break;
+        case waifu::DesktopOverlay::Action::CopyDictation:
+            if (voice) voice->requestDictationCopy();
+            break;
+        case waifu::DesktopOverlay::Action::None: break;
         }
+        if (!live && tuning.takeLiveRequest()) goLive();
+        if (!live) overlay.showTray(tuning.desktopPresentation()); // Its shortcut may have been changed.
         if (microphoneOverlay) {
             try {
                 microphoneOverlay->update(
@@ -1394,6 +1431,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         if (voice) voice->sampleStatus(glfwGetTime());
         keepCharacterSettings();
 #ifdef _WIN32
+        if (voice) overlay.setDictationAvailable(voice->dictationAvailable);
         // Her own screenshots should show what is behind her, so the capture side asks to hide compAInion's
         // windows for a moment. A hide that is never undone (say the chat crashed) expires after 3 seconds.
         if (voice) {
