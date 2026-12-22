@@ -45,6 +45,11 @@ function Find-Inno {
     return $null
 }
 
+# Git ignores these, so a clean checkout lacks them, and without the sample a new install cannot start.
+foreach ($asset in 'assets/CesiumMan.glb', 'assets/fonts/InterVariable.ttf') {
+    if (-not (Test-Path -LiteralPath (Join-Path $project $asset))) { throw "Missing $asset. Copy it in before packaging." }
+}
+
 # 1. Build compAInion in its own folder, so a running development copy never blocks the link step.
 $cmake = Find-Cmake
 $out = Join-Path $work 'cmake'
