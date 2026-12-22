@@ -31,6 +31,7 @@ void setStartupRegistered(bool enabled);
 
 class Avatar;
 class Renderer;
+class WindowFrame;
 struct RenderSettings;
 enum class RenderView;
 
@@ -270,6 +271,8 @@ public:
         int size;
         int headroom{};
     };
+    // Studio draws the window's title bar when it has a frame.
+    void setWindowFrame(WindowFrame* frame) { windowFrame_ = frame; }
     void setCornerPreviewTexture(unsigned int texture) { cornerPreviewTexture_ = texture; }
     [[nodiscard]] const auto& cornerPreviewRequest() const { return cornerPreviewRequest_; }
     void setCornerPreviewError(std::string error) { cornerPreviewError_ = std::move(error); }
@@ -308,6 +311,7 @@ private:
 #ifdef _WIN32
     void saveDesktopDraft(bool startLive, bool saveCornerSettings);
 
+    WindowFrame* windowFrame_ = nullptr;
     std::filesystem::path desktopSettingsFile_;
     void setShareDesktopLook(bool share);
     std::filesystem::path characterCornerPeekFile_;

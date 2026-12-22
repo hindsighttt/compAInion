@@ -3,6 +3,9 @@
 #include "renderer.hpp"
 #include "tuning_panel.hpp"
 #ifdef _WIN32
+#include "studio_ui/window_frame.hpp"
+#endif
+#ifdef _WIN32
 #include "desktop_overlay.hpp"
 #include "speech_stream.hpp"
 #include "remote_view.hpp"
@@ -740,9 +743,11 @@ void verifyRendering(GLFWwindow* window, waifu::Renderer& renderer, waifu::Avata
 
     studio.toggle();
     drawWorkspace();
-    if (studio.viewport().x != 0 || studio.viewport().y != 0 ||
-        studio.viewport().width != width || studio.viewport().height != height) {
-        throw std::runtime_error("Hiding the workspace did not restore the full viewport");
+    // The title bar stays; everything below it belongs to the viewport.
+    const auto expanded = studio.viewport();
+    if (expanded.x != 0 || expanded.y <= 0 || expanded.y >= workspace.y ||
+        expanded.width != width || expanded.y + expanded.height != height) {
+        throw std::runtime_error("Hiding the workspace did not expand the viewport to the title bar");
     }
     studio.render();
 
@@ -801,6 +806,11 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
             }
         }
     }
+#ifdef _WIN32
+    // Before the panels, whose ImGui backend hooks the window too and has to let go of it first.
+    std::optional<waifu::WindowFrame> windowFrame;
+    if (!smokeTest) windowFrame.emplace(handle);
+#endif
     glfwMakeContextCurrent(handle);
     if (!gladLoadGL(glfwGetProcAddress)) throw std::runtime_error("Could not load OpenGL");
     bool appliedVsync = !smokeTest && settings.vsync;
@@ -923,6 +933,9 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
     }
 #endif
     waifu::TuningPanel tuning(handle, configDirectory / "studio-layout.ini");
+#ifdef _WIN32
+    if (windowFrame) tuning.setWindowFrame(&*windowFrame);
+#endif
     input.tuning = &tuning;
     input.previousKeyCallback = glfwSetKeyCallback(handle, [](GLFWwindow* window, int key, int scan, int action, int mods) {
         auto& current = *static_cast<Input*>(glfwGetWindowUserPointer(window));
@@ -1282,6 +1295,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
             } catch (const std::exception& error) {
                 loadError = "Could not open " + utf8(input.nextModel->filename());
                 std::cerr << loadError << ": " << error.what() << '\n';
+                tuning.reportStatus(loadError);
                 while (glGetError() != GL_NO_ERROR) {}
             }
             input.nextModel.reset();

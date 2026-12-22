@@ -61,7 +61,7 @@ if(WIN32)
     target_compile_definitions(waifu_audio PUBLIC MA_NO_DECODING MA_NO_ENCODING MA_NO_ENGINE)
     target_include_directories(waifu_audio SYSTEM PUBLIC "${miniaudio_SOURCE_DIR}")
     target_sources(waifu_viewer PRIVATE src/speech_stream.cpp src/desktop_overlay.cpp src/gpu_preference.cpp src/app_ducking.cpp
-        src/remote_view.cpp)
+        src/remote_view.cpp src/studio_ui/window_frame.cpp)
     target_link_libraries(waifu_viewer PRIVATE waifu_audio user32 gdi32 shell32 winmm ole32 ws2_32)
     set(headaudio_modules processor.mjs parameters.mjs ringbuffer.mjs mfcc.mjs vadgate.mjs classifier.mjs training.mjs)
     list(TRANSFORM headaudio_modules PREPEND "${headaudio_SOURCE_DIR}/modules/")
