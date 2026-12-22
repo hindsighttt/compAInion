@@ -985,7 +985,8 @@ struct StudioUi {
             if (bui::propEnum("Activation", &activation, activationModes, 3)) d.activation = activations[activation];
             const std::array conflicts{d.openStudio, voice ? effectiveVoiceShortcut(voice->talkShortcut, true) : Shortcut{},
                                        voice ? effectiveVoiceShortcut(voice->muteShortcut, true) : Shortcut{},
-                                       voice ? voice->systemAudioShortcut : Shortcut{}};
+                                       voice ? voice->systemAudioShortcut : Shortcut{},
+                                       voice ? voice->dictationShortcut : Shortcut{}};
             shortcutRow(t, 30, "Peek Shortcut", d.peek, conflicts);
             const auto shortcut = shortcutName(d.peek);
             const bool card = d.card.enabled;
@@ -1132,6 +1133,7 @@ struct StudioUi {
         const auto talkLive = voice ? effectiveVoiceShortcut(voice->talkShortcut, true) : Shortcut{};
         const auto muteLive = voice ? effectiveVoiceShortcut(voice->muteShortcut, true) : Shortcut{};
         const auto systemAudioShortcut = voice ? voice->systemAudioShortcut : Shortcut{};
+        const auto dictationShortcut = voice ? voice->dictationShortcut : Shortcut{};
         if (bui::beginPanel("Studio", true, nullptr, Icon::Keyboard)) {
             for (std::size_t i = 0; i < studioActions.size(); ++i) {
                 auto others = d.studio;
@@ -1141,15 +1143,16 @@ struct StudioUi {
                     conflicts.push_back(effectiveVoiceShortcut(voice->talkShortcut, false));
                     conflicts.push_back(effectiveVoiceShortcut(voice->muteShortcut, false));
                     conflicts.push_back(voice->systemAudioShortcut);
+                    conflicts.push_back(voice->dictationShortcut);
                 }
                 shortcutRow(t, static_cast<int>(i), studioActions[i], d.studio[i], conflicts);
             }
         }
         bui::endPanel();
         if (bui::beginPanel("Desktop", true)) {
-            const std::array peekConflicts{d.openStudio, talkLive, muteLive, systemAudioShortcut};
+            const std::array peekConflicts{d.openStudio, talkLive, muteLive, systemAudioShortcut, dictationShortcut};
             shortcutRow(t, 30, "Peek (Corner Peek and Card)", d.peek, peekConflicts);
-            const std::array openConflicts{d.peek, talkLive, muteLive, systemAudioShortcut};
+            const std::array openConflicts{d.peek, talkLive, muteLive, systemAudioShortcut, dictationShortcut};
             shortcutRow(t, 31, "Return to Studio", d.openStudio, openConflicts);
             if (voice) bui::propNote("Push-to-talk and mute shortcuts are under Microphone and Voice.");
             bui::propNote("Click a shortcut, then press the new key combination. Tap and release a modifier to use it "

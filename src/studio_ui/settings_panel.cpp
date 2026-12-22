@@ -336,6 +336,7 @@ void SettingsUi::shortcuts(TuningPanel& t) {
             conflicts.push_back(effectiveVoiceShortcut(voice->talkShortcut, false));
             conflicts.push_back(effectiveVoiceShortcut(voice->muteShortcut, false));
             conflicts.push_back(voice->systemAudioShortcut);
+            conflicts.push_back(voice->dictationShortcut);
         }
         w.desktopEdited |= shortcutSetting(t, static_cast<int>(i), studioActions[i], nullptr, d.studio[i], conflicts);
     }
@@ -349,11 +350,15 @@ void SettingsUi::shortcuts(TuningPanel& t) {
     const auto talkLive = voice ? effectiveVoiceShortcut(voice->talkShortcut, true) : Shortcut{};
     const auto muteLive = voice ? effectiveVoiceShortcut(voice->muteShortcut, true) : Shortcut{};
     const auto computer = voice ? voice->systemAudioShortcut : Shortcut{};
+    const auto dictation = voice ? voice->dictationShortcut : Shortcut{};
     bui::settingsSection("On your desktop", "These work in every app while she is live.");
-    const std::array peekConflicts{d.openStudio, talkLive, muteLive, computer};
+    const std::array peekConflicts{d.openStudio, talkLive, muteLive, computer, dictation};
     w.desktopEdited |= shortcutSetting(t, 30, "Peek", "Shows or hides the corner portrait or card.", d.peek, peekConflicts);
-    const std::array openConflicts{d.peek, talkLive, muteLive, computer};
+    const std::array openConflicts{d.peek, talkLive, muteLive, computer, dictation};
     w.desktopEdited |= shortcutSetting(t, 31, "Return to Studio", nullptr, d.openStudio, openConflicts);
+    if (voice)
+        w.voiceEdited |= shortcutSetting(t, 23, "Dictation shortcut", nullptr, voice->dictationShortcut,
+                                         t.voiceConflicts(3), true);
 #endif
     if (!voice) return;
     bui::settingsSection("Talking");
@@ -441,6 +446,12 @@ void SettingsUi::microphone(TuningPanel& t) {
                                        voice->speechModel != w.speechModelAtStart ? restartBadge : nullptr},
                                       &voice->speechModel, speechModels, 2);
 #ifdef _WIN32
+    bui::settingsSection("Dictation", "Types what you say into the app you're using. She doesn't hear it.");
+    w.voiceEdited |= shortcutSetting(t, 43, "Dictation shortcut", nullptr, voice->dictationShortcut, t.voiceConflicts(3), true);
+    static constexpr const char* dictationModes[]{"Hold", "Toggle"};
+    w.voiceEdited |= bui::settingSegments({"Shortcut mode", voice->dictationMode == 0
+                                               ? "Hold to talk. Your words are pasted when you let go."
+                                               : "Press once to start, again to paste."}, &voice->dictationMode, dictationModes, 2);
     bui::settingsSection("Computer audio", "Lets her hear what your computer is playing, such as a call, instead of your microphone.");
     static constexpr const char* systemAudioModes[]{"Hold", "Toggle"};
     w.voiceEdited |= shortcutSetting(t, 42, "Listen to computer audio", nullptr, voice->systemAudioShortcut, t.voiceConflicts(2), true);

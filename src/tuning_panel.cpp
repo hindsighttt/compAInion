@@ -34,9 +34,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <iostream>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
+#include <thread>
 #include <type_traits>
 #include <utility>
 
@@ -123,6 +125,23 @@ void writeVoiceControl(const std::filesystem::path& path, const auto& write) {
     out.close();
     if (!out) throw std::runtime_error("Could not save voice controls");
     std::filesystem::rename(temporary, path);
+}
+
+// The voice process reads the dictation files every 20 ms, and Windows cannot replace a file while it is open.
+bool replaceDictationFile(const std::filesystem::path& path, std::string_view line) {
+    auto temporary = path;
+    temporary += ".tmp";
+    std::ofstream out(temporary);
+    out << line << '\n';
+    out.close();
+    if (!out) return false;
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        std::error_code error;
+        std::filesystem::rename(temporary, path, error);
+        if (!error) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return false;
 }
 
 // The core-only GL loader omits these optional driver query tokens.
@@ -249,6 +268,105 @@ VoiceControls::VoiceControls(const std::filesystem::path& directory, std::filesy
             sameShortcut(effectiveVoiceShortcut(muteShortcut, true), systemAudioShortcut))
             systemAudioShortcut = {};
     }
+    std::ifstream dictation(directory / "dictation.cfg");
+    int mode;
+    Shortcut saved;
+    if (dictation >> mode >> saved.key >> saved.modifiers && (mode == 0 || mode == 1)) {
+        dictationMode = mode;
+        const auto taken = [&](Shortcut other) { return sameShortcut(other, saved); };
+        if (validDictationShortcut(saved) && !taken(systemAudioShortcut) &&
+            !taken(effectiveVoiceShortcut(talkShortcut, false)) && !taken(effectiveVoiceShortcut(talkShortcut, true)) &&
+            !taken(effectiveVoiceShortcut(muteShortcut, false)) && !taken(effectiveVoiceShortcut(muteShortcut, true)))
+            dictationShortcut = saved;
+    }
+    // Left over from an earlier session, this would offer a dictation that is gone.
+    std::error_code ignored;
+    std::filesystem::remove(directory / "dictation-available.txt", ignored);
+}
+
+VoiceControls::~VoiceControls() {
+    try {
+        if (dictating()) sendDictation("cancel");
+        const auto file = settingsFile.parent_path() / "dictation.txt";
+        for (const auto& command : dictationCommands_) {
+            replaceDictationFile(file, command);
+            if (command.ends_with("cancel")) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+    } catch (...) {
+    }
+}
+
+void VoiceControls::sendDictation(const char* command) {
+    dictationCommands_.push_back(std::to_string(dictationId_) + ' ' + command);
+}
+
+void VoiceControls::endDictation(const char* command, double now) {
+    sendDictation(command);
+    dictationQuietUntil_ = now + 0.3;
+}
+
+void VoiceControls::requestDictationCopy() const {
+    // From the clock, so it differs from a request left by an earlier run.
+    const auto id = std::chrono::system_clock::now().time_since_epoch().count();
+    if (!replaceDictationFile(settingsFile.parent_path() / "dictation-copy.txt", std::to_string(id)))
+        std::cerr << "Could not ask for the last dictation\n";
+}
+
+void VoiceControls::updateDictation([[maybe_unused]] bool blocked, [[maybe_unused]] double now) {
+#ifdef _WIN32
+    const Shortcut shortcut = blocked ? Shortcut{} : dictationShortcut;
+    const bool off = shortcut.key == GLFW_KEY_UNKNOWN;
+    dictationHotkey_.update(shortcut);
+    if (off || shortcut != previousDictationShortcut_ || dictationMode != previousDictationMode_) {
+        if (dictating()) endDictation("cancel", now);
+        dictationTrigger_ = {}; // A new one waits for the key to be released.
+        previousDictationShortcut_ = shortcut;
+        previousDictationMode_ = dictationMode;
+    }
+    const auto readMeter = [&] {
+        std::ifstream meter(settingsFile.parent_path() / "mic-level.txt");
+        std::uint64_t sample{};
+        float level{};
+        if (!(meter >> sample >> level) || sample == dictationMeter_) return;
+        dictationMeter_ = sample;
+        if (level >= 0.0f) dictationHeardAt_ = now;
+    };
+    if (!off) {
+        const bool modifierOnly = modifierForKey(shortcut.key) != 0;
+        const auto event = dictationTrigger_.update(
+            DesktopOverlay::globalShortcutDown(shortcut), modifierOnly && DesktopOverlay::otherKeyDown(shortcut),
+            modifierOnly, dictationMode == 1, now);
+        if (event == DictationEvent::Start) {
+            // Ids come from the clock: the voice process ignores one an earlier run left in the file.
+            const auto clock = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            dictationId_ = std::max(dictationId_ + 1, static_cast<std::uint64_t>(clock));
+            sendDictation("recording");
+            readMeter(); // Only levels published from here on count.
+            dictationHeardAt_ = now;
+        } else if (event == DictationEvent::Stop) {
+            endDictation("stop", now);
+        } else if (event == DictationEvent::Cancel) {
+            endDictation("cancel", now);
+        }
+    }
+    // The voice process publishes the microphone level all through a recording. Without it nothing is being
+    // recorded (not running, still loading, or no microphone), so stop rather than keep her muted.
+    if (dictating()) {
+        readMeter();
+        if (now - dictationHeardAt_ > 4.0) {
+            endDictation("cancel", now);
+            dictationTrigger_ = {};
+        }
+    }
+    // One command a frame. A cancel stays long enough to be read: the next recording would otherwise end the
+    // cancelled one as if it had been stopped, and paste it.
+    if (!dictationCommands_.empty() && now >= nextDictationWrite_ &&
+        replaceDictationFile(settingsFile.parent_path() / "dictation.txt", dictationCommands_.front())) {
+        if (dictationCommands_.front().ends_with("cancel")) nextDictationWrite_ = now + 0.05;
+        dictationCommands_.pop_front();
+    }
+#endif
 }
 
 void VoiceControls::setMcpEnabled(bool enabled) {
@@ -464,6 +582,9 @@ void VoiceControls::save() const {
     writeVoiceControl(settingsFile.parent_path() / "system-audio.cfg", [&](auto& out) {
         out << systemAudioMode << ' ' << systemAudioShortcut.key << ' ' << systemAudioShortcut.modifiers << '\n';
     });
+    writeVoiceControl(settingsFile.parent_path() / "dictation.cfg", [&](auto& out) {
+        out << dictationMode << ' ' << dictationShortcut.key << ' ' << dictationShortcut.modifiers << '\n';
+    });
     writeVoiceControl(settingsFile.parent_path() / "thinking-pose.txt", [&](auto& out) {
         out << (animateReplies ? "on" : "off") << '\n';
     });
@@ -485,6 +606,8 @@ void VoiceControls::applyCharacterVoice(const CharacterVoice& settings) {
 void VoiceControls::sampleStatus(double now) {
     if (now < nextStatusSample_) return;
     nextStatusSample_ = now + 0.04;
+    std::ifstream dictation(settingsFile.parent_path() / "dictation-available.txt");
+    if (int available{}; dictation >> available) dictationAvailable = available == 1;
     std::ifstream file(settingsFile.parent_path() / "status.txt");
     std::string state;
     if (std::getline(file, state) && !state.empty()) status_ = std::move(state);
@@ -775,6 +898,8 @@ bool TuningPanel::recordShortcut(int id, const char* label, Shortcut& binding, s
     recordingShortcut_ = editingShortcut_ = false;
     if (std::ranges::any_of(conflicts, [&](Shortcut other) { return sameShortcut(chord, other); })) {
         status_ = "That shortcut is already in use.";
+    } else if (frame_.voice && &binding == &frame_.voice->dictationShortcut && !validDictationShortcut(chord)) {
+        status_ = "Use a function key, a single Ctrl, Shift or Alt, or a combination with Ctrl or Alt.";
     } else if (!validShortcut(chord, optional)) {
         status_ = "That key can't be used as a shortcut.";
     } else if (binding != chord) {
@@ -797,6 +922,7 @@ std::vector<Shortcut> TuningPanel::voiceConflicts(int which) const {
         conflicts.push_back(effectiveVoiceShortcut(voice->talkShortcut, true));
     }
     if (which != 2) conflicts.push_back(voice->systemAudioShortcut);
+    if (which != 3) conflicts.push_back(voice->dictationShortcut);
 #ifdef _WIN32
     conflicts.push_back(desktopPresentation_.peek);
     conflicts.push_back(desktopPresentation_.openStudio);

@@ -7,6 +7,7 @@
 #endif
 #ifdef _WIN32
 #include "desktop_overlay.hpp"
+#include "dictation_shortcut.hpp"
 #include "speech_stream.hpp"
 #include "remote_view.hpp"
 #include "app_ducking.hpp"
@@ -565,6 +566,74 @@ void verifyTranscript() {
     if (draw("\xC3\xA9t\xC3\xA9").pixels == draw("ete").pixels) fail("accented letters were not drawn");
     std::cout << "Live transcript wrapped to " << full.lines << " lines at " << full.width << 'x' << full.height << " px\n";
 }
+// Checks when the dictation shortcut starts, keeps and drops a recording, and which shortcuts it accepts.
+void verifyDictation() {
+    using waifu::DictationEvent;
+    using waifu::Shortcut;
+    auto check = [](bool passed, const char* message) {
+        if (!passed) throw std::runtime_error(std::string("Dictation check: ") + message);
+    };
+    const auto step = [&](waifu::DictationTrigger& trigger, bool down, bool otherKey, bool modifierOnly, bool toggle,
+                          double now, DictationEvent expected, const char* message) {
+        check(trigger.update(down, otherKey, modifierOnly, toggle, now) == expected, message);
+    };
+    using enum DictationEvent;
+    {
+        waifu::DictationTrigger hold;
+        step(hold, false, false, false, false, -1.0, None, "an idle key did something");
+        step(hold, true, false, false, false, 0.0, Start, "Hold did not start");
+        step(hold, false, false, false, false, 0.2, Cancel, "a short hold was not cancelled");
+        step(hold, true, false, false, false, 1.0, Start, "Hold did not start again");
+        step(hold, false, false, false, false, 1.5, Stop, "Hold did not stop on release");
+        check(!hold.recording(), "Hold kept recording");
+    }
+    {
+        waifu::DictationTrigger toggle;
+        step(toggle, false, false, false, true, -1.0, None, "an idle key did something");
+        step(toggle, true, false, false, true, 0.0, Start, "Toggle did not start");
+        step(toggle, false, false, false, true, 0.1, None, "Toggle stopped on release");
+        check(toggle.recording(), "Toggle did not keep recording");
+        step(toggle, true, false, false, true, 1.0, Stop, "Toggle did not stop on the next press");
+    }
+    {
+        waifu::DictationTrigger chord;
+        step(chord, false, false, true, false, -1.0, None, "an idle modifier did something");
+        step(chord, true, false, true, false, 0.0, Start, "a lone modifier did not start");
+        step(chord, true, true, true, false, 0.5, Cancel, "another key did not cancel a lone modifier");
+        step(chord, true, false, true, false, 0.6, None, "it restarted while the modifier was held");
+        step(chord, false, true, true, false, 0.7, None, "it restarted while the other key was held");
+        step(chord, true, false, true, false, 0.8, None, "it restarted before every key was released");
+        step(chord, false, false, true, false, 0.9, None, "releasing after a cancel did something");
+        step(chord, true, false, true, false, 1.0, Start, "a lone modifier did not work again");
+        step(chord, false, false, true, false, 2.0, Stop, "a lone modifier did not stop");
+    }
+    {
+        // Dictating with a tapped Right Ctrl, then copying something with it, must not paste.
+        waifu::DictationTrigger chord;
+        step(chord, false, false, true, true, -1.0, None, "an idle modifier did something");
+        step(chord, true, false, true, true, 0.0, Start, "a toggled modifier did not start");
+        step(chord, false, false, true, true, 0.1, None, "a toggled modifier stopped on release");
+        step(chord, false, true, true, true, 0.5, None, "typing stopped a toggled recording");
+        step(chord, false, false, true, true, 0.6, None, "typing stopped a toggled recording");
+        step(chord, true, false, true, true, 1.0, None, "a modifier stopped before it was known to be alone");
+        step(chord, true, true, true, true, 1.1, None, "a shortcut of the other app stopped a toggled recording");
+        step(chord, false, false, true, true, 1.2, None, "a shortcut of the other app stopped a toggled recording");
+        step(chord, true, false, true, true, 2.0, None, "a modifier stopped before it was released");
+        step(chord, false, false, true, true, 2.1, Stop, "a toggled modifier did not stop");
+    }
+    for (const bool toggle : {false, true}) {
+        waifu::DictationTrigger held;
+        step(held, true, false, false, toggle, 0.0, None, "a key already held started a recording");
+        check(!held.recording(), "a key already held started a recording");
+    }
+    const auto valid = [](int key, int modifiers = 0) { return waifu::validDictationShortcut(Shortcut{key, modifiers}); };
+    check(valid(GLFW_KEY_UNKNOWN) && valid(GLFW_KEY_RIGHT_CONTROL) && valid(GLFW_KEY_F8) &&
+              valid(GLFW_KEY_D, GLFW_MOD_CONTROL | GLFW_MOD_ALT) && valid(GLFW_KEY_PAUSE),
+          "a usable shortcut was rejected");
+    check(!valid(GLFW_KEY_D) && !valid(GLFW_KEY_D, GLFW_MOD_SHIFT) && !valid(GLFW_KEY_SPACE) && !valid(GLFW_KEY_ENTER),
+          "a typing key was accepted");
+    std::cout << "Dictation shortcut rules hold\n";
+}
 #endif
 
 void verifyRendering(GLFWwindow* window, waifu::Renderer& renderer, waifu::Avatar& avatar, const Camera& camera,
@@ -636,6 +705,7 @@ void verifyRendering(GLFWwindow* window, waifu::Renderer& renderer, waifu::Avata
         }
         verifyThoughtBubble(window);
         verifyTranscript();
+        verifyDictation();
 #endif
         if (glGetError() != GL_NO_ERROR) throw std::runtime_error("Live smoke test failed with an OpenGL error");
         std::cout << "Live overlay rendered " << modelPixels << " opaque model pixels and " << clearPixels
@@ -1218,6 +1288,8 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
     double previous = glfwGetTime();
     while (!glfwWindowShouldClose(handle)) {
         glfwPollEvents();
+        // Before Live waits for its next frame, so a press or release is not left behind.
+        if (voice) voice->updateDictation(!live && tuning.recordingShortcut(), glfwGetTime());
 #ifdef _WIN32
         if (live) {
             switch (overlay.takeAction()) {
@@ -1231,7 +1303,9 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         if (microphoneOverlay) {
             try {
                 microphoneOverlay->update(
-                    glfwGetTime(), voice->microphoneOverlay && (!voice->muteMicrophone || voice->systemAudioActive()),
+                    glfwGetTime(),
+                    voice->microphoneOverlay &&
+                        (!voice->muteMicrophone || voice->systemAudioActive() || voice->dictating()),
                     handle);
             } catch (const std::exception& error) {
                 std::cerr << "Microphone overlay: " << error.what() << '\n';
@@ -1437,7 +1511,9 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         const float elapsed = static_cast<float>(now - previous);
 #ifdef _WIN32
         if (speech) {
-            if (voice) speech->setVolume(voice->muteVoice ? 0.0f : static_cast<float>(voice->volume) / 100.0f);
+            // Her reply carries on silently while the user dictates.
+            if (voice) speech->setVolume(voice->muteVoice || voice->dictationQuiet(now)
+                                             ? 0.0f : static_cast<float>(voice->volume) / 100.0f);
             if (voice && voice->takeTalkStarted()) speech->interrupt();
             speech->poll();
             if (voice && voice->duckApps && !ducker) ducker.emplace(voice->settingsFile.parent_path() / "duck-recovery.txt");

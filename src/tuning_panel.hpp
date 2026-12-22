@@ -2,11 +2,13 @@
 
 #include "character_profile.hpp"
 #include "desktop_overlay.hpp"
+#include "dictation_shortcut.hpp"
 #include "studio_ui/bui.hpp"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <optional>
 #include <span>
@@ -37,6 +39,7 @@ enum class RenderView;
 
 struct VoiceControls : CharacterVoice {
     explicit VoiceControls(const std::filesystem::path& directory, std::filesystem::path permissionFile = {});
+    ~VoiceControls(); // Ends a dictation that is still recording.
     void save() const;
     // Takes over the character's own settings. The shared ones keep their current values.
     void applyCharacterVoice(const CharacterVoice& settings);
@@ -119,6 +122,16 @@ struct VoiceControls : CharacterVoice {
     int systemAudioMode = 0;
     Shortcut systemAudioShortcut{GLFW_KEY_UNKNOWN, 0};
     [[nodiscard]] bool systemAudioActive() const { return systemAudioActive_; }
+    // Dictation types what the user says into the app in front. 0 = Hold, 1 = Toggle. Saved in dictation.cfg.
+    int dictationMode = 0;
+    Shortcut dictationShortcut{GLFW_KEY_UNKNOWN, 0};
+    // Called every frame. blocked: a shortcut is being recorded, so the current one is off.
+    void updateDictation(bool blocked, double now);
+    [[nodiscard]] bool dictating() const { return dictationTrigger_.recording(); }
+    // She is silent while the user dictates and just after.
+    [[nodiscard]] bool dictationQuiet(double now) const { return dictating() || now < dictationQuietUntil_; }
+    void requestDictationCopy() const;
+    bool dictationAvailable = false; // There is a last dictation to copy.
     // Lets Cissia check the cursor and look at the screen or a window when asked. Off unless turned on.
     bool screenAccess = false;
     // Lets Cissia read the clipboard (text, images, copied files) when asked. Off unless turned on.
@@ -137,6 +150,20 @@ struct VoiceControls : CharacterVoice {
     void sendMessage(std::string_view text) const;
 
 private:
+    void sendDictation(const char* command);
+    void endDictation(const char* command, double now);
+    DictationTrigger dictationTrigger_;
+#ifdef _WIN32
+    ReservedHotkey dictationHotkey_;
+#endif
+    Shortcut previousDictationShortcut_;
+    int previousDictationMode_ = 0;
+    std::uint64_t dictationId_ = 0;
+    std::deque<std::string> dictationCommands_; // Not written to dictation.txt yet.
+    double nextDictationWrite_ = 0.0;
+    double dictationQuietUntil_ = 0.0;
+    std::uint64_t dictationMeter_ = 0; // The last microphone level seen while dictating, and when.
+    double dictationHeardAt_ = 0.0;
     bool talkActive_ = false;
     bool systemAudioActive_ = false;
     bool publishedTalk_ = false;
@@ -246,6 +273,7 @@ public:
     [[nodiscard]] bool wantsMouse() const;
     [[nodiscard]] bool wantsKeyboard() const;
     [[nodiscard]] bool shortcutInputBlocked() const;
+    [[nodiscard]] bool recordingShortcut() const { return editingShortcut_; }
     bool captureShortcutKey(int key, int action, int modifiers);
     [[nodiscard]] StudioRect viewport() const { return viewport_; }
     bool takeFrameRequest() { return std::exchange(frameRequested_, false); }
@@ -304,7 +332,8 @@ private:
     bool recordShortcut(int id, const char* label, Shortcut& binding, std::span<const Shortcut> conflicts, bool optional,
                         bool clicked);
     static std::string bindingText(Shortcut binding);
-    // Bindings that voice shortcut `which` can't use: 0 mute voice, 1 push to talk, 2 computer audio.
+    // Bindings that voice shortcut `which` can't use: 0 mute voice, 1 push to talk, 2 computer audio,
+    // 3 dictation.
     [[nodiscard]] std::vector<Shortcut> voiceConflicts(int which) const;
     void loadSystemPromptDraft();
     void saveSystemPromptDraft();

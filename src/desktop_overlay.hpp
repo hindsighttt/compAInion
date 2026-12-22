@@ -13,6 +13,21 @@ struct GLFWwindow;
 
 namespace waifu {
 
+// Keeps the shortcut's key from also reaching the app in front. Belongs to the thread that calls update.
+class ReservedHotkey {
+public:
+    ReservedHotkey() = default;
+    ~ReservedHotkey();
+    ReservedHotkey(const ReservedHotkey&) = delete;
+    ReservedHotkey& operator=(const ReservedHotkey&) = delete;
+    void update(Shortcut shortcut); // Unknown releases it
+
+private:
+    Shortcut shortcut_;
+    void* layout_{};
+    bool registered_{};
+};
+
 enum class PeekActivation { ToggleShortcut = 0, HoldAndHover = 1, HoldShortcut = 2 };
 
 struct ThoughtBubbleSettings {
@@ -166,6 +181,8 @@ public:
     // Limits the offset to spots that keep the whole bubble inside an overlay with this portrait size.
     static void clampThoughtOffset(ThoughtBubbleSettings& settings, int portraitSize);
     [[nodiscard]] static bool globalShortcutDown(Shortcut shortcut);
+    // A key or mouse button that is not part of the shortcut is down.
+    [[nodiscard]] static bool otherKeyDown(Shortcut shortcut);
 
 private:
     struct Impl;

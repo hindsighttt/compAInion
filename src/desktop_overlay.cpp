@@ -33,6 +33,7 @@ namespace {
 constexpr wchar_t windowClass[] = L"WaifuAI.DesktopOverlay";
 constexpr UINT trayMessage = WM_APP + 1;
 constexpr int peekHotkeyId = 1;
+constexpr int dictationHotkeyId = 2;
 // The microphone meter never takes the mouse.
 constexpr DWORD overlayStyles = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW |
                                 WS_EX_NOACTIVATE | WS_EX_TOPMOST;
@@ -72,6 +73,19 @@ int virtualKey(int key, HKL layout) {
         const auto windowsScan = (scan & 0x100) ? 0xE000 | (scan & 0xFF) : scan;
         return static_cast<int>(MapVirtualKeyExW(windowsScan, MAPVK_VSC_TO_VK_EX, layout));
     }
+}
+
+// Lone modifiers and keys this layout lacks are left alone. A null window posts WM_HOTKEY to the thread.
+bool registerShortcut(HWND window, int id, Shortcut shortcut, HKL layout) {
+    const auto [key, modifiers] = shortcut;
+    if (modifierForKey(key)) return false;
+    const int vk = virtualKey(key, layout);
+    if (!vk) return false;
+    UINT flags = MOD_NOREPEAT;
+    if (modifiers & GLFW_MOD_CONTROL) flags |= MOD_CONTROL;
+    if (modifiers & GLFW_MOD_SHIFT) flags |= MOD_SHIFT;
+    if (modifiers & GLFW_MOD_ALT) flags |= MOD_ALT;
+    return RegisterHotKey(window, id, flags, static_cast<UINT>(vk)) != FALSE;
 }
 
 std::wstring wideShortcutName(Shortcut shortcut) {
@@ -581,16 +595,9 @@ struct DesktopOverlay::Impl {
         if (peekHotkeyLayout == layout) return;
         unregisterPeekHotkey();
         peekHotkeyLayout = layout;
-        const auto [key, modifiers] = presentation.peek;
         // Keep plain typing and standalone modifiers available to the focused app.
-        if ((modifiers & (GLFW_MOD_CONTROL | GLFW_MOD_ALT)) == 0 || modifierForKey(key)) return;
-        const int vk = virtualKey(key, layout);
-        if (!vk) return;
-        UINT flags = MOD_NOREPEAT;
-        if (modifiers & GLFW_MOD_CONTROL) flags |= MOD_CONTROL;
-        if (modifiers & GLFW_MOD_SHIFT) flags |= MOD_SHIFT;
-        if (modifiers & GLFW_MOD_ALT) flags |= MOD_ALT;
-        peekHotkeyRegistered = RegisterHotKey(window, peekHotkeyId, flags, static_cast<UINT>(vk)) != FALSE;
+        if ((presentation.peek.modifiers & (GLFW_MOD_CONTROL | GLFW_MOD_ALT)) == 0) return;
+        peekHotkeyRegistered = registerShortcut(window, peekHotkeyId, presentation.peek, layout);
     }
 
     void pollPeekShortcut() {
@@ -1281,6 +1288,32 @@ bool DesktopOverlay::globalShortcutDown(Shortcut shortcut) {
         const int vk = virtualKey(key, layout);
         return vk != 0 && down(vk);
     });
+}
+
+bool DesktopOverlay::otherKeyDown(Shortcut shortcut) {
+    const int own = virtualKey(shortcut.key, foregroundKeyboardLayout());
+    for (int vk = VK_LBUTTON; vk < 0xFF; ++vk) {
+        // The either-side codes repeat the left and right ones below. Some input method keys never report release.
+        if (vk == own || (vk >= VK_SHIFT && vk <= VK_MENU) || (vk >= 0xF0 && vk <= 0xF5) || vk == VK_PACKET) continue;
+        if (vk >= VK_LSHIFT && vk <= VK_RMENU) {
+            constexpr int modifiers[]{GLFW_MOD_SHIFT, GLFW_MOD_CONTROL, GLFW_MOD_ALT};
+            if (shortcut.modifiers & modifiers[(vk - VK_LSHIFT) / 2]) continue;
+        }
+        if (down(vk)) return true;
+    }
+    return false;
+}
+
+ReservedHotkey::~ReservedHotkey() { update({}); }
+
+void ReservedHotkey::update(Shortcut shortcut) {
+    // Follows the layout of the app in front, like the Peek shortcut.
+    const HKL layout = shortcut.key == GLFW_KEY_UNKNOWN ? nullptr : foregroundKeyboardLayout();
+    if (shortcut == shortcut_ && layout == layout_) return;
+    if (std::exchange(registered_, false)) UnregisterHotKey(nullptr, dictationHotkeyId);
+    shortcut_ = shortcut;
+    layout_ = layout;
+    if (shortcut.key != GLFW_KEY_UNKNOWN) registered_ = registerShortcut(nullptr, dictationHotkeyId, shortcut, layout);
 }
 
 struct MicrophoneOverlay::Impl {
