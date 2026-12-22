@@ -49,7 +49,7 @@ declare(advapi32, "GetTokenInformation", wintypes.BOOL, wintypes.HANDLE, ctypes.
         wintypes.DWORD, ctypes.POINTER(wintypes.DWORD))
 
 CF_UNICODETEXT = 13
-GMEM_MOVEABLE = 2
+GMEM_MOVEABLE, GMEM_ZEROINIT = 2, 0x40
 HWND_MESSAGE = wintypes.HWND(-3)
 SNAPSHOT_LIMIT = 64 * 1024 * 1024
 # Bitmap, metafile, palette, enhanced metafile, owner-drawn and GDI-object formats are not plain memory blocks.
@@ -57,6 +57,7 @@ HANDLE_FORMATS = {2, 3, 9, 14, *range(0x80, 0x8F), *range(0x300, 0x400)}
 # Keep dictated text out of clipboard history, cloud sync and clipboard managers.
 PRIVATE_FORMATS = tuple(user32.RegisterClipboardFormatW(name) for name in (
     "ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"))
+HISTORY_FORMATS = PRIVATE_FORMATS[1:]
 DESKTOP_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
 VK_SHIFT, VK_CONTROL, VK_MENU, VK_V, VK_LWIN, VK_RWIN = 0x10, 0x11, 0x12, 0x56, 0x5B, 0x5C
 INPUT_KEYBOARD, KEYEVENTF_KEYUP = 1, 2
@@ -126,10 +127,16 @@ class WindowsClipboard:
                     continue
                 handle = user32.GetClipboardData(current)
                 if not handle:
+                    # A password manager's "leave this alone" marker can be listed with no data behind it.
+                    if current == PRIVATE_FORMATS[0]:
+                        saved.append((current, b""))
                     continue
                 size = kernel32.GlobalSize(handle)
                 if total + size > SNAPSHOT_LIMIT:
                     return None
+                if not size:  # It cannot be locked, but being there can matter: password managers mark secrets so.
+                    saved.append((current, b""))
+                    continue
                 pointer = kernel32.GlobalLock(handle)
                 if not pointer:
                     continue
@@ -159,9 +166,15 @@ class WindowsClipboard:
                 return
             for number, data in saved:
                 self._put(number, data)
+            if saved:
+                # This was recorded when the user first copied it. Recording it again could put something its owner
+                # kept out of history into it, and into cloud sync.
+                for number in set(HISTORY_FORMATS) - {number for number, _ in saved}:
+                    self._put(number, bytes(4))
 
     def _put(self, number, data):
-        handle = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))
+        # An empty block cannot be locked, so an empty format gets one zero byte.
+        handle = kernel32.GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, max(len(data), 1))
         if not handle:
             return False
         pointer = kernel32.GlobalLock(handle)

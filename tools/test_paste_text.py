@@ -1,7 +1,10 @@
+import ctypes
 import time
 import unittest
+from unittest.mock import patch
 
-from paste_text import Outcome, Paster
+import paste_text
+from paste_text import CF_UNICODETEXT, PRIVATE_FORMATS, Outcome, Paster, WindowsClipboard
 
 OLD = [(13, b"o\x00l\x00d\x00\x00\x00")]
 
@@ -53,6 +56,123 @@ class AlwaysHeld(FakeKeyboard):
 
 def settle():
     time.sleep(0.2)  # Well past the 50 ms restore delay.
+
+
+class FakeWindows:
+    """Stands in for user32 and kernel32 under WindowsClipboard. The real clipboard is never touched."""
+
+    def __init__(self, **held):
+        self.blocks = []  # A handle is its position here, plus one.
+        self.data = {}
+        self.number = 1
+        for number, data in held.items():
+            self.data[int(number[1:])] = None if data is None else self._store(data)  # None: listed without data.
+
+    def _store(self, data):
+        self.blocks.append(ctypes.create_string_buffer(data, len(data)))
+        return len(self.blocks)
+
+    def read(self, number):
+        return self.blocks[self.data[number] - 1].raw
+
+    def CreateWindowExW(self, *arguments):
+        return 1
+
+    def DestroyWindow(self, window):
+        return True
+
+    def OpenClipboard(self, window):
+        return True
+
+    def CloseClipboard(self):
+        return True
+
+    def EmptyClipboard(self):
+        self.data = {}
+        self.number += 1
+        return True
+
+    def GetClipboardSequenceNumber(self):
+        return self.number
+
+    def EnumClipboardFormats(self, current):
+        formats = list(self.data)
+        position = formats.index(current) + 1 if current else 0
+        return formats[position] if position < len(formats) else 0
+
+    def GetClipboardData(self, number):
+        return self.data[number]
+
+    def SetClipboardData(self, number, handle):
+        self.data[number] = handle
+        return handle
+
+    def GlobalAlloc(self, flags, size):
+        return self._store(bytes(size))
+
+    def GlobalSize(self, handle):
+        return len(self.blocks[handle - 1])
+
+    def GlobalLock(self, handle):
+        block = self.blocks[handle - 1]
+        return ctypes.addressof(block) if len(block) else None  # Windows cannot lock an empty block.
+
+    def GlobalUnlock(self, handle):
+        return True
+
+    def GlobalFree(self, handle):
+        return None
+
+
+HISTORY, CLOUD = PRIVATE_FORMATS[1:]
+MONITOR = PRIVATE_FORMATS[0]
+MARKER = 0xC123  # A registered format that holds nothing, such as a password manager's exclusion marker.
+TEXT = b"o\x00l\x00d\x00\x00\x00"
+
+
+class WindowsClipboardTests(unittest.TestCase):
+    def fake(self, held):
+        windows = FakeWindows(**{f"f{number}": data for number, data in held})
+        for name in ("user32", "kernel32"):
+            replacement = patch.object(paste_text, name, windows)
+            replacement.start()
+            self.addCleanup(replacement.stop)
+        return windows
+
+    def round_trip(self, held):
+        windows = self.fake(held)
+        clipboard = WindowsClipboard()
+        saved = clipboard.snapshot()
+        clipboard.write_text("dictated", private=True)
+        clipboard.restore(saved)
+        return windows, saved
+
+    def test_empty_format_survives_a_restore(self):
+        windows, saved = self.round_trip([(CF_UNICODETEXT, TEXT), (MARKER, b"")])
+        self.assertEqual(saved, [(CF_UNICODETEXT, TEXT), (MARKER, b"")])
+        self.assertEqual(windows.read(MARKER), b"\x00")
+        self.assertEqual(windows.read(CF_UNICODETEXT), TEXT)
+
+    def test_exclusion_marker_without_data_survives_a_restore(self):
+        other = 0xC124  # Any other format without data is one its owner could not render.
+        windows, saved = self.round_trip([(CF_UNICODETEXT, TEXT), (MONITOR, None), (other, None)])
+        self.assertEqual(saved, [(CF_UNICODETEXT, TEXT), (MONITOR, b"")])
+        self.assertEqual(windows.read(MONITOR), b"\x00")
+        self.assertNotIn(other, windows.data)
+
+    def test_restored_content_stays_out_of_history_and_the_cloud(self):
+        windows, _ = self.round_trip([(CF_UNICODETEXT, TEXT)])
+        self.assertEqual((windows.read(HISTORY), windows.read(CLOUD)), (bytes(4), bytes(4)))
+        self.assertNotIn(MONITOR, windows.data)
+
+    def test_history_choice_already_on_the_clipboard_is_kept(self):
+        allowed = (1).to_bytes(4, "little")
+        windows, _ = self.round_trip([(CF_UNICODETEXT, TEXT), (HISTORY, allowed)])
+        self.assertEqual((windows.read(HISTORY), windows.read(CLOUD)), (allowed, bytes(4)))
+
+    def test_empty_clipboard_is_restored_empty(self):
+        windows, _ = self.round_trip([])
+        self.assertEqual(windows.data, {})
 
 
 class PasterTests(unittest.TestCase):
