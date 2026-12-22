@@ -23,6 +23,9 @@ CLOSE_SECONDS = 2.2
 COPIED = "Nothing to paste into. Your words are copied, press Ctrl+V."
 BLOCKED = "Couldn't paste here. Your words are copied, press Ctrl+V."
 MICROPHONE = "Microphone unavailable."
+PASTE_FAILED = "Couldn't paste. Right-click the tray icon to copy your words."
+FAILED = "Dictation failed."
+COPY_FAILED = "Couldn't copy your words. Try again."
 COPY_LAST = object()  # A job for the delivery thread, which alone touches the clipboard.
 
 
@@ -230,8 +233,11 @@ class Dictation:
                     self._type(job)
             except Exception as error:  # The message could quote the words, so only its type is printed.
                 print(f"Dictation failed: {type(error).__name__}", file=sys.stderr, flush=True)
-                if self._live:
-                    self._live.clear()
+                self._notice(COPY_FAILED if job is COPY_LAST else FAILED)
+
+    def _notice(self, text):
+        if self._live:
+            self._live.notice(text)
 
     def _copy_last(self):
         with self._pasting:
@@ -240,6 +246,7 @@ class Dictation:
                     self.paster.copy(self._last)
                 except (OSError, ValueError) as error:
                     print(f"Could not copy the last dictation: {error}", file=sys.stderr, flush=True)
+                    self._notice(COPY_FAILED)
 
     def _type(self, audio):
         text = decode_long(self._decode, audio)
@@ -254,10 +261,9 @@ class Dictation:
             self._set_available(True)
             try:
                 outcome = self.paster.paste(text)
-            except (OSError, ValueError) as error:  # The words are not on the clipboard, so no notice says so.
+            except (OSError, ValueError) as error:  # The words are not on the clipboard, only kept here.
                 print(f"Could not paste the dictation: {error}", file=sys.stderr, flush=True)
-                if self._live:
-                    self._live.clear()
+                self._notice(PASTE_FAILED)
                 return
             if not self._live:
                 return

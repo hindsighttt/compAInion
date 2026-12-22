@@ -10,7 +10,7 @@ from unittest.mock import patch
 import numpy as np
 
 import dictation
-from dictation import BLOCKED, COPIED, MICROPHONE, Dictation
+from dictation import BLOCKED, COPIED, COPY_FAILED, FAILED, MICROPHONE, PASTE_FAILED, Dictation
 from live_transcript import RATE, LiveTranscript, transcript_file
 from paste_text import Outcome
 from speech_to_text import split_long_audio
@@ -52,7 +52,7 @@ class FakePaster:
     def __init__(self):
         self.pasted, self.copied = [], []
         self.outcome = Outcome.PASTED
-        self.error = None
+        self.error = self.copy_error = None
 
     def paste(self, text):
         if self.error:
@@ -61,6 +61,8 @@ class FakePaster:
         return self.outcome
 
     def copy(self, text):
+        if self.copy_error:
+            raise self.copy_error
         self.copied.append(text)
 
 
@@ -277,15 +279,33 @@ class DictationTest(unittest.TestCase):
         self.write("dictation-copy.txt", "1")
         wait_for(lambda: self.paster.copied == ["hello"])
 
-    def test_busy_clipboard_keeps_last_without_a_notice(self):
-        self.paster.error = ValueError("The clipboard is busy.")
+    def notices(self):
+        return [call[1] for call in self.live.calls if call[0] == "notice"]
+
+    def test_failed_clipboard_says_where_the_words_are(self):
         self.start()
-        self.dictate(1)
-        wait_for(lambda: "busy" in self.errors.getvalue())
+        for ident, error in enumerate((ValueError("The clipboard is busy."), OSError("Could not write")), 1):
+            with self.subTest(error=type(error).__name__):
+                self.paster.error = error
+                self.dictate(ident)
+                wait_for(lambda: self.notices() == [PASTE_FAILED] * ident)
+        self.assertEqual(self.available(), "1")
         self.write("dictation-copy.txt", "1")
         wait_for(lambda: self.paster.copied == ["hello"])
         self.assertNotIn("hello", self.errors.getvalue())
-        self.assertNotIn("notice", [call[0] for call in self.live.calls])
+
+    def test_failed_copy_shows_notice(self):
+        self.start()
+        self.dictate(1)
+        wait_for(lambda: self.paster.pasted)
+        errors = (ValueError("The clipboard is busy."), OSError("Could not write"), RuntimeError("secret words"))
+        for ident, error in enumerate(errors, 1):
+            with self.subTest(error=type(error).__name__):
+                self.paster.copy_error = error
+                self.write("dictation-copy.txt", str(ident))
+                wait_for(lambda: self.notices() == [COPY_FAILED] * ident)
+        self.assertNotIn("hello", self.errors.getvalue())
+        self.assertNotIn("secret words", self.errors.getvalue())
 
     def test_failed_decode_keeps_working(self):
         answers = iter([RuntimeError("secret words"), "hello"])
@@ -300,6 +320,7 @@ class DictationTest(unittest.TestCase):
         self.dictate(1)
         self.dictate(2)
         wait_for(lambda: self.paster.pasted == ["hello"])
+        self.assertEqual(self.notices(), [FAILED])
         self.assertNotIn("secret words", self.errors.getvalue())
 
     def test_microphone_error_shows_notice(self):
