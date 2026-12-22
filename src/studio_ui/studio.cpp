@@ -10,6 +10,7 @@
 #include "render_settings.hpp"
 #include "render_settings_fields.hpp"
 #include "renderer.hpp"
+#include "settings_panel.hpp"
 #ifdef _WIN32
 #include "desktop_overlay.hpp"
 #ifndef NOMINMAX
@@ -64,6 +65,7 @@ struct TabInfo {
     std::uint32_t tint;
     bool groupEnd;
 };
+static_assert(TabDesktop == SettingsUi::desktopTab);
 constexpr TabInfo tabs[]{
     {"Render", Icon::Render, theme::iconScene, false},
     {"Lighting", Icon::Sun, theme::iconFolder, false},
@@ -426,51 +428,13 @@ struct StudioUi {
     }
 
     // ----- Shortcut recording -------------------------------------------------------------------------
-    static bool shortcutRowClicked;
-
     // One shortcut row. Click it, press the new combination, and it is applied if it is valid and unused.
     static bool shortcutRow(TuningPanel& t, int id, const char* label, Shortcut& binding,
-                            std::span<const Shortcut> conflicts, bool optional = false, bool live = false) {
-        bool changed = false;
-        const bool recording = t.recordingId_ == id;
-        std::string text;
-        if (recording) {
-            text = "Press a key or chord...";
-        } else {
-            text = shortcutName(effectiveVoiceShortcut(binding, false));
-            if (binding.modifiers == legacyVoiceModifiers && binding.key != GLFW_KEY_UNKNOWN)
-                text += " / " + shortcutName(effectiveVoiceShortcut(binding, true)) + " in Live";
-        }
-        (void)live;
+                            std::span<const Shortcut> conflicts, bool optional = false) {
+        const std::string text = t.recordingId_ == id ? "Press a key or chord..." : TuningPanel::bindingText(binding);
         ImGui::PushID(id + 1000);
-        if (bui::propShortcut(label, text.c_str(), recording)) {
-            shortcutRowClicked = true;
-            if (recording) {
-                t.recordingId_ = -1;
-                t.recordingShortcut_ = t.editingShortcut_ = false;
-            } else {
-                t.recordingId_ = id;
-                t.recordingShortcut_ = t.editingShortcut_ = true;
-                t.recordedShortcut_.reset();
-                t.modifierCandidate_.reset();
-            }
-        }
-        if (t.recordingId_ == id) {
-            t.shortcutEditorDrawn_ = true;
-            if (t.recordedShortcut_) {
-                const Shortcut chord = *std::exchange(t.recordedShortcut_, std::nullopt);
-                t.recordingId_ = -1;
-                t.recordingShortcut_ = t.editingShortcut_ = false;
-                const bool duplicate = std::ranges::any_of(conflicts, [&](Shortcut other) { return sameShortcut(chord, other); });
-                if (duplicate) t.status_ = "That shortcut is already in use.";
-                else if (!validShortcut(chord, optional)) t.status_ = "That key can't be used as a shortcut.";
-                else if (binding != chord) {
-                    binding = chord;
-                    changed = true;
-                    t.status_ = std::string(label) + " set to " + shortcutName(chord);
-                }
-            }
-        }
+        const bool clicked = bui::propShortcut(label, text.c_str(), t.recordingId_ == id);
+        bool changed = t.recordShortcut(id, label, binding, conflicts, optional, clicked);
         if (optional && binding.key != GLFW_KEY_UNKNOWN && t.recordingId_ != id) {
             int pressed = -1;
             ImGui::PushID("clear");
@@ -482,25 +446,6 @@ struct StudioUi {
         }
         ImGui::PopID();
         return changed;
-    }
-
-    static std::vector<Shortcut> voiceConflicts(const TuningPanel& t, int which) {
-        const auto* voice = t.frame_.voice;
-        std::vector<Shortcut> conflicts(t.desktopPresentation_.studio.begin(), t.desktopPresentation_.studio.end());
-        if (which != 0) {
-            conflicts.push_back(effectiveVoiceShortcut(voice->muteShortcut, false));
-            conflicts.push_back(effectiveVoiceShortcut(voice->muteShortcut, true));
-        }
-        if (which != 1) {
-            conflicts.push_back(effectiveVoiceShortcut(voice->talkShortcut, false));
-            conflicts.push_back(effectiveVoiceShortcut(voice->talkShortcut, true));
-        }
-        if (which != 2) conflicts.push_back(voice->systemAudioShortcut);
-#ifdef _WIN32
-        conflicts.push_back(t.desktopPresentation_.peek);
-        conflicts.push_back(t.desktopPresentation_.openStudio);
-#endif
-        return conflicts;
     }
 
     // ----- Properties tabs ---------------------------------------------------------------------------
@@ -530,7 +475,9 @@ struct StudioUi {
                 if (pressed == 0) requestSave(t);
                 if (pressed == 1) requestReload(t);
                 if (pressed == 2) {
+                    const bool vsync = s.vsync;
                     s = RenderSettings{};
+                    s.vsync = vsync;
                     *t.frame_.view = RenderView::Final;
                     t.status_ = "Restored defaults";
                 }
@@ -784,7 +731,7 @@ struct StudioUi {
         if (bui::beginPanel("Playback", true)) {
             changed |= bui::propInt("Volume", &voice->volume, 0, 100, "%d%%");
             changed |= bui::propCheck("Mute voice", &voice->muteVoice);
-            const auto conflicts = voiceConflicts(t, 0);
+            const auto conflicts = t.voiceConflicts(0);
             changed |= shortcutRow(t, 20, "Mute Shortcut", voice->muteShortcut, conflicts, true);
             changed |= bui::propInt("Reply Delay", &voice->replyDelayMs, 0, 3000, "%d ms");
             bui::hint("With full buffering, wait this long after audio is ready. Otherwise, prebuffer this much audio.");
@@ -813,6 +760,11 @@ struct StudioUi {
 #ifdef _WIN32
             changed |= bui::propCheck("Show microphone overlay", &voice->microphoneOverlay);
             bui::hint("A small level meter on the desktop while she listens.");
+            if (bool value = voice->showTranscript; bui::propCheck("Show what I'm saying", &value))
+                guarded(t, [&] { voice->setShowTranscript(value); });
+            bui::hint(voice->speechModel == 1
+                          ? "Your words appear on screen as you talk. Uses Parakeet for this (about 650 MB)."
+                          : "Your words appear on screen as you talk.");
 #endif
         }
         bui::endPanel();
@@ -827,7 +779,7 @@ struct StudioUi {
             static constexpr const char* talkModes[]{"Always", "Hold", "Toggle"};
             changed |= bui::propExpand("Mic Mode", &voice->talkMode, talkModes, 3);
             bui::hint("Hold or toggle to talk also lets you interrupt her mid-sentence.");
-            const auto conflicts = voiceConflicts(t, 1);
+            const auto conflicts = t.voiceConflicts(1);
             changed |= shortcutRow(t, 21, "Push to Talk", voice->talkShortcut, conflicts);
         }
         bui::endPanel();
@@ -835,7 +787,7 @@ struct StudioUi {
         if (bui::beginPanel("Computer Audio", true)) {
             static constexpr const char* systemAudioModes[]{"Hold", "Toggle"};
             changed |= bui::propExpand("Mode", &voice->systemAudioMode, systemAudioModes, 2);
-            const auto conflicts = voiceConflicts(t, 2);
+            const auto conflicts = t.voiceConflicts(2);
             changed |= shortcutRow(t, 22, "Listen to Computer", voice->systemAudioShortcut, conflicts, true);
             bui::hint("While active, she listens to your computer's audio (such as Discord) instead of your microphone.");
         }
@@ -854,8 +806,10 @@ struct StudioUi {
         }
         bui::endPanel();
         if (voice) {
+            const bool animated = voice->animateReplies;
             bool changed = false;
             if (bui::beginPanel("While She Talks", true, &voice->animateReplies)) {
+                changed = voice->animateReplies != animated;
                 bui::hint("Switch to a thinking pose while she prepares an answer, then back.");
                 changed |= bui::propCheck("Wait for loop end", &voice->waitForLoopEnd);
                 bui::hint("Finish the current animation loop before blending to thinking or idle.");
@@ -1221,7 +1175,10 @@ struct StudioUi {
             int preset = t.theme_.preset;
             if (bui::propEnum("Preset", &preset, bui::themePresetNames, 3)) {
                 if (preset == 0 || preset == 1) t.theme_ = bui::themePreset(preset);
-                else t.theme_.preset = 2;
+                else {
+                    t.theme_ = t.customTheme_;
+                    t.theme_.preset = 2;
+                }
                 changed = true;
             }
             bui::hint("Default keeps the original Studio look. Obsidian uses a deep dark palette.");
@@ -1658,8 +1615,10 @@ struct StudioUi {
         }
         ImGui::SameLine();
         if (bui::pulldown("Edit")) {
+            if (bui::menuItem("Settings...", SettingsUi::shortcut, false, true, Icon::Gear)) SettingsUi::open(t);
+            ImGui::Separator();
 #ifdef _WIN32
-            if (bui::menuItem("Shortcuts...", nullptr, false, true, Icon::Keyboard)) t.tab_ = TabShortcuts;
+            if (bui::menuItem("Shortcuts...", nullptr, false, true, Icon::Keyboard)) SettingsUi::open(t, SettingsPageId::Shortcuts);
             if (bui::menuItem("Desktop Settings...", nullptr, false, true, Icon::Desktop)) t.tab_ = TabDesktop;
 #endif
             if (bui::menuItem("Rendering Settings...", nullptr, false, true, Icon::Render)) t.tab_ = TabRender;
@@ -1711,9 +1670,13 @@ struct StudioUi {
 #endif
         const float characterWidth = px(150);
         const float right = io.DisplaySize.x - px(8);
-        const float left = right - liveWidth - characterWidth - px(6);
+        const float settingsWidth = px(22) + px(6);
+        const float left = right - liveWidth - characterWidth - px(6) - settingsWidth;
         if (left > x + px(10)) {
             ImGui::SetCursorScreenPos({left, rowY});
+            if (bui::toolButton("##settings", Icon::Gear, false, (std::string("Settings  (") + SettingsUi::shortcut + ")").c_str()))
+                SettingsUi::open(t);
+            ImGui::SameLine(0, px(6));
             const auto active = std::ranges::find(t.characters_, t.activeCharacter_, &CharacterEntry::id);
             const char* preview = active == t.characters_.end() ? "Unsaved" : active->name.c_str();
             if (bui::dropdown("##character", preview, characterWidth, Icon::Character)) {
@@ -2139,6 +2102,7 @@ struct StudioUi {
 
     static void draw(TuningPanel& t) {
         auto& io = ImGui::GetIO();
+        t.saveViewOptions();
         // Keep every workspace's layout alive while the panels are hidden.
         if (!t.visible_ || t.viewport_.width <= 0 || t.viewport_.height <= 0) {
             for (int i = 0; i < 4; ++i)
@@ -2153,7 +2117,7 @@ struct StudioUi {
         t.frameTimes_[static_cast<std::size_t>(t.frameIndex_)] = io.DeltaTime * 1000.0f;
         t.frameIndex_ = (t.frameIndex_ + 1) % 120;
         hoveredArea = -1;
-        shortcutRowClicked = false;
+        t.shortcutRowClicked_ = false;
         const bool cancelRecording = t.recordingId_ >= 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
 
         const float top = topBarHeight(), bottom = statusBarHeight();
@@ -2208,7 +2172,8 @@ struct StudioUi {
         }
         viewportOverlay(t);
         saveAsModal(t);
-        if (t.recordingId_ >= 0 && (cancelRecording && !shortcutRowClicked)) {
+        SettingsUi::draw(t);
+        if (t.recordingId_ >= 0 && (cancelRecording && !t.shortcutRowClicked_)) {
             t.recordingId_ = -1;
             t.recordingShortcut_ = t.editingShortcut_ = false;
         }
@@ -2269,7 +2234,6 @@ struct StudioUi {
     }
 };
 
-bool StudioUi::shortcutRowClicked = false;
 int StudioUi::hoveredArea = -1;
 
 void TuningPanel::rescaleLayout(float ratio) {

@@ -16,12 +16,13 @@ from typing import NamedTuple
 
 from coding_delegates import AGENTS, command_prefix
 from desktop_agent import DesktopTools, windows_approval
+from live_transcript import LiveTranscript, transcript_file
 from model_setup import FLUID_SPEECH_PRO, ensure_speech_models, missing_models
 from remote_bridge import RemoteBridge, remote_enabled, remote_token
 from scheduled_tasks import describe_schedule
 from speech_to_text import (
     CORNER_PEEK_TALK_MODE, ENGINES, MODEL_DIR, RATE, SYSTEM_AUDIO_TALK_MODE, decode_long, listen, load_engine,
-    shared_microphone_settings,
+    shared_microphone_settings, split_long_audio,
 )
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -252,6 +253,19 @@ def full_disk_access(path):
         return False
 
 
+def live_transcript(args, cancelled):
+    """The preview of what the user is saying, switched by "Show what I'm saying" in the settings."""
+    def load():
+        # The other recognizers are too slow to repeat while the user talks, so Parakeet makes their preview.
+        ensure_speech_models(args.models, lambda state: print(f"Live transcript: {state}", file=sys.stderr, flush=True),
+                             cancelled, engine="parakeet")
+        return load_engine("parakeet", args)[0]
+
+    return LiveTranscript(transcript_file(VOICE_DIR / "live-transcript.txt"),
+                          lambda: full_disk_access(VOICE_DIR / "show-transcript.txt"), split_long_audio,
+                          None if args.engine in ("parakeet", "zipformer") else load)
+
+
 def run_session(args, session_directory):
     prompt_file = args.system_prompt.resolve(strict=True)
     if not prompt_file.is_file():
@@ -282,7 +296,10 @@ def run_session(args, session_directory):
     if args.live:
         command.append("--live")
     keys = provider_keys()
-    environment = {**os.environ, **keys, "WAIFU_SYSTEM_PROMPT_FILE": str(prompt_file),
+    # Studio never gets these two keys. It only needs to know which ones its own settings can't change.
+    from_environment = ",".join(name for name in keys if os.environ.get(name, "").strip())
+    environment = {**os.environ, **keys, "WAIFU_ENVIRONMENT_KEYS": from_environment,
+                   "WAIFU_SYSTEM_PROMPT_FILE": str(prompt_file),
                    "WAIFU_OPERATING_PROMPT_FILE": str(OPERATING_PROMPT),
                    "WAIFU_RESTORE_CHARACTER": "1" if prompt_file == SYSTEM_PROMPT else "0"}
     environment.pop("WAIFU_VIEWER_EXECUTABLE", None)
@@ -475,6 +492,12 @@ def converse(args, command, environment, desktop, finished_agents, microphones, 
             if args.engine in ("parakeet", FLUID_SPEECH_PRO):
                 # First run: fetch the speech model now that Studio is open to show the progress.
                 ensure_speech_models(args.models, set_voice_status, lambda: chat.poll() is not None, engine=args.engine)
+                if args.engine != "parakeet" and full_disk_access(VOICE_DIR / "show-transcript.txt"):
+                    try:
+                        ensure_speech_models(args.models, set_voice_status, lambda: chat.poll() is not None,
+                                             engine="parakeet")
+                    except RuntimeError as error:  # Only the preview needs it.
+                        print(f"Live transcript: {error}", file=sys.stderr, flush=True)
                 set_voice_status("Ready")
 
             def input_controls():
@@ -488,7 +511,7 @@ def converse(args, command, environment, desktop, finished_agents, microphones, 
 
             listen(args, on_final=turn, should_stop=lambda: chat.poll() is not None,
                    input_controls=input_controls, on_status=listen_status, on_meter=publish_meter,
-                   on_idle=next_report)
+                   on_idle=next_report, live=live_transcript(args, lambda: chat.poll() is not None))
             return chat.poll() or 0
         finally:
             try:

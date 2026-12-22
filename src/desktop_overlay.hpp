@@ -2,10 +2,12 @@
 
 #include "shortcut.hpp"
 
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <optional>
 #include <string_view>
+#include <vector>
 
 struct GLFWwindow;
 
@@ -175,6 +177,31 @@ public:
     explicit MicrophoneOverlay(std::filesystem::path levelFile);
     ~MicrophoneOverlay();
     void update(double now, bool enabled, GLFWwindow* studioWindow);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+// What the user is saying, as captions near the bottom of the screen while they talk. The voice process keeps
+// the text in a file; the overlay never takes the mouse.
+class TranscriptOverlay {
+public:
+    static constexpr int maxLines = 3;
+
+    explicit TranscriptOverlay(std::filesystem::path textFile);
+    ~TranscriptOverlay();
+    // aboveMeter leaves room for the microphone overlay underneath.
+    void update(double now, bool enabled, bool aboveMeter, GLFWwindow* studioWindow);
+    void setCaptureHidden(bool hidden);
+    // Draws the captions for this text off screen. Returns bottom-up premultiplied pixels and the line count.
+    struct Picture {
+        int width = 0;
+        int height = 0;
+        int lines = 0;
+        std::vector<std::uint8_t> pixels;
+    };
+    [[nodiscard]] static Picture draw(std::string_view text, float scale);
 
 private:
     struct Impl;

@@ -9,12 +9,13 @@ from queue import Empty, Full, Queue
 import re
 import subprocess
 import sys
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 from time import perf_counter, sleep
 import unicodedata
 
 import numpy as np
 
+from live_transcript import latest_samples
 from model_setup import FLUID_SPEECH_PRO, FLUID_SPEECH_PRO_FILES, PARAKEET, ensure_speech_models, missing_models
 
 RATE = 16000
@@ -196,11 +197,21 @@ def shared_microphone_settings(sd, device):
 
 
 def listen(args, on_final=None, should_stop=None, input_controls=None, on_status=None, on_meter=None,
-           on_idle=None):
-    """on_idle() is polled between utterances; it may return a callable to run with the mic muted."""
+           on_idle=None, live=None):
+    """on_idle() is polled between utterances; it may return a callable to run with the mic muted.
+    live is an optional LiveTranscript that shows the words while the user is still talking."""
     import sounddevice as sd
 
     decode, streaming = load_engine(args.engine, args)
+    if live and live.load is None:
+        # The preview uses the same recognizer on its own thread, one decode at a time.
+        recognize, recognizing = decode, Lock()
+
+        def decode(samples):
+            with recognizing:
+                return recognize(samples)
+
+        live.decode = decode
     window = 512
     if streaming:
         stream = streaming.create_stream()
@@ -281,6 +292,8 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
 
     def finish_turn(text):
         update_meter(None)
+        if live:
+            live.finish(text)
         if on_final is None:
             emit(args, args.engine, "final", text)
             return
@@ -418,6 +431,8 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
         talking = False
         released_during_reply = False
         update_meter(None)
+        if live:
+            live.hold()
         while True:
             try:
                 append_manual(captured.get_nowait())
@@ -427,12 +442,16 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
         manual_chunks.clear()
         manual_samples = 0
         if audio is None or float(np.sqrt(np.mean(audio * audio))) < 0.001:
+            if live:
+                live.clear()
             return
         if on_status:
             on_status("Transcribing speech")
         text = decode_long(decode, audio)
         if text:
             finish_turn(text)
+        elif live:
+            live.clear()
 
     try:
         with ExitStack() as capture:
@@ -456,6 +475,8 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
                     if input_changed or mode_changed:
                         close_input()
                         update_meter(None)
+                        if live:
+                            live.clear()
                         manual_chunks.clear()
                         manual_samples = 0
                         talking = False
@@ -493,6 +514,8 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
                         if on_status and not talking:
                             on_status("Microphone muted" if read_controls()[1] else idle_status())
                         continue
+                if live:
+                    live.on()
                 if not input_open:
                     sleep(0.02)
                     continue
@@ -509,6 +532,8 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
                     if talking:
                         update_meter(samples, True)
                         append_manual(samples)
+                        if live and live.due():
+                            live.offer(latest_samples(manual_chunks, manual_samples, live.settled))
                 elif streaming:
                     update_meter(samples)
                     stream.accept_waveform(RATE, samples)
@@ -526,12 +551,21 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
                         if on_status:
                             on_status("Transcribing speech")
                         emit(args, args.engine, "partial", text)
+                        if live:
+                            live.show(text)
                         last_partial = text
                 else:
                     vad.accept_waveform(samples)
                     if on_meter:
                         update_meter(samples, vad.is_speech_detected())
                     emit_segments()
+                    if live:
+                        if vad.is_speech_detected():
+                            if live.due():
+                                live.offer(np.asarray(vad.current_segment.samples, dtype=np.float32),
+                                           " ".join(pending_texts))
+                        elif not pending_texts:
+                            live.clear()  # The detector dropped a sound that was not speech.
     except KeyboardInterrupt:
         if on_final is not None:
             return
@@ -552,6 +586,8 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
         raise RuntimeError(f"{error}. Try another input with --devices and --device.") from error
     finally:
         update_meter(None)
+        if live:
+            live.close()
 
 
 def main():

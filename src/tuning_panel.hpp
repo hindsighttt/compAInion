@@ -37,11 +37,15 @@ enum class RenderView;
 struct VoiceControls : CharacterVoice {
     explicit VoiceControls(const std::filesystem::path& directory, std::filesystem::path permissionFile = {});
     void save() const;
+    // Takes over the character's own settings. The shared ones keep their current values.
     void applyCharacterVoice(const CharacterVoice& settings);
     void setDesktopPermissions(int mode);
     // Lets emotion tags such as [surprised] or [shy] trigger a body gesture mid-speech. Saved in its own file.
     void setSpeechGestures(bool enabled);
     bool speechGestures = false;
+    // Shows the user's words on screen while they talk. Saved in its own file, which the voice process reads too.
+    void setShowTranscript(bool enabled);
+    bool showTranscript = false;
     // A gesture picked while she speaks loops until she finishes talking. Saved in its own file.
     void setHoldGestures(bool enabled);
     bool holdGestures = false;
@@ -157,6 +161,59 @@ private:
     std::string status_ = "Starting";
 };
 
+// An API key kept in <voice folder>/<file>, which voice chat reads when it starts.
+struct ApiKey {
+    std::string saved;
+    std::array<char, 257> draft{};
+    bool fromEnvironment = false; // Set by an environment variable, which wins over the file.
+    bool editing = false;
+    bool reveal = false;
+    bool focus = false; // Put the cursor in the field once.
+    bool changed = false; // Since this session started, so a restart is needed.
+};
+
+#ifdef _WIN32
+// How she appears on the desktop, which characters can share: style, sizes, corner and the thought bubble switch.
+// Framing, colors and bubble style always belong to the character.
+void copyDesktopLook(const CornerPeekSettings& from, CornerPeekSettings& to);
+// Calling her, which is always shared: the shortcut, how it activates, and listening while she shows.
+void copyPeekControls(const CornerPeekSettings& from, CornerPeekSettings& to);
+#endif
+
+enum class SettingsPageId { General, Appearance, Shortcuts, Microphone, Voice, ApiKeys, Behavior, Permissions, Connections,
+                            Desktop, About, Count };
+
+// State of the Settings window (studio_ui/settings_panel.cpp).
+struct SettingsWindow {
+    bool open = false;
+    SettingsPageId page = SettingsPageId::General;
+    std::array<char, 64> search{};
+    std::array<ApiKey, 4> keys;
+    // Edits here are applied and saved once the control is released, not on every step of a drag.
+    DesktopPresentation desktop;
+    bool desktopEdited = false;
+    bool voiceEdited = false;
+    bool duckEdited = false;
+    bool voiceIdTyped = false; // Typed here and maybe not applied.
+    bool themeEdited = false;
+    bool scrollToTop = false;
+    bool menuWasOpen = false;
+    bool emptySearchFocused = false;
+    std::string confirm; // The destructive button waiting for a second click.
+    double confirmTime = 0.0;
+    std::string toast;
+    double toastTime = -100.0;
+    float level = 0.0f;
+    std::uint64_t levelSample = 0;
+    double levelAt = -100.0;
+    double nextLevelRead = 0.0;
+    // What voice chat started with, to show when a change needs a restart.
+    std::optional<int> speechModelAtStart;
+    bool phoneAccessAtStart = false;
+    bool phoneAccess = false;
+    bool phonePaired = false;
+};
+
 struct AnimationRoles {
     std::optional<std::size_t> idle;
     std::optional<std::size_t> thinking;
@@ -193,6 +250,10 @@ public:
     bool takeFrameRequest() { return std::exchange(frameRequested_, false); }
 
     void setSettingsFile(std::filesystem::path path, bool optional);
+    // The saved VSync choice, which isn't part of a character. Empty until it was saved once.
+    [[nodiscard]] std::optional<bool> vsync() const { return vsync_; }
+    // Where the API keys and other voice chat files live. Works without a voice session too.
+    void setVoiceDirectory(std::filesystem::path directory);
     void setPresetDirectory(std::filesystem::path directory);
     void setCharacters(std::vector<CharacterEntry> entries, std::string active);
     [[nodiscard]] std::optional<CharacterRequest> takeCharacterRequest() { return std::exchange(characterRequest_, std::nullopt); }
@@ -200,6 +261,8 @@ public:
     void setSystemPromptFile(std::filesystem::path path) { systemPromptFile_ = std::move(path); }
 #ifdef _WIN32
     void setDesktopSettingsFile(std::filesystem::path path);
+    // The open character's desktop settings, with their own look even while a shared one is used.
+    [[nodiscard]] CornerPeekSettings characterDesktop() const;
     void setCharacterCornerPeek(std::filesystem::path path = {},
                                 std::optional<CornerPeekSettings> settings = std::nullopt);
     struct CornerPreviewRequest {
@@ -224,19 +287,32 @@ public:
 
 private:
     friend struct StudioUi; // The Studio interface (studio_ui/studio.cpp) draws from this state.
+    friend struct SettingsUi; // So does the Settings window (studio_ui/settings_panel.cpp).
     enum class GpuMemoryQuery { Unavailable, Dedicated, TexturePool };
 
     std::string gpuMemoryLine();
     void rescaleLayout(float ratio);
     void loadTheme();
-    void saveTheme() const;
+    void saveTheme();
+    // Which optional parts of Studio are shown, kept between launches.
+    void loadViewOptions();
+    void saveViewOptions();
+    // Shared by the shortcut rows in Properties and Settings: starts, cancels and applies a recording.
+    bool recordShortcut(int id, const char* label, Shortcut& binding, std::span<const Shortcut> conflicts, bool optional,
+                        bool clicked);
+    static std::string bindingText(Shortcut binding);
+    // Bindings that voice shortcut `which` can't use: 0 mute voice, 1 push to talk, 2 computer audio.
+    [[nodiscard]] std::vector<Shortcut> voiceConflicts(int which) const;
     void loadSystemPromptDraft();
     void saveSystemPromptDraft();
 #ifdef _WIN32
     void saveDesktopDraft(bool startLive, bool saveCornerSettings);
 
     std::filesystem::path desktopSettingsFile_;
+    void setShareDesktopLook(bool share);
     std::filesystem::path characterCornerPeekFile_;
+    std::optional<CornerPeekSettings> characterDesktop_; // As stored with the open character.
+    bool shareDesktopLook_ = false;
     DesktopPresentation desktopDefaults_;
     DesktopPresentation desktopDraft_;
     std::string desktopSettingsError_;
@@ -298,6 +374,7 @@ private:
     std::string layoutFilename_;
     std::filesystem::path themeFile_;
     bui::ThemeSettings theme_;
+    bui::ThemeSettings customTheme_; // Kept while another preset is selected.
     float uiScale_ = 0.0f;
     int selectedSection_ = -1;
     int activeSection_ = -1;
@@ -320,6 +397,12 @@ private:
     char propertySearch_[64]{};
     char clipFilter_[64]{};
     int recordingId_ = -1;
+    bool shortcutRowClicked_ = false;
+    SettingsWindow settingsWindow_;
+    std::filesystem::path voiceDirectory_;
+    std::filesystem::path viewOptionsFile_;
+    std::array<bool, 3> savedViewOptions_{true, true, true};
+    std::optional<bool> vsync_;
     bool desktopDraftActive_ = false;
     std::filesystem::path personalityLoadedFor_;
     std::string lastStatus_;

@@ -2,6 +2,7 @@
 
 #include "avatar.hpp"
 #include "studio_ui/bui.hpp"
+#include "studio_ui/settings_panel.hpp"
 #include "render_settings.hpp"
 #include "render_settings_fields.hpp"
 #include "renderer.hpp"
@@ -221,6 +222,12 @@ VoiceControls::VoiceControls(const std::filesystem::path& directory, std::filesy
     std::ifstream gestures(directory / "speech-gestures.txt");
     std::string gestureMode;
     speechGestures = gestures >> gestureMode && gestureMode == "on";
+    std::ifstream transcript(directory / "show-transcript.txt");
+    std::string transcriptMode;
+    showTranscript = transcript >> transcriptMode && transcriptMode == "on";
+    std::ifstream thinkingPose(directory / "thinking-pose.txt");
+    std::string thinkingMode;
+    if (thinkingPose >> thinkingMode) animateReplies = thinkingMode != "off";
     std::ifstream holding(directory / "hold-gestures.txt");
     std::string holdMode;
     holdGestures = holding >> holdMode && holdMode == "on";
@@ -367,6 +374,13 @@ void VoiceControls::setSpeechGestures(bool enabled) {
     speechGestures = enabled;
 }
 
+void VoiceControls::setShowTranscript(bool enabled) {
+    writeVoiceControl(settingsFile.parent_path() / "show-transcript.txt", [&](auto& out) {
+        out << (enabled ? "on" : "off") << '\n';
+    });
+    showTranscript = enabled;
+}
+
 void VoiceControls::setDesktopPermissions(int mode) {
     writeVoiceControl(desktopPermissionFile, [&](auto& out) {
         out << (mode == 1 ? "automatic" : "ask") << '\n';
@@ -450,13 +464,14 @@ void VoiceControls::save() const {
     writeVoiceControl(settingsFile.parent_path() / "system-audio.cfg", [&](auto& out) {
         out << systemAudioMode << ' ' << systemAudioShortcut.key << ' ' << systemAudioShortcut.modifiers << '\n';
     });
+    writeVoiceControl(settingsFile.parent_path() / "thinking-pose.txt", [&](auto& out) {
+        out << (animateReplies ? "on" : "off") << '\n';
+    });
 }
 
 void VoiceControls::applyCharacterVoice(const CharacterVoice& settings) {
     auto previous = static_cast<const CharacterVoice&>(*this);
-    static_cast<CharacterVoice&>(*this) = settings;
-    fishModel = std::clamp(fishModel, 0, IM_ARRAYSIZE(fishModels) - 1);
-    fishQuality = std::clamp(fishQuality, 0, IM_ARRAYSIZE(fishQualities) - 1);
+    own() = settings.own();
     try {
         save();
     } catch (...) {
@@ -609,6 +624,7 @@ TuningPanel::TuningPanel(GLFWwindow* window, const std::filesystem::path& layout
         const auto filename = layoutFile.u8string();
         layoutFilename_.assign(filename.begin(), filename.end());
         themeFile_ = layoutFile.parent_path() / "studio-theme.cfg";
+        viewOptionsFile_ = layoutFile.parent_path() / "studio-view.cfg";
     }
     auto& io = ImGui::GetIO();
     io.IniFilename = layoutFilename_.empty() ? nullptr : layoutFilename_.c_str();
@@ -616,6 +632,7 @@ TuningPanel::TuningPanel(GLFWwindow* window, const std::filesystem::path& layout
     io.ConfigWindowsMoveFromTitleBarOnly = true;
     bui::setup(1.0f);
     loadTheme();
+    loadViewOptions();
 #ifdef _WIN32
     // Keeps the sign-in entry pointing at this executable, and moves one saved under the old project name.
     startWithWindows_ = startupRegistered(true);
@@ -667,11 +684,13 @@ void TuningPanel::loadTheme() {
         else if (key == "text") readRgb(line, theme_.text);
         else if (key == "textDim") readRgb(line, theme_.textDim);
     }
+    customTheme_ = theme_;
     if (theme_.preset == 0 || theme_.preset == 1) theme_ = bui::themePreset(theme_.preset);
     bui::applyTheme(theme_);
 }
 
-void TuningPanel::saveTheme() const {
+void TuningPanel::saveTheme() {
+    if (theme_.preset == 2) customTheme_ = theme_;
     if (themeFile_.empty()) return;
     try {
         writeVoiceControl(themeFile_, [&](auto& out) {
@@ -680,18 +699,109 @@ void TuningPanel::saveTheme() const {
             };
             out << "studio-theme-1\n";
             out << "preset " << theme_.preset << '\n';
-            writeRgb("background", theme_.background);
-            writeRgb("surface", theme_.surface);
-            writeRgb("panel", theme_.panel);
-            writeRgb("control", theme_.control);
-            writeRgb("border", theme_.border);
-            writeRgb("accent", theme_.accent);
-            writeRgb("text", theme_.text);
-            writeRgb("textDim", theme_.textDim);
+            writeRgb("background", customTheme_.background);
+            writeRgb("surface", customTheme_.surface);
+            writeRgb("panel", customTheme_.panel);
+            writeRgb("control", customTheme_.control);
+            writeRgb("border", customTheme_.border);
+            writeRgb("accent", customTheme_.accent);
+            writeRgb("text", customTheme_.text);
+            writeRgb("textDim", customTheme_.textDim);
         });
     } catch (...) {
         // Theme persistence is best-effort and must not interrupt Studio UI interaction.
     }
+}
+
+void TuningPanel::loadViewOptions() {
+    std::ifstream in(viewOptionsFile_);
+    std::string version;
+    bool overlay, prompt, timeline;
+    if (in >> version >> overlay >> prompt >> timeline && version == "studio-view-1") {
+        performanceOverlayVisible_ = overlay;
+        promptBoxVisible_ = prompt;
+        playbackVisible_ = timeline;
+        if (bool vsync; in >> vsync) vsync_ = vsync;
+    }
+    savedViewOptions_ = {performanceOverlayVisible_, promptBoxVisible_, playbackVisible_};
+}
+
+void TuningPanel::saveViewOptions() {
+    const std::array options{performanceOverlayVisible_, promptBoxVisible_, playbackVisible_};
+    const bool vsync = frame_.settings->vsync;
+    if (viewOptionsFile_.empty() || (options == savedViewOptions_ && vsync_ == vsync)) return;
+    savedViewOptions_ = options;
+    vsync_ = vsync; // Tried once per change, so a read-only folder doesn't retry every frame.
+    try {
+        writeVoiceControl(viewOptionsFile_, [&](auto& out) {
+            out << "studio-view-1 " << options[0] << ' ' << options[1] << ' ' << options[2] << ' ' << vsync << '\n';
+        });
+    } catch (const std::exception& error) {
+        status_ = error.what();
+    }
+}
+
+void TuningPanel::setVoiceDirectory(std::filesystem::path directory) {
+    voiceDirectory_ = std::move(directory);
+    SettingsUi::loadKeys(*this);
+}
+
+std::string TuningPanel::bindingText(Shortcut binding) {
+    std::string text = shortcutName(effectiveVoiceShortcut(binding, false));
+    if (binding.modifiers == legacyVoiceModifiers && binding.key != GLFW_KEY_UNKNOWN)
+        text += " / " + shortcutName(effectiveVoiceShortcut(binding, true)) + " in Live";
+    return text;
+}
+
+bool TuningPanel::recordShortcut(int id, const char* label, Shortcut& binding, std::span<const Shortcut> conflicts,
+                                 bool optional, bool clicked) {
+    if (clicked) {
+        shortcutRowClicked_ = true;
+        if (recordingId_ == id) {
+            recordingId_ = -1;
+            recordingShortcut_ = editingShortcut_ = false;
+        } else {
+            recordingId_ = id;
+            recordingShortcut_ = editingShortcut_ = true;
+            recordedShortcut_.reset();
+            modifierCandidate_.reset();
+        }
+    }
+    if (recordingId_ != id) return false;
+    shortcutEditorDrawn_ = true;
+    if (!recordedShortcut_) return false;
+    const Shortcut chord = *std::exchange(recordedShortcut_, std::nullopt);
+    recordingId_ = -1;
+    recordingShortcut_ = editingShortcut_ = false;
+    if (std::ranges::any_of(conflicts, [&](Shortcut other) { return sameShortcut(chord, other); })) {
+        status_ = "That shortcut is already in use.";
+    } else if (!validShortcut(chord, optional)) {
+        status_ = "That key can't be used as a shortcut.";
+    } else if (binding != chord) {
+        binding = chord;
+        status_ = std::string(label) + " set to " + shortcutName(chord);
+        return true;
+    }
+    return false;
+}
+
+std::vector<Shortcut> TuningPanel::voiceConflicts(int which) const {
+    const auto* voice = frame_.voice;
+    std::vector<Shortcut> conflicts(desktopPresentation_.studio.begin(), desktopPresentation_.studio.end());
+    if (which != 0) {
+        conflicts.push_back(effectiveVoiceShortcut(voice->muteShortcut, false));
+        conflicts.push_back(effectiveVoiceShortcut(voice->muteShortcut, true));
+    }
+    if (which != 1) {
+        conflicts.push_back(effectiveVoiceShortcut(voice->talkShortcut, false));
+        conflicts.push_back(effectiveVoiceShortcut(voice->talkShortcut, true));
+    }
+    if (which != 2) conflicts.push_back(voice->systemAudioShortcut);
+#ifdef _WIN32
+    conflicts.push_back(desktopPresentation_.peek);
+    conflicts.push_back(desktopPresentation_.openStudio);
+#endif
+    return conflicts;
 }
 
 void TuningPanel::beginFrame(bool hasClips) {
@@ -749,17 +859,41 @@ void TuningPanel::setDesktopSettingsFile(std::filesystem::path path) {
     desktopSettingsFile_ = std::move(path);
     desktopDefaults_ = DesktopPresentation::load(desktopSettingsFile_);
     desktopPresentation_ = desktopDefaults_;
+    std::ifstream sharing(desktopSettingsFile_.parent_path() / "desktop-look-shared.txt");
+    std::string mode;
+    shareDesktopLook_ = sharing >> mode && mode == "on";
+}
+
+void copyDesktopLook(const CornerPeekSettings& from, CornerPeekSettings& to) {
+    to.cornerPeek = from.cornerPeek;
+    to.card.enabled = from.card.enabled;
+    to.card.peek = from.card.peek;
+    to.card.size = from.card.size;
+    to.size = from.size;
+    to.corner = from.corner;
+    to.thoughtBubble.enabled = from.thoughtBubble.enabled;
+}
+
+void copyPeekControls(const CornerPeekSettings& from, CornerPeekSettings& to) {
+    to.peek = from.peek;
+    to.activation = from.activation;
+    to.listenWithPeek = from.listenWithPeek;
+}
+
+CornerPeekSettings TuningPanel::characterDesktop() const {
+    CornerPeekSettings result = desktopPresentation_;
+    if (shareDesktopLook_ && characterDesktop_) copyDesktopLook(*characterDesktop_, result);
+    return result;
 }
 
 void TuningPanel::setCharacterCornerPeek(std::filesystem::path path, std::optional<CornerPeekSettings> settings) {
     characterCornerPeekFile_ = std::move(path);
+    characterDesktop_ = settings;
     // The Corner Peek shortcut, how it activates, and listening while open belong to the whole app. Earlier
     // versions saved them per preset, so the first run adopts the active preset's values once as the global ones.
     const auto marker = desktopSettingsFile_.parent_path() / "peek-shortcut-global.txt";
     if (settings && !desktopSettingsFile_.empty() && !std::filesystem::exists(marker)) {
-        desktopDefaults_.peek = settings->peek;
-        desktopDefaults_.activation = settings->activation;
-        desktopDefaults_.listenWithPeek = settings->listenWithPeek;
+        copyPeekControls(*settings, desktopDefaults_);
         try {
             desktopDefaults_.save(desktopSettingsFile_);
             std::ofstream(marker) << "Corner Peek shortcut settings are global.\n";
@@ -770,23 +904,36 @@ void TuningPanel::setCharacterCornerPeek(std::filesystem::path path, std::option
     desktopPresentation_ = desktopDefaults_;
     if (settings) {
         static_cast<CornerPeekSettings&>(desktopPresentation_) = *settings;
-        desktopPresentation_.peek = desktopDefaults_.peek;
-        desktopPresentation_.activation = desktopDefaults_.activation;
-        desktopPresentation_.listenWithPeek = desktopDefaults_.listenWithPeek;
+        copyPeekControls(desktopDefaults_, desktopPresentation_);
+        if (shareDesktopLook_) copyDesktopLook(desktopDefaults_, desktopPresentation_);
     }
+}
+
+// Sharing starts from the look of the open character. The others keep theirs on disk for when it is turned off.
+void TuningPanel::setShareDesktopLook(bool share) {
+    if (share) {
+        auto defaults = desktopDefaults_;
+        copyDesktopLook(desktopPresentation_, defaults);
+        defaults.save(desktopSettingsFile_);
+        desktopDefaults_ = defaults;
+    }
+    writeVoiceControl(desktopSettingsFile_.parent_path() / "desktop-look-shared.txt",
+                      [&](auto& out) { out << (share ? "on" : "off") << '\n'; });
+    shareDesktopLook_ = share;
+    if (!share && characterDesktop_) copyDesktopLook(*characterDesktop_, desktopPresentation_);
+    if (desktopDraftActive_) copyDesktopLook(desktopPresentation_, desktopDraft_);
 }
 
 void TuningPanel::saveDesktopDraft(bool startLive, bool saveCornerSettings) {
     try {
         if (desktopDraft_.card.enabled) desktopDraft_.cornerPeek = false; // One portrait style at a time.
         auto defaults = desktopDraft_;
-        const CornerPeekSettings& corner = desktopDraft_;
+        CornerPeekSettings corner = desktopDraft_;
+        if (shareDesktopLook_ && characterDesktop_) copyDesktopLook(*characterDesktop_, corner);
         if (!characterCornerPeekFile_.empty()) {
             static_cast<CornerPeekSettings&>(defaults) = desktopDefaults_;
-            // Global across presets: the shortcut, its activation mode, and listening while open.
-            defaults.peek = desktopDraft_.peek;
-            defaults.activation = desktopDraft_.activation;
-            defaults.listenWithPeek = desktopDraft_.listenWithPeek;
+            copyPeekControls(desktopDraft_, defaults);
+            if (shareDesktopLook_) copyDesktopLook(desktopDraft_, defaults);
         }
         if (defaults != desktopDefaults_) {
             defaults.save(desktopSettingsFile_);
@@ -795,12 +942,12 @@ void TuningPanel::saveDesktopDraft(bool startLive, bool saveCornerSettings) {
             desktopPresentation_.openStudio = defaults.openStudio;
         }
         if (!characterCornerPeekFile_.empty() &&
-            (saveCornerSettings || corner != static_cast<const CornerPeekSettings&>(desktopPresentation_))) {
+            (saveCornerSettings || corner != characterDesktop_)) {
             corner.save(characterCornerPeekFile_);
+            characterDesktop_ = corner;
         }
         desktopPresentation_ = desktopDraft_;
         liveRequested_ = startLive;
-        ImGui::CloseCurrentPopup();
     } catch (const std::exception& error) {
         desktopSettingsError_ = error.what();
     }
@@ -901,7 +1048,9 @@ void TuningPanel::setPresetDirectory(std::filesystem::path directory) {
 
 void TuningPanel::reload(RenderSettings& settings) {
     try {
+        const bool vsync = settings.vsync; // Not a rendering setting to the user, so it stays as it is.
         settings = loadRenderSettings(settingsFile_, settingsOptional_);
+        settings.vsync = vsync;
         status_ = "Reloaded rendering settings";
     } catch (const std::exception& error) {
         status_ = error.what();

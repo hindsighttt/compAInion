@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(compAInion VERSION 0.3.4 LANGUAGES C CXX)
+project(compAInion VERSION 0.4.0 LANGUAGES C CXX)
 
 include(FetchContent)
 set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
@@ -26,7 +26,8 @@ target_include_directories(waifu_imgui SYSTEM PUBLIC "${imgui_SOURCE_DIR}" "${im
 target_link_libraries(waifu_imgui PRIVATE glfw ${CMAKE_DL_LIBS})
 
 add_executable(waifu_viewer
-    src/main.cpp src/character_profile.cpp src/avatar.cpp src/cloth_physics.cpp src/renderer.cpp src/render_settings.cpp src/tuning_panel.cpp src/studio_ui/studio.cpp src/studio_ui/bui.cpp)
+    src/main.cpp src/character_profile.cpp src/avatar.cpp src/cloth_physics.cpp src/renderer.cpp src/render_settings.cpp src/tuning_panel.cpp src/studio_ui/studio.cpp
+    src/studio_ui/settings_panel.cpp src/studio_ui/bui.cpp)
 target_include_directories(waifu_viewer PRIVATE src src/studio_ui src/new_menu)
 set(shader_directory "${CMAKE_CURRENT_SOURCE_DIR}/shaders")
 set(shader_entries "")
@@ -40,7 +41,7 @@ configure_file(src/embedded_shaders.hpp.in generated/embedded_shaders.hpp @ONLY)
 target_include_directories(waifu_viewer PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_features(waifu_viewer PRIVATE cxx_std_20)
 set_target_properties(waifu_viewer PROPERTIES CXX_EXTENSIONS OFF)
-target_compile_definitions(waifu_viewer PRIVATE GLFW_INCLUDE_NONE
+target_compile_definitions(waifu_viewer PRIVATE GLFW_INCLUDE_NONE WAIFU_VERSION="${PROJECT_VERSION}"
     WAIFU_SYSTEM_PROMPT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/cissia-system-prompt.txt")
 target_include_directories(waifu_viewer SYSTEM PRIVATE "${cgltf_SOURCE_DIR}" "${stb_SOURCE_DIR}")
 target_link_libraries(waifu_viewer PRIVATE glfw glm::glm-header-only waifu_gl waifu_imgui)

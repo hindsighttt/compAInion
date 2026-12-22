@@ -14,6 +14,7 @@
 
 #include <glad/gl.h>
 #include <GLFW/glfw3.h>
+#include <imgui.h>
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
@@ -538,6 +539,29 @@ void verifyThoughtBubble(GLFWwindow* window) {
     std::cout << "Thought bubble moved by " << moved.offsetX << ", " << moved.offsetY
               << " px and stayed inside the overlay\n";
 }
+
+// Checks that the live captions wrap, keep their size limit, and draw letters outside ASCII.
+void verifyTranscript() {
+    using waifu::TranscriptOverlay;
+    auto fail = [](const char* message) { throw std::runtime_error(std::string("Transcript check: ") + message); };
+    const auto draw = [&](std::string_view text) {
+        const auto picture = TranscriptOverlay::draw(text, 1.5f);
+        for (std::size_t i = 0; i < picture.pixels.size(); i += 4) {
+            const auto* pixel = picture.pixels.data() + i;
+            if (std::max({pixel[0], pixel[1], pixel[2]}) > pixel[3]) fail("non-premultiplied pixel");
+        }
+        return picture;
+    };
+    if (draw("Hello there").lines != 1) fail("a short text did not fit on one line");
+    std::string words;
+    for (int i = 0; i < 80; ++i) words += "several words ";
+    const auto full = draw(words);
+    if (full.lines != TranscriptOverlay::maxLines) fail("a long text did not stop at the line limit");
+    if (draw(words + "ending").pixels == full.pixels) fail("the newest words are not visible");
+    if (draw(std::string(300, 'w')).lines < 2) fail("a word wider than the box did not wrap");
+    if (draw("\xC3\xA9t\xC3\xA9").pixels == draw("ete").pixels) fail("accented letters were not drawn");
+    std::cout << "Live transcript wrapped to " << full.lines << " lines at " << full.width << 'x' << full.height << " px\n";
+}
 #endif
 
 void verifyRendering(GLFWwindow* window, waifu::Renderer& renderer, waifu::Avatar& avatar, const Camera& camera,
@@ -608,6 +632,7 @@ void verifyRendering(GLFWwindow* window, waifu::Renderer& renderer, waifu::Avata
             std::cout << "Card rendered " << solid << " opaque pixels\n";
         }
         verifyThoughtBubble(window);
+        verifyTranscript();
 #endif
         if (glGetError() != GL_NO_ERROR) throw std::runtime_error("Live smoke test failed with an OpenGL error");
         std::cout << "Live overlay rendered " << modelPixels << " opaque model pixels and " << clearPixels
@@ -911,7 +936,11 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         voice.emplace(voiceDirectory, environmentPath("WAIFU_DESKTOP_PERMISSION_FILE"));
     }
     tuning.setSettingsFile(settingsPath, settingsOptional);
+    if (tuning.vsync()) settings.vsync = *tuning.vsync();
     tuning.setPresetDirectory(presetDirectory);
+    // Without a voice session, use the folder one would use: build/voice-chat beside build/Release.
+    tuning.setVoiceDirectory(!voiceDirectory.empty() ? voiceDirectory
+                                                     : presetDirectory.parent_path().parent_path() / "voice-chat");
     tuning.setSystemPromptFile(systemPromptPath);
 #ifdef _WIN32
     tuning.setDesktopSettingsFile(configDirectory / "desktop.cfg");
@@ -952,7 +981,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         if (voice) profile.voice = static_cast<const waifu::CharacterVoice&>(*voice);
         else if (activeCharacter) profile.voice = activeCharacter->voice;
 #ifdef _WIN32
-        profile.cornerPeek = tuning.desktopPresentation();
+        profile.cornerPeek = tuning.characterDesktop();
 #endif
         return profile;
     };
@@ -975,6 +1004,8 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         }
         installModel(std::move(replacement), profile.model);
         settings = profile.rendering;
+        // VSync is shared. A character only provides it before it was ever saved.
+        if (tuning.vsync()) settings.vsync = *tuning.vsync();
         renderView = static_cast<waifu::RenderView>(profile.renderView);
         const bool sameClip = profile.clipIndex < avatar->clipCount() &&
                               avatar->clipName(profile.clipIndex) == profile.clip;
@@ -1026,8 +1057,29 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
             return;
         }
         try {
+            const bool vsync = settings.vsync;
             settings = characters.load(activeCharacter->entry.id).rendering;
+            settings.vsync = vsync;
             tuning.reportStatus("Reloaded character rendering settings");
+        } catch (const std::exception& error) {
+            tuning.reportStatus(error.what());
+        }
+    };
+    // The character's own settings save as they change, like the shared ones do.
+    // The rest of the profile keeps its saved values until Save Character.
+    const auto keepCharacterSettings = [&] {
+        if (!voice || !activeCharacter || ImGui::IsAnyItemActive()) return;
+        auto kept = activeCharacter->voice.value_or(waifu::CharacterVoice{});
+        const waifu::CharacterVoice& current = *voice;
+        if (kept.own() == current.own()) return;
+        kept.own() = current.own();
+        activeCharacter->voice = kept; // Also after a failed save, so it isn't retried every frame.
+        try {
+            auto profile = *activeCharacter;
+#ifdef _WIN32
+            profile.cornerPeek.reset(); // Has its own file, which may be newer than this copy.
+#endif
+            characters.save(profile);
         } catch (const std::exception& error) {
             tuning.reportStatus(error.what());
         }
@@ -1054,6 +1106,8 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
     tuning.setCornerPreviewTexture(cornerPreview.texture());
     std::optional<waifu::MicrophoneOverlay> microphoneOverlay;
     if (voice) microphoneOverlay.emplace(voiceDirectory / "mic-level.txt");
+    std::optional<waifu::TranscriptOverlay> transcriptOverlay;
+    if (voice) transcriptOverlay.emplace(voiceDirectory / "live-transcript.txt");
     Camera liveCamera;
     double nextLiveFrame = 0.0;
     double hiddenFromCaptureAt = -1.0;
@@ -1171,6 +1225,14 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
                 microphoneOverlay.reset();
             }
         }
+        if (transcriptOverlay) {
+            try {
+                transcriptOverlay->update(glfwGetTime(), voice->showTranscript, voice->microphoneOverlay, handle);
+            } catch (const std::exception& error) {
+                std::cerr << "Transcript overlay: " << error.what() << '\n';
+                transcriptOverlay.reset();
+            }
+        }
         if (live) {
             // Right-drag on her turns her (same feel as Studio); a double-click puts the camera back.
             const auto view = overlay.takeViewInput();
@@ -1240,12 +1302,14 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         const bool wasPaused = paused;
         bool seeked = false;
         if (voice) voice->sampleStatus(glfwGetTime());
+        keepCharacterSettings();
 #ifdef _WIN32
         // Her own screenshots should show what is behind her, so the capture side asks to hide compAInion's
         // windows for a moment. A hide that is never undone (say the chat crashed) expires after 3 seconds.
         if (voice) {
             if (const auto request = voice->takeCaptureRequest()) {
                 overlay.setCaptureHidden(handle, request->hide);
+                if (transcriptOverlay) transcriptOverlay->setCaptureHidden(request->hide);
                 hiddenFromCaptureAt = request->hide ? glfwGetTime() : -1.0;
                 try {
                     voice->acknowledgeCapture(request->id);
@@ -1254,6 +1318,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
                 }
             } else if (hiddenFromCaptureAt >= 0.0 && glfwGetTime() - hiddenFromCaptureAt > 3.0) {
                 overlay.setCaptureHidden(handle, false);
+                if (transcriptOverlay) transcriptOverlay->setCaptureHidden(false);
                 hiddenFromCaptureAt = -1.0;
             }
         }
@@ -1289,6 +1354,9 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
                         tuning.reportStatus("Saved " + activeCharacter->entry.name);
                     } else {
                         auto profile = snapshot();
+#ifdef _WIN32
+                        profile.cornerPeek = tuning.desktopPresentation(); // Starts with the look on screen.
+#endif
                         profile.entry = characters.create(profile, request->name, request->personality);
 #ifdef _WIN32
                         if (speech) speech->interrupt();

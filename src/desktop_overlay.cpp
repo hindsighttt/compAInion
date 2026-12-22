@@ -39,6 +39,9 @@ constexpr DWORD overlayStyles = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWI
 // Cissia's window takes the mouse only on her visible pixels: per-pixel alpha hit testing passes clicks
 // on the transparent area through to whatever is underneath. It never takes keyboard focus.
 constexpr DWORD avatarStyles = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
+// WDA_EXCLUDEFROMCAPTURE (Windows 10 2004 and later): the window disappears from screenshots and
+// recordings while staying visible on screen.
+constexpr DWORD excludeFromCapture = 0x00000011;
 constexpr float minimumScale = 0.35f;
 constexpr float maximumScale = 2.5f;
 
@@ -983,9 +986,6 @@ std::optional<DesktopOverlay::Placement> DesktopOverlay::placement() const {
 }
 
 void DesktopOverlay::setCaptureHidden(GLFWwindow* studioWindow, bool hidden) {
-    // WDA_EXCLUDEFROMCAPTURE (Windows 10 2004 and later): the window disappears from screenshots and
-    // recordings while staying visible on screen.
-    constexpr DWORD excludeFromCapture = 0x00000011;
     const DWORD affinity = hidden ? excludeFromCapture : WDA_NONE;
     if (impl_->window) SetWindowDisplayAffinity(impl_->window, affinity);
     if (studioWindow) SetWindowDisplayAffinity(glfwGetWin32Window(studioWindow), affinity);
@@ -1394,6 +1394,256 @@ MicrophoneOverlay::MicrophoneOverlay(std::filesystem::path file) : impl_(std::ma
 MicrophoneOverlay::~MicrophoneOverlay() = default;
 void MicrophoneOverlay::update(double now, bool enabled, GLFWwindow* studioWindow) {
     impl_->update(now, enabled, studioWindow);
+}
+
+struct TranscriptOverlay::Impl {
+    static constexpr float width = 480.0f, paddingX = 20.0f, paddingY = 11.0f, lineHeight = 22.0f, fontSize = 16.0f;
+    static constexpr float margin = 4.0f; // Room for the shadow around the box.
+    static constexpr double finalSeconds = 1.5;
+    // The voice process refreshes a preview about once a second. Without news for this long it is gone or stuck.
+    static constexpr double staleSeconds = 12.0;
+    // New words appear one after another, but never lag this far behind the recognizer.
+    static constexpr double wordSeconds = 0.07, revealSeconds = 0.42;
+    static constexpr double fadeSeconds = 0.28; // How long each new word takes to fade in.
+
+    std::filesystem::path textFile;
+    HWND window{};
+    HMONITOR monitor{};
+    LayeredBitmap bitmap, mask;
+    std::uint64_t lastSequence{};
+    std::wstring target, painted;
+    std::size_t shown = 0; // Characters of target on screen.
+    std::vector<double> wordShownAt; // When each word on screen appeared. A corrected word keeps its time.
+    double lastFrame{}, updatedAt{}, nextWord{}, revealBy{};
+    float dpiScale = 1.0f, opacity = 0.0f;
+    int lines = 1;
+    bool active = false, final = false, captureHidden = false, repaint = true, fading = false;
+
+    explicit Impl(std::filesystem::path file) : textFile(std::move(file)) {
+        // Text left over from a session that was cut off must not appear.
+        std::ifstream input(textFile);
+        input >> lastSequence;
+    }
+
+    ~Impl() {
+        if (window) DestroyWindow(window);
+    }
+
+    static std::wstring wide(std::string_view text) {
+        if (text.empty()) return {};
+        const int length = static_cast<int>(text.size());
+        std::wstring result(static_cast<std::size_t>(MultiByteToWideChar(CP_UTF8, 0, text.data(), length, nullptr, 0)), L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, text.data(), length, result.data(), static_cast<int>(result.size()));
+        return result;
+    }
+
+    // The end of the word that starts at or contains position.
+    std::size_t wordEnd(std::size_t position) const {
+        const auto start = target.find_first_not_of(L' ', position);
+        if (start == std::wstring::npos) return target.size();
+        return std::min(target.find(L' ', start), target.size());
+    }
+
+    void read(double now) {
+        std::ifstream input(textFile, std::ios::binary);
+        std::uint64_t sequence{};
+        std::string kind, text;
+        if (!(input >> sequence >> kind) || sequence == lastSequence) return;
+        std::getline(input, text);
+        std::getline(input, text);
+        lastSequence = sequence;
+        if (!text.empty() && text.back() == '\r') text.pop_back();
+        if (kind != "live" && kind != "final") {
+            // The final text fades out by its own clock.
+            if (!final) active = false;
+            return;
+        }
+        auto next = wide(text);
+        if (next.empty()) return;
+        if (!active || final) shown = 0, lines = 1, wordShownAt.clear();
+        active = true;
+        final = kind == "final";
+        updatedAt = now;
+        if (next == target && shown) return;
+        const bool waiting = shown < target.size();
+        target = std::move(next);
+        // Corrections replace the words already on screen at once, without cutting a word in half.
+        if (shown) shown = shown >= target.size() ? target.size() : wordEnd(shown - 1);
+        if (!waiting) revealBy = now + revealSeconds;
+    }
+
+    void reveal(double now) {
+        if (shown >= target.size() || now < nextWord) return;
+        nextWord = now + wordSeconds;
+        std::size_t words = 0;
+        for (auto at = shown; at < target.size(); at = wordEnd(at)) ++words;
+        const double steps = std::max(1.0, std::ceil((revealBy - now) / wordSeconds));
+        for (auto count = static_cast<std::size_t>(std::ceil(static_cast<double>(words) / steps)); count && shown < target.size(); --count)
+            shown = wordEnd(shown);
+    }
+
+    // Draws the last lines of text, wrapped from the start so lines never re-flow while words are added.
+    void paint(const std::wstring& text, double now = 0.0) {
+        // Every word fades in from the moment it appeared. Words without a time are solid.
+        struct Word {
+            std::size_t start, end;
+            float strength;
+        };
+        std::vector<Word> words;
+        fading = false;
+        for (auto start = text.find_first_not_of(L' '); start != std::wstring::npos;) {
+            const auto end = std::min(text.find(L' ', start), text.size());
+            const auto index = words.size();
+            const double age = index < wordShownAt.size() ? (now - wordShownAt[index]) / fadeSeconds : 1.0;
+            fading |= age < 1.0;
+            words.push_back({start, end, smoothstep(0.0f, 1.0f, static_cast<float>(age))});
+            start = text.find_first_not_of(L' ', end);
+        }
+        const int inner = std::lround((width - 2 * paddingX) * dpiScale);
+        const int line = std::lround(lineHeight * dpiScale);
+        mask.resize(inner, line * maxLines);
+        std::fill_n(static_cast<std::uint8_t*>(mask.pixels), static_cast<std::size_t>(inner) * line * maxLines * 4, std::uint8_t{0});
+        const auto font = CreateFontW(-std::lround(fontSize * dpiScale), 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE,
+                                      DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+                                      DEFAULT_PITCH, thoughtTypeface(ThoughtBubbleSettings::interTypeface));
+        const auto previousFont = font ? SelectObject(mask.dc, font) : nullptr;
+        std::vector<std::wstring_view> wrapped;
+        for (std::wstring_view rest = text; !rest.empty();) {
+            int fit = 0;
+            SIZE extent{};
+            const int candidate = static_cast<int>(std::min<std::size_t>(rest.size(), 400));
+            GetTextExtentExPointW(mask.dc, rest.data(), candidate, inner, &fit, nullptr, &extent);
+            auto end = static_cast<std::size_t>(std::max(fit, 1));
+            if (end < rest.size() && rest[end] != L' ') {
+                if (const auto space = rest.rfind(L' ', end); space != std::wstring_view::npos && space > 0) end = space;
+            }
+            wrapped.push_back(rest.substr(0, end));
+            rest.remove_prefix(std::min(rest.find_first_not_of(L' ', end), rest.size()));
+        }
+        if (wrapped.size() > maxLines) wrapped.erase(wrapped.begin(), wrapped.end() - maxLines);
+        // The box grows with the text but does not shrink when a correction is shorter.
+        lines = std::max(lines, static_cast<int>(wrapped.size()));
+        SetBkMode(mask.dc, TRANSPARENT);
+        // Left-aligned, so the words already on screen stay where they are when one is added.
+        auto word = words.begin();
+        for (std::size_t i = 0; i < wrapped.size(); ++i) {
+            const auto lineStart = static_cast<std::size_t>(wrapped[i].data() - text.data());
+            const auto lineEnd = lineStart + wrapped[i].size();
+            while (word != words.end() && word->end <= lineStart) ++word;
+            for (; word != words.end() && word->start < lineEnd; ++word) {
+                // A word wider than the box continues on the next line.
+                const auto start = std::max(word->start, lineStart), end = std::min(word->end, lineEnd);
+                SIZE before{};
+                GetTextExtentPoint32W(mask.dc, wrapped[i].data(), static_cast<int>(start - lineStart), &before);
+                const auto shade = static_cast<BYTE>(std::lround(255.0f * word->strength));
+                SetTextColor(mask.dc, RGB(shade, shade, shade));
+                RECT area{before.cx, static_cast<LONG>(i) * line, inner, static_cast<LONG>(i + 1) * line};
+                DrawTextW(mask.dc, text.data() + start, static_cast<int>(end - start), &area,
+                          DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_LEFT | DT_NOCLIP);
+                if (word->end > lineEnd) break;
+            }
+        }
+        GdiFlush();
+        if (previousFont) SelectObject(mask.dc, previousFont);
+        if (font) DeleteObject(font);
+
+        const float height = lines * lineHeight + 2 * paddingY;
+        bitmap.resize(std::lround((width + 2 * margin) * dpiScale), std::lround((height + 2 * margin) * dpiScale));
+        auto* pixels = static_cast<OverlayPixel*>(bitmap.pixels);
+        const auto* glyphs = static_cast<const OverlayPixel*>(mask.pixels);
+        const float radius = 16.0f;
+        const int left = static_cast<int>(bitmap.size.cx - inner) / 2;
+        const int top = std::lround((margin + paddingY) * dpiScale);
+        for (LONG y = 0; y < bitmap.size.cy; ++y) {
+            const float dy = (static_cast<float>(y) + 0.5f - bitmap.size.cy * 0.5f) / dpiScale;
+            const int maskRow = mask.size.cy - 1 - (static_cast<int>(bitmap.size.cy - 1 - y) - top);
+            for (LONG x = 0; x < bitmap.size.cx; ++x) {
+                auto& pixel = pixels[y * bitmap.size.cx + x];
+                pixel = {};
+                const float dx = (static_cast<float>(x) + 0.5f - bitmap.size.cx * 0.5f) / dpiScale;
+                const float qx = std::abs(dx) - width * 0.5f + radius, qy = std::abs(dy) - height * 0.5f + radius;
+                const float distance = std::hypot(std::max(qx, 0.0f), std::max(qy, 0.0f)) +
+                                       std::min(std::max(qx, qy), 0.0f) - radius;
+                paintGraphiteShell(pixel, distance, dy * 42.0f / height, dpiScale);
+                const int maskColumn = static_cast<int>(x) - left;
+                if (maskRow < 0 || maskRow >= mask.size.cy || maskColumn < 0 || maskColumn >= inner) continue;
+                if (const auto glyph = glyphs[maskRow * inner + maskColumn].g)
+                    composite(pixel, 240, 240, 240, glyph / 255.0f);
+            }
+        }
+    }
+
+    // Gives the words that just appeared their start time.
+    void timeWords(double now) {
+        std::size_t count = 0;
+        for (std::size_t at = 0; at < shown; at = wordEnd(at)) ++count;
+        wordShownAt.resize(count, now);
+    }
+
+    void update(double now, bool enabled, bool aboveMeter, GLFWwindow* studio) {
+        const double elapsed = now - lastFrame;
+        if (elapsed < 1.0 / 60.0) return;
+        lastFrame = now;
+        read(now); // Also while turned off, so old words do not appear when it is turned on.
+        if (!enabled || (active && now - updatedAt > (final ? finalSeconds : staleSeconds))) active = false;
+        if (active && opacity == 0.0f) {
+            auto foreground = GetForegroundWindow();
+            if (!foreground) foreground = glfwGetWin32Window(studio);
+            monitor = MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST);
+            dpiScale = std::clamp(static_cast<float>(GetDpiForWindow(foreground)) / 96.0f, 1.0f, 3.0f);
+            repaint = true;
+        }
+        opacity = std::clamp(opacity + static_cast<float>(std::min(elapsed, 0.05)) * (active ? 7.0f : -3.6f), 0.0f, 1.0f);
+        if (opacity == 0.0f) {
+            if (window && IsWindowVisible(window)) ShowWindow(window, SW_HIDE);
+            return;
+        }
+        MONITORINFO info{};
+        info.cbSize = sizeof(info);
+        if (!GetMonitorInfoW(monitor, &info)) {
+            monitor = MonitorFromWindow(glfwGetWin32Window(studio), MONITOR_DEFAULTTOPRIMARY);
+            if (!GetMonitorInfoW(monitor, &info)) return;
+        }
+        if (!window) {
+            window = CreateWindowExW(overlayStyles, L"STATIC", L"compAInion Transcript", WS_POPUP,
+                                     0, 0, 0, 0, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+            if (!window) fail("Could not create the transcript overlay");
+            setCaptureHidden(captureHidden);
+        }
+        reveal(now);
+        timeWords(now);
+        if (auto text = target.substr(0, shown); repaint || fading || text != painted) {
+            paint(text, now);
+            painted = std::move(text);
+            repaint = false;
+        }
+        const auto& area = info.rcWork;
+        // The microphone overlay is 42 high and sits 20 above the edge.
+        const POINT position{area.left + (area.right - area.left - bitmap.size.cx) / 2,
+                             area.bottom - bitmap.size.cy - std::lround((aboveMeter ? 66.0f : 20.0f) * dpiScale)};
+        bitmap.present(window, position, static_cast<BYTE>(std::lround(opacity * 255.0f)));
+    }
+
+    void setCaptureHidden(bool hidden) {
+        captureHidden = hidden;
+        if (window) SetWindowDisplayAffinity(window, hidden ? excludeFromCapture : WDA_NONE);
+    }
+};
+
+TranscriptOverlay::TranscriptOverlay(std::filesystem::path file) : impl_(std::make_unique<Impl>(std::move(file))) {}
+TranscriptOverlay::~TranscriptOverlay() = default;
+void TranscriptOverlay::update(double now, bool enabled, bool aboveMeter, GLFWwindow* studioWindow) {
+    impl_->update(now, enabled, aboveMeter, studioWindow);
+}
+void TranscriptOverlay::setCaptureHidden(bool hidden) { impl_->setCaptureHidden(hidden); }
+TranscriptOverlay::Picture TranscriptOverlay::draw(std::string_view text, float scale) {
+    Impl overlay{std::filesystem::path{}};
+    overlay.dpiScale = scale;
+    overlay.paint(Impl::wide(text));
+    const auto& bitmap = overlay.bitmap;
+    const auto* bytes = static_cast<const std::uint8_t*>(bitmap.pixels);
+    return {bitmap.size.cx, bitmap.size.cy, overlay.lines,
+            {bytes, bytes + static_cast<std::size_t>(bitmap.size.cx) * bitmap.size.cy * 4}};
 }
 
 } // namespace waifu

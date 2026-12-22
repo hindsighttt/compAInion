@@ -78,10 +78,11 @@ Use **Launch compAInion.cmd** to choose a character before opening Studio. With 
 
 ## API keys
 
-Voice chat uses two services: DeepSeek for replies and Fish Audio for her voice. Get keys at [platform.deepseek.com](https://platform.deepseek.com/api_keys) and [fish.audio](https://fish.audio/app/api-keys/). Keys are never stored in the repository. **Setup.cmd** asks for them and saves them for you, or you can provide them yourself in either of two ways.
+Voice chat uses two services: DeepSeek for replies and Fish Audio for her voice. Get keys at [platform.deepseek.com](https://platform.deepseek.com/api_keys) and [fish.audio](https://fish.audio/app/api-keys/). Keys are never stored in the repository. **Setup.cmd** asks for them and saves them for you, or you can provide them yourself in any of three ways.
 
 1. **Environment variables:** set `DEEPSEEK_API_KEY` and `FISH_API_KEY`.
-2. **Local key files:** put one key per file in `build\voice-chat\deepseek.key` and `build\voice-chat\fish.key`.
+2. **Settings → API Keys** in Studio. Restart compAInion after changing the DeepSeek or Fish Audio key.
+3. **Local key files:** put one key per file in `build\voice-chat\deepseek.key` and `build\voice-chat\fish.key`. Settings writes these same files.
 
 ```powershell
 New-Item -ItemType Directory -Force build\voice-chat | Out-Null
@@ -89,7 +90,7 @@ Set-Content build\voice-chat\deepseek.key 'your-deepseek-key'
 Set-Content build\voice-chat\fish.key 'your-fish-audio-key'
 ```
 
-Git ignores `build/` and every `*.key`, `.env`, `*secret*` and `*token*` file, so neither method can be committed by accident. Environment variables take priority over the files. Delegated coding agents never receive these keys, and her file and clipboard tools redact known API keys from what they return.
+Git ignores `build/` and every `*.key`, `.env`, `*secret*` and `*token*` file, so none of these can be committed by accident. Environment variables take priority over the files. Delegated coding agents never receive these keys, and her file and clipboard tools redact known API keys from what they return.
 
 ## Troubleshooting
 
@@ -138,6 +139,24 @@ Drag an editor's tab to move it, or drop it on a docking target to split or grou
 
 The viewport header has **View** (Frame Model, Performance Overlay), **Character** (save, reload, switch) and **Render** (render pass, Reload Shaders, VSync). On the right are the overlay toggle and five render-pass buttons: Final, Ambient Occlusion, View Normals, Scene Depth and Shadow Depth. The status bar shows mouse hints for whatever is under the pointer, the last action's result, the voice status, the character, the triangle count and the FPS.
 
+### Settings
+
+Open **Settings** with the gear in the top bar, **Edit → Settings...** or **Ctrl+,**. It holds everything that applies to the whole app, and changes save immediately. Every character shares these settings, except the voice ID, speaking speed, thinking pose and transitions, which are saved for the character you have open. The desktop look can be either: turn on **Desktop → Same look for every character** to share it. Type in the search box to find a setting on any page.
+
+| Page | Contents |
+| --- | --- |
+| **General** | Start with Windows, message box, timeline, performance overlay, VSync, layout reset |
+| **Appearance** | Theme and colors |
+| **Shortcuts** | Every Studio, desktop and voice shortcut |
+| **Microphone** | Input device, live level meter, mute, live transcript, listening mode, speech model, computer audio |
+| **Voice** | Volume, Fish Audio model, quality, speed and voice ID, lowering other apps, reply timing |
+| **API Keys** | Add, replace or remove the DeepSeek, Fish Audio, Tavily and Brave Search keys |
+| **Behavior** | Emotions, animations, gestures and transitions |
+| **Permissions** | Screen, clipboard, approvals, whole-computer files and background apps |
+| **Connections** | Phone app, MCP servers and scheduled tasks |
+| **Desktop** | How she appears in Live mode |
+| **About** | Version, project page and graphics information |
+
 ### Properties
 
 The vertical tab strip groups every setting. The search field at the top filters all panels on the current tab.
@@ -149,7 +168,7 @@ The vertical tab strip groups every setting. The search field at the top filters
 | **Toon Style** | Shading, palette, highlights, outline and rim light |
 | **Personality** | Active character, save buttons, personality prompt, companion capabilities, desktop actions, MCP servers |
 | **Voice** | Fish Audio model, quality, speed and voice ID, plus playback volume, mute and reply buffering |
-| **Microphone** | Input device, mute, microphone overlay, mic mode and push-to-talk |
+| **Microphone** | Input device, mute, microphone overlay, live transcript, mic mode and push-to-talk |
 | **Animation** | Playback bar, reply animations, idle and thinking roles, hair motion or cloth physics |
 | **Desktop** | Live mode, Start with Windows, Corner Peek, portrait, gradient, live preview and thought bubble |
 | **Shortcuts** | Every Studio and desktop shortcut |
@@ -174,7 +193,7 @@ The Timeline has a clip picker, looping, and transport buttons (stop, step back,
 | Tab | Next animation |
 | Esc | Exit Studio |
 
-Change any of these under **Properties → Shortcuts**. Click a binding and press the new key or chord. Tap and release a modifier to bind it alone. Duplicates and unusable keys are rejected. Click **Save Shortcuts** to keep the changes.
+Change any of these under **Properties → Shortcuts**. Click a binding and press the new key or chord. Tap and release a modifier to bind it alone. Duplicates and unusable keys are rejected. Click **Save Shortcuts** to keep the changes. **Settings → Shortcuts** lists the same bindings and saves each one right away.
 
 ## Live mode and Corner Peek
 
@@ -194,7 +213,7 @@ Under **Properties → Desktop**:
 - **Corner Peek Preview** draws the overlay in Studio as you edit. Use **Show Close-up** or **Show Screen**, and **Light backdrop** to check the fade on a light background.
 - **Thought Bubble** shows short progress messages while she thinks. Choose the **Microphone Overlay** look or **Custom**, then set typeface (including Inter), width, text size, padding, rounding, spacing, dots, opacity and colors. Drag the bubble in the preview, or use the offsets, to place it. **Reset Position** centers it again.
 
-Each character stores its own desktop mode, Corner Peek look and bubble style in `corner-peek.cfg`. The peek shortcut, activation and listening option are shared across characters in `%LOCALAPPDATA%\WaifuAI\desktop.cfg`.
+Each character stores its own desktop mode, sizes, corner, framing, colors and bubble style in `corner-peek.cfg`. **Settings → Desktop → Same look for every character** shares the mode, sizes, corner and thought bubble switch instead, and turning it off brings back each character's own. The peek shortcut, activation and listening option are always shared, in `%LOCALAPPDATA%\WaifuAI\desktop.cfg`.
 
 ## Rendering
 
@@ -238,7 +257,7 @@ Rigs without cloth bones use **Hair Motion**: a simpler head-driven spring with 
 
 ## Characters and personality
 
-A character stores the model path, the clip selections, the render settings, the desktop look and a personality prompt. Characters live in `%LOCALAPPDATA%\WaifuAI\characters`, and the voice launcher reopens the last one used.
+A character stores the model path, the clip selections, the render settings, her voice ID and speaking speed, the thinking pose and transitions, the desktop look and a personality prompt. Everything else in **Settings** is shared by all characters. Characters live in `%LOCALAPPDATA%\WaifuAI\characters`, and the voice launcher reopens the last one used.
 
 1. Drop a GLB or glTF into Studio and adjust its look, animations and voice.
 2. Choose **Save As New Character**, enter a name and a personality prompt, then click **Save**.
@@ -285,6 +304,7 @@ The microphone pauses while she talks. Close the viewer or press Ctrl+C to end t
 
 **Microphone tab**
 - Input device, mute, and an optional on-screen microphone level overlay.
+- **Show what I'm saying** puts your words on screen while you talk. It is off by default and applies at once. The words are a preview and may change; she answers the final transcription. With Fluid Speech Pro, Parakeet makes the preview and is downloaded if missing.
 - **Mic Mode:** **Always** listens after each pause. **Hold** records while you hold the push-to-talk key. **Toggle** starts and stops recording with each press. Hold and Toggle also let you interrupt her mid-sentence.
 - Recordings have no length limit. Long speech is decoded in pieces at its quietest moments, and in Always mode it is sent only once you actually pause.
 
@@ -431,7 +451,7 @@ The viewer supports skeletal and node animation, morph targets, vertex colors, 3
 | `src/render_settings*` | Render settings, presets and the field list the UI is built from |
 | `src/tuning_panel.*` | Studio state, voice controls and input handling |
 | `src/studio_ui/` | The Studio interface (`studio.cpp`) and its widget library (`bui.cpp`) |
-| `src/desktop_overlay.*` | Live overlay, Corner Peek, thought bubble, microphone overlay |
+| `src/desktop_overlay.*` | Live overlay, Corner Peek, thought bubble, microphone overlay, live transcript |
 | `src/character_profile.*` | Character save and load |
 | `tools/voice_chat.py`, `tools/speech_to_text.py` | Voice session and local recognizers |
 | `tools/play_lipsync.mjs` | DeepSeek chat, Fish Audio speech and lip-sync streaming |

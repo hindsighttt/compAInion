@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 namespace waifu {
@@ -30,6 +31,12 @@ struct CharacterVoice {
     bool waitForLoopEnd = true;
     bool emotions = true;
     bool animationControl = false;
+
+    // What stays with the character when another one is opened. The rest is shared by all of them.
+    auto own() { return std::tie(fishVoiceReference, fishSpeed, animateReplies, waitForLoopEnd, replyTransitionPreset, transitionMotion); }
+    [[nodiscard]] auto own() const {
+        return std::tie(fishVoiceReference, fishSpeed, animateReplies, waitForLoopEnd, replyTransitionPreset, transitionMotion);
+    }
 };
 
 struct CharacterEntry {

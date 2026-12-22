@@ -19,6 +19,7 @@ enum class Icon {
     ViewFinal, ViewAO, ViewNormals, ViewDepth, ViewShadow,
     Viewport3D, Outliner, Properties, Timeline, TextEditor, ClipLibrary,
     Filter, Check, Close, Plus, Character, Gear, Warning, Live, Ortho, Overlay, Logo, Chat,
+    Key, Shield, Plug, Info,
 };
 
 // Theme colors as 0xRRGGBBAA. Mutable entries are updated live by applyTheme().
@@ -64,6 +65,7 @@ inline constexpr std::uint32_t iconShading = 0xcc6670ff;
 inline constexpr std::uint32_t iconFolder = 0xccad63ff;
 inline constexpr std::uint32_t warning = 0xe8a33dff;
 inline constexpr std::uint32_t live = 0x53992eff;
+inline constexpr std::uint32_t danger = 0xb8403fff;
 } // namespace theme
 
 struct ThemeSettings {
@@ -122,12 +124,13 @@ bool menuItem(const char* label, const char* shortcut = nullptr, bool checked = 
 bool toolButton(const char* id, Icon icon, bool active, const char* tip, float size = 0.0f);
 // Joined icon buttons, like the viewport shading switch. Returns true when the choice changed.
 bool iconSegments(const char* id, int* value, const Icon* icons, const char* const* tips, int count);
-bool textSegments(const char* id, int* value, const char* const* labels, int count, float width = 0.0f);
+bool textSegments(const char* id, int* value, const char* const* labels, int count, float width = 0.0f,
+                  float height = 0.0f);
 bool button(const char* label, ImVec2 size = {}, bool primary = false, Icon icon = Icon::None);
 bool searchField(const char* id, char* buffer, std::size_t capacity, const char* placeholder, float width);
 // Number field without a label, for headers.
 bool intField(const char* id, int* value, int min, int max, float width, const char* format = "%d");
-bool dropdown(const char* id, const char* preview, float width, Icon icon = Icon::None);
+bool dropdown(const char* id, const char* preview, float width, Icon icon = Icon::None, float height = 0.0f);
 void endDropdown();
 bool option(const char* label, bool selected, Icon icon = Icon::None);
 
@@ -155,5 +158,68 @@ bool propButtons(const char* first, const char* second = nullptr, const char* th
 void hint(const char* text);
 // Sparkline used by diagnostics.
 void propGraph(const char* label, const float* values, int count, float max, const char* overlay);
+
+// --- Settings window -------------------------------------------------------------------------
+// A centered window over the whole Studio, with a page list on the left and one setting per row on the right.
+// Call openSettingsWindow once, then beginSettingsWindow every frame; endSettingsWindow only when it returned true.
+void openSettingsWindow(const char* id);
+bool beginSettingsWindow(const char* id, bool* close);
+void endSettingsWindow();
+// The list of pages. `compact` shows icons only, for narrow windows.
+bool beginSettingsNav(bool* compact);
+void endSettingsNav();
+// Search field for the page list. `focus` puts the cursor in it. Returns whether it has the cursor.
+bool navSearch(char* buffer, std::size_t capacity, bool focus);
+bool navItem(const char* label, Icon icon, bool selected, bool compact);
+void navGap();
+bool beginSettingsBody(const char* id);
+void endSettingsBody();
+
+// Text the rows are filtered by, across every page. Empty shows everything.
+void setSettingsFilter(const char* text);
+// How many rows were drawn since the filter was set.
+int settingsShown();
+// Titles are held back until a row below them is drawn, so filtered-out pages and sections leave no heading.
+void settingsPage(const char* title);
+void settingsSection(const char* title, const char* description = nullptr);
+
+struct SettingText {
+    const char* title;
+    const char* description = nullptr;
+    const char* badge = nullptr;
+    std::uint32_t dot = 0;       // Colored status dot before the description.
+    const char* link = nullptr;  // Clickable text under the description.
+};
+// One row: text on the left, controls on the right. Returns false when filtered out. While true, draw controls on
+// one line (SameLine between them) that add up to `controlWidth`, then call endSetting.
+bool beginSetting(const SettingText& text, float controlWidth, bool* linkPressed = nullptr);
+void endSetting();
+bool settingToggle(const SettingText& text, bool* value);
+bool settingEnum(const SettingText& text, int* value, const char* const* names, int count);
+bool settingSegments(const SettingText& text, int* value, const char* const* names, int count);
+bool settingInt(const SettingText& text, int* value, int min, int max, const char* format = "%d");
+bool settingFloat(const SettingText& text, float* value, float min, float max, const char* format = "%.2f");
+bool settingButton(const SettingText& text, const char* button, Icon icon = Icon::None);
+// Click to record a new binding. `cleared` adds a clear button when there is a binding to clear.
+bool settingShortcut(const SettingText& text, const char* binding, bool recording, bool* cleared = nullptr);
+// A color shown as it is stored (sRGB), with its hex value.
+bool settingColor(const SettingText& text, float* rgb);
+void settingInfo(const char* title, const char* value);
+void settingNote(const char* text, std::uint32_t tint = 0, Icon icon = Icon::None);
+
+bool toggle(const char* id, bool* value);
+// Text input the height of the other settings controls. `reveal` hides the text and adds an eye button.
+bool settingsField(const char* id, char* buffer, std::size_t capacity, const char* placeholder, float width,
+                   bool* reveal = nullptr);
+bool settingsButton(const char* label, float width = 0.0f, bool primary = false, Icon icon = Icon::None);
+// Confirms something that can't be undone.
+bool dangerButton(const char* label, float width);
+float settingsButtonWidth(const char* label, Icon icon = Icon::None);
+// Level meter: `level` from 0 to 1. Dimmed when not `live`.
+void levelMeter(float level, bool live, float width);
+// Theme choices, each drawn as a small Studio in its own colors. Returns the clicked index, or -1.
+int themeCards(const char* const* names, const ThemeSettings* themes, int count, int selected);
+// A short message over the bottom of the window.
+void settingsToast(const char* text, float alpha);
 
 } // namespace bui
