@@ -1,7 +1,7 @@
 """Try local speech recognition on a microphone or the same audio file."""
 
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext, suppress
 import json
 import os
 from pathlib import Path
@@ -196,22 +196,76 @@ def shared_microphone_settings(sd, device):
     return None
 
 
+class HerPreview:
+    """The listener's side of a LiveTranscript it shares with dictation: while the user dictates, and once the
+    screen holds dictation's words, only something of hers that the listener put there may be changed."""
+
+    def __init__(self, live, dictation):
+        self.live, self.dictation = live, dictation
+        self.showing = False
+
+    def __getattr__(self, name):  # on(), close() and `settled` are the same for both.
+        return getattr(self.live, name)
+
+    def _dictating(self):
+        if self.dictation.active:
+            self.showing = False  # Dictation cleared the screen when it began.
+            return True
+        return False
+
+    def due(self):
+        return not self._dictating() and self.live.due()
+
+    def offer(self, audio, before=None):
+        if not self._dictating():
+            self.showing = True
+            self.live.offer(audio, before)
+
+    def show(self, text):
+        if not self._dictating():
+            self.showing = True
+            self.live.show(text)
+
+    def finish(self, text):
+        if not self._dictating():
+            self.showing = False
+            self.live.finish(text)
+
+    def hold(self):
+        if not self._dictating() and self.showing:
+            self.live.hold()
+
+    def clear(self):
+        if not self._dictating() and self.showing:
+            self.showing = False
+            self.live.clear()
+
+
 def listen(args, on_final=None, should_stop=None, input_controls=None, on_status=None, on_meter=None,
-           on_idle=None, live=None):
+           on_idle=None, live=None, dictation=None):
     """on_idle() is polled between utterances; it may return a callable to run with the mic muted.
-    live is an optional LiveTranscript that shows the words while the user is still talking."""
+    live is an optional LiveTranscript that shows the words while the user is still talking.
+    dictation is an optional Dictation that shares the recognizer; she hears nothing while it records."""
     import sounddevice as sd
 
     decode, streaming = load_engine(args.engine, args)
-    if live and live.load is None:
-        # The preview uses the same recognizer on its own thread, one decode at a time.
+    recognizing = nullcontext()
+    if live or dictation:
+        # The preview and dictation use the same recognizer on their own threads, one decode at a time.
         recognize, recognizing = decode, Lock()
 
         def decode(samples):
             with recognizing:
                 return recognize(samples)
 
-        live.decode = decode
+        if live and live.load is None:
+            live.decode = decode
+
+    def decode_stream():
+        while streaming.is_ready(stream):
+            with recognizing:  # One step at a time, so another thread's decode can get in between.
+                streaming.decode_stream(stream)
+
     window = 512
     if streaming:
         stream = streaming.create_stream()
@@ -234,6 +288,9 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
     def update_meter(samples, speech=None):
         nonlocal meter_until
         if on_meter is None:
+            return
+        if dictation is not None and dictation.active:  # The meter is dictation's until it is done.
+            meter_until = 0.0
             return
         if samples is None:
             meter_until = 0.0
@@ -275,13 +332,15 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
 
     def finish_stale_pending():
         # The user stopped right at a split, so no shorter segment follows to end the turn.
-        if pending_texts and not vad.is_speech_detected() and perf_counter() - pending_at > CONTINUE_GRACE_SECONDS:
+        if (pending_texts and not dictated and not vad.is_speech_detected()
+                and perf_counter() - pending_at > CONTINUE_GRACE_SECONDS):
             finish_pending()
 
     last_partial = ""
     captured = Queue(maxsize=RATE * 8 // window)
     muted = Event()
     dropped = False
+    dictated = False  # Dictation began while her input was open; what she had half heard must be dropped.
 
     def clear_capture():
         while True:
@@ -299,12 +358,19 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
             return
         run_muted(lambda: on_final(text))
 
+    def dictating(use_system_audio):
+        # Computer audio is not the user's voice, so she keeps hearing it.
+        return dictation is not None and not use_system_audio and dictation.active
+
     def read_controls():
         if input_controls is None:
-            return args.device, False, 0, False, bool(getattr(args, "system_audio", False))
-        values = input_controls()
-        if len(values) == 4:
-            return (*values, False)
+            values = args.device, False, 0, False, bool(getattr(args, "system_audio", False))
+        else:
+            values = input_controls()
+            if len(values) == 4:
+                values = (*values, False)
+        if dictating(values[4]):
+            return (values[0], True, *values[2:])
         return values
 
     def run_muted(action):
@@ -318,12 +384,14 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
             current_system = manual == SYSTEM_AUDIO_TALK_MODE
 
             def watch():
-                nonlocal talking, active_input, released_during_reply
+                nonlocal talking, active_input, released_during_reply, dictated
                 previous = initially_active
                 while not finished.wait(0.02):
                     device, is_muted, mode, active, use_system_audio = read_controls()
                     if interrupted.is_set():
                         if not active or is_muted or mode != manual or use_system_audio != current_system:
+                            # Closing may come before the callback notices, so note it here as well.
+                            dictated |= dictating(use_system_audio)
                             close_input()
                             released_during_reply = True
                             return
@@ -331,7 +399,7 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
                         clear_capture()
                         talking = True
                         muted.clear()
-                        active_input = ("system", False) if use_system_audio else ("mic", device, False)
+                        active_input = ("system", False) if use_system_audio else ("mic", device, False, False)
                         if open_input(device, use_system_audio):
                             interrupted.set()
                         else:
@@ -360,7 +428,11 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
                 muted.clear()
 
     def record(audio, frames, timing, status):
-        nonlocal dropped
+        nonlocal dropped, dictated
+        # Checked here too: the listener may be busy for the whole of a short dictation.
+        if dictating(active_input[0] == "system"):
+            dictated = True
+            return
         if muted.is_set() or (manual and not talking):
             return
         dropped |= bool(status.input_overflow)
@@ -453,6 +525,17 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
         elif live:
             live.clear()
 
+    if dictation is not None:
+        try:
+            dictation.start(decode, live)
+        except Exception as error:
+            print(f"Dictation unavailable: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
+            with suppress(Exception):
+                dictation.close()
+            dictation = None
+    if live and dictation:
+        live = HerPreview(live, dictation)
+
     try:
         with ExitStack() as capture:
             while True:
@@ -461,9 +544,13 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
                 if perf_counter() >= next_check:
                     next_check = perf_counter() + 0.02
                     device, is_muted, manual_mode, talk_active, use_system_audio = read_controls()
-                    controls = ("system", False) if use_system_audio else ("mic", device, is_muted)
+                    controls = (("system", False) if use_system_audio
+                                else ("mic", device, is_muted, dictating(False)))
                     mode_changed = manual_mode != manual
                     input_changed = active_input != controls
+                    if dictated:  # Handled like any input change below, which drops what she had heard.
+                        dictated = released_during_reply = False
+                        input_changed = True
                     manual_released = not input_changed and not mode_changed and not talk_active
                     system_ended = manual == SYSTEM_AUDIO_TALK_MODE and not use_system_audio
                     peek_ended = not input_changed and manual == CORNER_PEEK_TALK_MODE and manual_mode == 0
@@ -537,8 +624,7 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
                 elif streaming:
                     update_meter(samples)
                     stream.accept_waveform(RATE, samples)
-                    while streaming.is_ready(stream):
-                        streaming.decode_stream(stream)
+                    decode_stream()
                     text = streaming.get_result(stream).strip()
                     if streaming.is_endpoint(stream):
                         if text:
@@ -572,8 +658,7 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
         if streaming:
             stream.accept_waveform(RATE, np.zeros(RATE // 4, dtype=np.float32))
             stream.input_finished()
-            while streaming.is_ready(stream):
-                streaming.decode_stream(stream)
+            decode_stream()
             text = streaming.get_result(stream).strip()
             if text:
                 emit(args, args.engine, "final", text)
@@ -586,6 +671,8 @@ def listen(args, on_final=None, should_stop=None, input_controls=None, on_status
         raise RuntimeError(f"{error}. Try another input with --devices and --device.") from error
     finally:
         update_meter(None)
+        if dictation is not None:
+            dictation.close()  # Before the preview, which a paste in progress still writes to.
         if live:
             live.close()
 

@@ -16,6 +16,7 @@ from typing import NamedTuple
 
 from coding_delegates import AGENTS, command_prefix
 from desktop_agent import DesktopTools, windows_approval
+from dictation import Dictation
 from live_transcript import LiveTranscript, transcript_file
 from model_setup import FLUID_SPEECH_PRO, ensure_speech_models, missing_models
 from remote_bridge import RemoteBridge, remote_enabled, remote_token
@@ -439,12 +440,21 @@ def converse(args, command, environment, desktop, finished_agents, microphones, 
                     return True
             raise RuntimeError("compAInion closed.")
 
+        def microphone():
+            settings = read_voice_settings()
+            return settings.device if settings.device in microphones else None
+
+        # A typed session has no microphone to share with dictation.
+        dictation = None if args.text else Dictation(VOICE_DIR, microphone, publish_meter)
+
         def claim(report):
             # Each run's notification enters the conversation once, keyed by its run ID.
             return bool(desktop and isinstance(report, dict)
                         and desktop.delegates.claim_delivery(report.get("run_id")))
 
         def next_report():
+            if dictation and dictation.active:
+                return None  # Nothing starts while the user is mid-sentence.
             while True:
                 try:
                     report = finished_agents.get_nowait()
@@ -466,6 +476,8 @@ def converse(args, command, environment, desktop, finished_agents, microphones, 
         def listen_status(state):
             if state in ("Listening", "Waiting for talk key", "Waiting for Corner Peek") and desktop and desktop.delegates.active():
                 state = "Waiting for coding agent"
+            if state == "Microphone muted" and dictation and dictation.active:
+                state = "Dictating"
             set_voice_status(state)
 
         if desktop and not args.text:
@@ -502,7 +514,7 @@ def converse(args, command, environment, desktop, finished_agents, microphones, 
 
             def input_controls():
                 settings = read_voice_settings()
-                device = settings.device if settings.device in microphones else None
+                device = microphone()
                 mode = settings.talk_mode if settings.talk_mode in (1, 2) else 0
                 mode, active, system_audio = read_talk_state(talk_state, mode)
                 if system_audio:
@@ -511,7 +523,8 @@ def converse(args, command, environment, desktop, finished_agents, microphones, 
 
             listen(args, on_final=turn, should_stop=lambda: chat.poll() is not None,
                    input_controls=input_controls, on_status=listen_status, on_meter=publish_meter,
-                   on_idle=next_report, live=live_transcript(args, lambda: chat.poll() is not None))
+                   on_idle=next_report, live=live_transcript(args, lambda: chat.poll() is not None),
+                   dictation=dictation)
             return chat.poll() or 0
         finally:
             try:
