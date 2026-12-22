@@ -312,26 +312,26 @@ Settings are saved in `build/voice-chat/controls.cfg` and apply to the next repl
 
 ### Dictation
 
-Press a shortcut in any app, talk, and your words are pasted there. It works in Live and in Studio, uses the speech model you already chose, and never presses Enter. Voice chat must be running and finished loading.
+Press a shortcut in any app, talk, and your words are pasted into the app in front. It works in Live and in Studio, uses the speech model you already chose, and never presses Enter. Voice chat must be running and finished loading.
 
 No shortcut is set at first, so dictation is off. Set **Dictation shortcut** under **Settings → Microphone → Dictation** (it is also listed under **Settings → Shortcuts**). It can be:
 - A function key (F1 to F24), Insert, Pause or Scroll Lock.
-- A single Ctrl, Shift or Alt, on either side.
+- A single Ctrl, Shift or Alt, on either side. Right Alt doesn't work alone on keyboard layouts where it is AltGr.
 - Another key together with Ctrl or Alt.
 
-**Ctrl+V** can't be used, because it is what pastes your words, and neither can a shortcut compAInion already uses. With a single Ctrl, Shift or Alt, a press that is joined by another key or a mouse button, such as Right Ctrl+C, is left to that shortcut and doesn't dictate.
+**Ctrl+V** can't be used, because it is what pastes your words, and neither can a shortcut compAInion already uses. With a single Ctrl, Shift or Alt, a press that is joined by another key or a mouse button, such as Right Ctrl+C, is left to that shortcut and doesn't dictate. In Hold mode, another key or a click partway through also drops the recording.
 
-**Shortcut mode** is one of:
+**Shortcut mode** is one of these (Hold is the default):
 - **Hold:** talk while you hold the shortcut, and let go to paste. Presses shorter than 0.3 seconds are ignored.
 - **Toggle:** press once to start, again to paste.
 
 While you dictate, she doesn't hear you, whatever her listening mode, and it works with her microphone muted. She goes silent: a reply already under way carries on without sound.
 
-**Your clipboard.** Pasting puts your words on the clipboard and sends Ctrl+V. Half a second later, what you had copied before is put back, unless you copied something else in the meantime. Pasted dictations are marked to stay out of Windows clipboard history and cloud sync.
+**Your clipboard.** Pasting puts your words on the clipboard and sends Ctrl+V. Half a second later, what you had copied before is put back, unless you copied something else in the meantime, or it held more than 64 MB or something that can't be saved. Pasted dictations are marked to stay out of Windows clipboard history and cloud sync.
 
-If the desktop or taskbar is in front, or the app is running as administrator, the words can't be pasted. A message on screen says so, and your words stay on the clipboard for you to paste with Ctrl+V. If they went somewhere without a text box, right-click the tray icon and choose **Copy last dictation**. It is greyed out until there is one, and only the latest is kept, until voice chat closes. Opening the tray menu cancels a dictation in progress.
+If the desktop or taskbar is in front, the words can't be pasted. A message on screen says so, and your words stay on the clipboard for you to paste with Ctrl+V. compAInion can't paste into an app running as administrator, and the shortcut may not respond while one is in front. If a message says **Couldn't paste. Right-click the tray icon to copy your words.**, or your words went somewhere without a text box, right-click the tray icon and choose **Copy last dictation**. It is greyed out until there is one, and only the latest is kept, until voice chat closes. Opening the tray menu cancels a dictation in progress.
 
-**Privacy.** The audio and text stay on your PC: they are not sent to her, DeepSeek or Fish Audio, and are not logged. With **Show what I'm saying** on, the words also pass through a local preview file, `build\voice-chat\live-transcript.txt`. One exception: **Copy last dictation** is an ordinary copy, so Windows clipboard history, and its cloud sync if you turned that on, can keep those words.
+**Privacy.** The audio and text stay on your PC: they are not sent to her, DeepSeek or Fish Audio, and are not logged. With **Show what I'm saying** on, the words also pass through a local preview file, `build\voice-chat\live-transcript.txt`. One exception: **Copy last dictation** is an ordinary copy, so Windows clipboard history, and its cloud sync if you turned that on, can keep those words. Words left on the clipboard or on screen can still be seen by her if you let her read the clipboard or screen.
 
 ## Companion capabilities
 
