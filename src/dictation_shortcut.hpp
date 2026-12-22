@@ -6,10 +6,13 @@
 
 namespace waifu {
 
+// Pasting the words sends this, so reserving it would swallow them.
+inline constexpr Shortcut pasteShortcut{GLFW_KEY_V, GLFW_MOD_CONTROL};
+
 // None, a lone modifier, a key nothing is typed with, or a combination with Ctrl or Alt.
 inline bool validDictationShortcut(Shortcut shortcut) {
     const int key = shortcut.key;
-    return validShortcut(shortcut, true) &&
+    return validShortcut(shortcut, true) && shortcut != pasteShortcut &&
            (key == GLFW_KEY_UNKNOWN || modifierForKey(key) || (key >= GLFW_KEY_F1 && key <= GLFW_KEY_F24) ||
             key == GLFW_KEY_INSERT || key == GLFW_KEY_PAUSE || key == GLFW_KEY_SCROLL_LOCK ||
             (shortcut.modifiers & (GLFW_MOD_CONTROL | GLFW_MOD_ALT)) != 0);

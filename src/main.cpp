@@ -628,10 +628,12 @@ void verifyDictation() {
     }
     const auto valid = [](int key, int modifiers = 0) { return waifu::validDictationShortcut(Shortcut{key, modifiers}); };
     check(valid(GLFW_KEY_UNKNOWN) && valid(GLFW_KEY_RIGHT_CONTROL) && valid(GLFW_KEY_F8) &&
-              valid(GLFW_KEY_D, GLFW_MOD_CONTROL | GLFW_MOD_ALT) && valid(GLFW_KEY_PAUSE),
+              valid(GLFW_KEY_D, GLFW_MOD_CONTROL | GLFW_MOD_ALT) && valid(GLFW_KEY_PAUSE) &&
+              valid(GLFW_KEY_V, GLFW_MOD_CONTROL | GLFW_MOD_ALT),
           "a usable shortcut was rejected");
     check(!valid(GLFW_KEY_D) && !valid(GLFW_KEY_D, GLFW_MOD_SHIFT) && !valid(GLFW_KEY_SPACE) && !valid(GLFW_KEY_ENTER),
           "a typing key was accepted");
+    check(!valid(GLFW_KEY_V, GLFW_MOD_CONTROL), "the paste shortcut was accepted");
     std::cout << "Dictation shortcut rules hold\n";
 }
 #endif

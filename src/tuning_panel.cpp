@@ -899,7 +899,8 @@ bool TuningPanel::recordShortcut(int id, const char* label, Shortcut& binding, s
     if (std::ranges::any_of(conflicts, [&](Shortcut other) { return sameShortcut(chord, other); })) {
         status_ = "That shortcut is already in use.";
     } else if (frame_.voice && &binding == &frame_.voice->dictationShortcut && !validDictationShortcut(chord)) {
-        status_ = "Use a function key, a single Ctrl, Shift or Alt, or a combination with Ctrl or Alt.";
+        status_ = chord == pasteShortcut ? "Ctrl+V is used to paste your words. Choose another shortcut."
+                                         : "Use a function key, a single Ctrl, Shift or Alt, or a combination with Ctrl or Alt.";
     } else if (!validShortcut(chord, optional)) {
         status_ = "That key can't be used as a shortcut.";
     } else if (binding != chord) {
