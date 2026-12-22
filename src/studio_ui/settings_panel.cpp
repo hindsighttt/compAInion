@@ -351,7 +351,7 @@ void SettingsUi::shortcuts(TuningPanel& t) {
     const auto muteLive = voice ? effectiveVoiceShortcut(voice->muteShortcut, true) : Shortcut{};
     const auto computer = voice ? voice->systemAudioShortcut : Shortcut{};
     const auto dictation = voice ? voice->dictationShortcut : Shortcut{};
-    bui::settingsSection("On your desktop", "These work in every app while she is live.");
+    bui::settingsSection("On your desktop", "These work in every app. Peek and Return to Studio only while she is live.");
     const std::array peekConflicts{d.openStudio, talkLive, muteLive, computer, dictation};
     w.desktopEdited |= shortcutSetting(t, 30, "Peek", "Shows or hides the corner portrait or card.", d.peek, peekConflicts);
     const std::array openConflicts{d.peek, talkLive, muteLive, computer, dictation};

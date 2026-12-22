@@ -333,9 +333,14 @@ void VoiceControls::updateDictation([[maybe_unused]] bool blocked, [[maybe_unuse
     };
     if (!off) {
         const bool modifierOnly = modifierForKey(shortcut.key) != 0;
+        const bool wasStopping = dictationTrigger_.stopping();
         const auto event = dictationTrigger_.update(
             DesktopOverlay::globalShortcutDown(shortcut), modifierOnly && DesktopOverlay::otherKeyDown(shortcut),
             modifierOnly, dictationMode == 1, now);
+        // While Alt is still down, or letting go of it moves the other app to its menu bar and the paste is lost.
+        const bool loneAlt = shortcut.modifiers == 0 && modifierForKey(shortcut.key) == GLFW_MOD_ALT;
+        if (loneAlt && (event == DictationEvent::Start || (!wasStopping && dictationTrigger_.stopping())))
+            DesktopOverlay::maskAltRelease();
         if (event == DictationEvent::Start) {
             // Ids come from the clock: the voice process ignores one an earlier run left in the file.
             const auto clock = std::chrono::duration_cast<std::chrono::milliseconds>(

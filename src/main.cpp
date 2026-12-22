@@ -641,7 +641,9 @@ void verifyDictation() {
         step(chord, false, false, true, true, 0.1, None, "a toggled modifier stopped on release");
         step(chord, false, true, true, true, 0.5, None, "typing stopped a toggled recording");
         step(chord, false, false, true, true, 0.6, None, "typing stopped a toggled recording");
+        check(!chord.stopping(), "a modifier was seen stopping before it was pressed");
         step(chord, true, false, true, true, 1.0, None, "a modifier stopped before it was known to be alone");
+        check(chord.stopping(), "the press that may stop a toggled recording was not reported");
         step(chord, true, true, true, true, 1.1, None, "a shortcut of the other app stopped a toggled recording");
         step(chord, false, false, true, true, 1.2, None, "a shortcut of the other app stopped a toggled recording");
         step(chord, true, false, true, true, 2.0, None, "a modifier stopped before it was released");
@@ -1558,7 +1560,9 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
             speech->poll();
             if (voice && voice->duckApps && !ducker) ducker.emplace(voice->settingsFile.parent_path() / "duck-recovery.txt");
             else if (ducker && !(voice && voice->duckApps)) ducker.reset(); // Toggled off: destructor restores volumes.
-            if (ducker) ducker->set(speech->playing(), 1.0f - static_cast<float>(voice->duckAmount) / 100.0f);
+            // Other apps are not lowered for a reply the user cannot hear.
+            if (ducker) ducker->set(speech->playing() && !voice->dictationQuiet(now),
+                                    1.0f - static_cast<float>(voice->duckAmount) / 100.0f);
             avatar->setSpeechViseme(speech->viseme(), elapsed);
             const auto emotion = voice && voice->emotions ? static_cast<std::size_t>(std::clamp(speech->emotion(), 0, 6)) : 0;
             avatar->setEmotion(animation.faces[emotion], elapsed);

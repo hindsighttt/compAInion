@@ -34,6 +34,7 @@ constexpr wchar_t windowClass[] = L"WaifuAI.DesktopOverlay";
 constexpr UINT trayMessage = WM_APP + 1;
 constexpr int peekHotkeyId = 1;
 constexpr int dictationHotkeyId = 2;
+constexpr int altMaskKey = 0xE8; // A virtual key Windows leaves unassigned.
 constexpr UINT_PTR menuTimerId = 1;
 // The microphone meter never takes the mouse.
 constexpr DWORD overlayStyles = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW |
@@ -1329,7 +1330,8 @@ bool DesktopOverlay::otherKeyDown(Shortcut shortcut) {
     const int own = virtualKey(shortcut.key, foregroundKeyboardLayout());
     for (int vk = VK_LBUTTON; vk < 0xFF; ++vk) {
         // The either-side codes repeat the left and right ones below. Some input method keys never report release.
-        if (vk == own || (vk >= VK_SHIFT && vk <= VK_MENU) || (vk >= 0xF0 && vk <= 0xF5) || vk == VK_PACKET) continue;
+        if (vk == own || (vk >= VK_SHIFT && vk <= VK_MENU) || (vk >= 0xF0 && vk <= 0xF5) || vk == VK_PACKET ||
+            vk == altMaskKey) continue;
         if (vk >= VK_LSHIFT && vk <= VK_RMENU) {
             constexpr int modifiers[]{GLFW_MOD_SHIFT, GLFW_MOD_CONTROL, GLFW_MOD_ALT};
             if (shortcut.modifiers & modifiers[(vk - VK_LSHIFT) / 2]) continue;
@@ -1337,6 +1339,16 @@ bool DesktopOverlay::otherKeyDown(Shortcut shortcut) {
         if (down(vk)) return true;
     }
     return false;
+}
+
+void DesktopOverlay::maskAltRelease() {
+    INPUT keys[2]{};
+    for (auto& key : keys) {
+        key.type = INPUT_KEYBOARD;
+        key.ki.wVk = altMaskKey;
+    }
+    keys[1].ki.dwFlags = KEYEVENTF_KEYUP;
+    SendInput(2, keys, sizeof(INPUT)); // Dropped for an administrator window, where nothing can be pasted anyway.
 }
 
 ReservedHotkey::~ReservedHotkey() { update({}); }

@@ -61,6 +61,8 @@ public:
         return DictationEvent::Stop;
     }
     [[nodiscard]] bool recording() const { return recording_; }
+    // A lone modifier is down that will stop a toggled recording if it is released alone.
+    [[nodiscard]] bool stopping() const { return stopping_; }
 
 private:
     bool wasDown_ = true;

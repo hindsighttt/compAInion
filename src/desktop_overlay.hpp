@@ -189,6 +189,8 @@ public:
     [[nodiscard]] static bool globalShortcutDown(Shortcut shortcut);
     // A key or mouse button that is not part of the shortcut is down.
     [[nodiscard]] static bool otherKeyDown(Shortcut shortcut);
+    // Presses a key that does nothing, so releasing a held Alt is not taken as a call for the menu bar.
+    static void maskAltRelease();
 
 private:
     struct Impl;
