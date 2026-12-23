@@ -9,6 +9,7 @@
 #include "avatar.hpp"
 #include "render_settings.hpp"
 #include "tuning_panel.hpp"
+#include "updates.hpp"
 
 #include <functional>
 #include <optional>
@@ -26,7 +27,7 @@ using ui::Tone;
 
 enum class Workspace { Talk, Look, Motion, Character, Desktop };
 inline const std::array<std::string, 5> workspaceNames{"Talk", "Look", "Motion", "Character", "Desktop"};
-enum class Dialog { None, Palette, SaveAs, Quit };
+enum class Dialog { None, Palette, SaveAs, Quit, Update };
 enum class Notice { Plain, Good, Warn };
 
 struct Toast {
@@ -47,6 +48,9 @@ struct App {
     bool uncovered = false, opened = false; // The opening animation: the cover started to open, and it's gone.
     float loading = -1; // A capture script can hold the loading picture here.
     bool quit = false;      // The person confirmed it.
+    waifu::Updates updates;
+    bool updating = false;  // It quits to install an update.
+    bool automaticUpdates = true;
     std::string spotlight;  // A setting to point out, by its key.
     std::string spotlightGroup; // The card it is on, which opens for it.
     double spotlightAt = -100;
@@ -197,6 +201,8 @@ struct StudioUi {
     static void palette(TuningPanel& t);
     static void saveAs(TuningPanel& t);
     static void quit(TuningPanel& t);
+    static void confirmUpdate(TuningPanel& t);
+    static void restartToUpdate(TuningPanel& t);
     static void toasts();
 
     static void applyPreset(TuningPanel& t, int index); // One of lookPresetNames, from 1.

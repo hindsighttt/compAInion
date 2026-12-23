@@ -9,6 +9,8 @@ inline constexpr auto voice = "@character_voice@"; // A Fish Audio voice ID.
 inline constexpr auto model = "@character_model@"; // Opening this file for the first time makes her character.
 inline constexpr auto clipPrefix = "@character_clipPrefix@"; // What her animation names start with.
 
+inline constexpr auto startingLook = "@character_startingLook@"; // In the presets folder.
+
 struct Look {
     const char* name;
     const char* file; // In the presets folder.

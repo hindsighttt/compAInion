@@ -71,8 +71,8 @@ void Mascot::update(const Pose& pose, float pointerX, float pointerY, bool still
     }
     const float dx = pointerX - windowWidth * 0.5f, dy = pointerY - (top_ + size_ * 0.5f), gap = std::max(std::hypot(dx, dy), 1.0f);
     const float reach = std::min(1.0f, gap / 180);
-    x_ += ((pose.away ? 0 : dx / gap * reach) * 2.1f - x_) * ease(9);
-    y_ += ((pose.away ? 0.6f : dy / gap * reach) * 1.7f - y_) * ease(9);
+    x_ += (dx / gap * reach * 2.1f - x_) * ease(9);
+    y_ += (dy / gap * reach * 1.7f - y_) * ease(9);
     fill_ += (pose.fill - fill_) * ease(7);
     static std::minstd_rand random{std::random_device{}()};
     if (now > blink_ + 0.17) blink_ = now + std::uniform_real_distribution(2.2, 5.4)(random);

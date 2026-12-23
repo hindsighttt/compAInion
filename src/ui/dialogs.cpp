@@ -211,10 +211,35 @@ void StudioUi::quit(TuningPanel& t) {
     endModal(m);
 }
 
+// Only for a look that isn't saved. Otherwise the button restarts at once.
+void StudioUi::confirmUpdate(TuningPanel& t) {
+    using namespace ui;
+    const std::string about = characterName(t) + "'s look has changes you haven't saved. Restarting discards them.";
+    const Type relaxed{Face::Regular, 14, 22.75f};
+    const float height = paragraph(nullptr, 0, 0, 384, about, relaxed, theme.dim);
+    Modal m = beginModal("Restart to update?", app.dialog == Dialog::Update, 440, 28 + 33 + 8 + height + 28 + 40 + 28);
+    if (!m.draw) return;
+    if (m.dismissed) app.dialog = Dialog::None;
+    text(m.list, m.box.x + 28, m.box.y + 28, "Restart to update?", title22, theme.fg);
+    paragraph(m.list, m.box.x + 28, m.box.y + 69, 384, about, relaxed, theme.dim);
+    const float y = m.box.b() - 68, save = buttonWidth("Save and restart"), leave = buttonWidth("Restart without saving"), stay = buttonWidth("Cancel");
+    float right = m.box.r() - 28;
+    if (button(id("Save and restart"), {right - save, y, save, 40}, "Save and restart", Tone::Light)) {
+        saveLook(t); // The main loop writes it in this same frame, before the restart is taken.
+        if (!lookChanged(*t.frame_.settings)) restartToUpdate(t); // Saving says why when it fails.
+    }
+    right -= save + 8;
+    if (button(id("Restart without saving"), {right - leave, y, leave, 40}, "Restart without saving")) restartToUpdate(t);
+    right -= leave + 8;
+    if (ghostButton(id("Cancel update"), {right - stay, y, stay, 40}, "Cancel")) app.dialog = Dialog::None;
+    endModal(m);
+}
+
 void StudioUi::dialogs(TuningPanel& t) {
     palette(t);
     saveAs(t);
     quit(t);
+    confirmUpdate(t);
 }
 
 } // namespace waifu

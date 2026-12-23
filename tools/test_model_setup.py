@@ -53,6 +53,34 @@ class ModelSetup(unittest.TestCase):
             model_setup.ensure_speech_models(self.models, lambda _: None)
         self.assertEqual(list(self.models.glob("*.part")), [])
 
+    def test_carries_on_where_a_download_was_cut_off(self):
+        data, asked = bytes(range(256)) * 16, []
+
+        class Ranges(QuietHandler):
+            def do_GET(self):
+                asked.append(self.headers.get("Range"))
+                start = int((asked[-1] or "bytes=0-")[6:-1])
+                if start >= len(data):
+                    return self.send_error(416)
+                self.send_response(206 if start else 200)
+                self.send_header("Content-Length", str(len(data) - start))
+                self.end_headers()
+                self.wfile.write(data[start:])
+
+        server = HTTPServer(("127.0.0.1", 0), Ranges)
+        Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.models.mkdir()
+        target = self.models / "model"
+        for already, requests in ((data[:1000], ["bytes=1000-"]), (data + b"too much", [f"bytes={len(data) + 8}-", None])):
+            asked.clear()
+            (self.models / "model.part").write_bytes(already)
+            model_setup.download(f"http://127.0.0.1:{server.server_port}/x", target, "Test", lambda _: None, lambda: False)
+            self.assertEqual(target.read_bytes(), data)
+            self.assertEqual(asked, requests)
+            self.assertFalse((self.models / "model.part").exists())
+
     def test_cancel_stops_the_download(self):
         with self.assertRaises(RuntimeError):
             model_setup.download(f"{model_setup.RELEASES}/{model_setup.VAD}", self.models / "x", "Test",

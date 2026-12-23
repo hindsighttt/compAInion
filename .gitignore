@@ -10,6 +10,7 @@ CMakeUserPresets.json
 /cissia-operating-prompt.txt
 /cissia-system-prompt.txt
 *-prompt.txt
+!/tools/default-operating-prompt.txt
 
 # Binary assets (keep license files)
 *.glb
@@ -48,3 +49,7 @@ venv/
 
 # Planning notes, kept on this computer only
 /docs/superpowers/
+
+# CC character workflow, kept on this computer only
+/docs/cc-vrm-workflow.md
+/tools/cc_vrm/

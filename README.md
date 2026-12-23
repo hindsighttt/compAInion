@@ -26,12 +26,14 @@ compAInion is a real-time desktop companion. A toon-shaded 3D character renders 
 You need Windows 10 or 11 (64-bit) with an OpenGL 3.3 graphics driver, a microphone, and an internet connection for the first launch.
 
 1. Download `compAInion-Setup-<version>.exe` from the release and run it. It installs for your user only (no administrator prompt) and includes its own Python, Node.js and FFmpeg, so there is nothing else to install.
-2. Click **Install**, or **Options** first to pick the folder, a desktop shortcut and starting with Windows. It then asks for your DeepSeek and Fish Audio API keys and saves them only on this PC. You can skip this and add them later (see [API keys](#api-keys)).
-3. Start compAInion from the Start menu. On the first launch it downloads the Parakeet speech model (about 650 MB) and shows the progress in Studio; after that it starts offline-ready and listening.
+2. Click **Install**, or **Options** first to pick the folder, a desktop shortcut and starting with Windows.
+3. Start compAInion from the Start menu. The first time, a short setup checks that everything is there, asks for your DeepSeek and Fish Audio API keys if they are missing (see [API keys](#api-keys)), and lets you choose her model, name and personality, your microphone, what she may do and where she sits. It downloads the Parakeet speech model (about 650 MB) while you carry on. **Finish later** opens Studio, and the setup continues from the same step the next time.
 
-To update, run the newer installer: your characters, settings, keys and own files stay as they are, and if anything goes wrong the old version is put back. Running the same version again offers a repair. Uninstall from Windows' **Settings → Apps**, where you can also choose to delete your data.
+An installed copy updates itself. It looks for a new version on GitHub once a day, downloads it in the background and installs it the next time compAInion starts. To install it right away, click **Restart to update** at the top of Studio. Every download is checked against the SHA-256 that GitHub lists, and the request says nothing about you beyond what any web request does. Turn this off with **Settings → General → Update automatically**; **Settings → About** can still check by hand. Copies built from source don't check, so update them with Git. Version 0.9.2 and older can't update themselves yet.
 
-For scripts, `compAInion-Setup-<version>.exe --silent` installs or updates without a window. Add `--folder <path>`, `--desktop-shortcut`, `--start-with-windows` or `--close-app` as needed. It exits with 0 when done, 1 on an error, 2 when compAInion is open, 3 without enough space, 4 when the download is damaged and 5 when it can't be installed there. `Uninstall.exe --silent` in the install folder removes it again, with `--delete-data` also your data.
+To update by hand, run the newer installer: your characters, settings, keys and own files stay as they are, and if anything goes wrong the old version is put back. Running the same version again offers a repair. Uninstall from Windows' **Settings → Apps**, where you can also choose to delete your data.
+
+For scripts, `compAInion-Setup-<version>.exe --silent` installs or updates without a window. Add `--folder <path>`, `--desktop-shortcut`, `--start-with-windows` or `--close-app` as needed. It exits with 0 when done, 1 on an error, 2 when compAInion is open, 3 without enough space, 4 when the download is damaged and 5 when it can't be installed there. The app itself uses `--update --folder <path>`, which updates that copy without questions and opens it again (`--startup` opens it in Live). `Uninstall.exe --silent` in the install folder removes it again, with `--delete-data` also your data.
 
 Licenses for everything bundled are in the `licenses` folder of the install and in `licenses/THIRD-PARTY-NOTICES.md`.
 
@@ -60,14 +62,15 @@ cmake -S . -B build
 cmake --build build --config Release --parallel
 ```
 
-The personality prompts and Cissia's look aren't in the repository. Without them everything still builds, and the build says what is missing.
+The personality prompts and Cissia's look aren't in the repository. Without them everything still builds, and voice chat uses the starter prompts `tools/default-personality.txt` and `tools/default-operating-prompt.txt`. To write your own, copy them to the project folder as `cissia-system-prompt.txt` and `cissia-operating-prompt.txt`.
 
-Run all tests with `python tools/run_tests.py`. Add a name to run only some, such as `python tools/run_tests.py dictation`, or `--setup` to test the installer too.
+Run all tests with `python tools/run_tests.py`. Add a name to run only some, such as `python tools/run_tests.py dictation`, or `--setup` to test the installer too. `updates` tests automatic updates with a server on this computer in GitHub's place.
 
 | Command | What it does |
 | --- | --- |
 | `.\build\Release\compAInion.exe` | Opens the last-used character in Studio with voice chat |
 | `.\build\Release\compAInion.exe --viewer-only` | Opens Studio without starting voice chat |
+| `.\build\Release\compAInion.exe --first-start` | Tries the first setup in a temporary folder. Your characters, keys and settings stay as they are. Add `account` to see the planned steps with a compAInion account, which connect to nothing yet |
 | `.\build\Release\compAInion.exe "C:\path\to\avatar.glb"` | Opens a specific model |
 | `.\build\Release\compAInion.exe --live` | Starts directly in Live mode |
 | `.\build\Release\compAInion.exe --startup` | Starts voice chat in Live with no console window (used by **Start with Windows**) |
@@ -108,6 +111,7 @@ Git ignores `build/` and every `*.key`, `.env`, `*secret*` and `*token*` file, s
 | "Voice chat isn't set up yet" | Run **Setup.cmd** in the compAInion folder |
 | "The voice session stopped with an error" | The dialog shows the end of `build\voice-chat\session.log`, which holds the voice session's full output. Missing keys, a missing Node.js, or no microphone are the usual causes |
 | She doesn't answer | Watch the status under her name in **Talk**: it should go Recording → Transcribing → Waiting for DeepSeek → Speaking. If it returns to waiting right after transcribing, check `session.log` for an error from DeepSeek or Fish Audio, such as a wrong key or no credit |
+| Studio opens but she can't talk | Your DeepSeek or Fish Audio key is missing. Add both under **Settings → API keys**, then start compAInion again |
 | Nothing is heard while you talk | Pick the right **Input** under **Settings → Microphone**, and check that the microphone isn't muted |
 | No window, or a graphics error | Update your graphics driver; compAInion needs OpenGL 3.3 |
 

@@ -30,6 +30,16 @@ struct Figure {
     float size = 0;
 };
 
+// The first start's own picture: black until she wakes up, her in one part of the window, and later a small desktop.
+struct FirstScene {
+    float awake = 0;                      // The hills, over black.
+    float brightness = 1, saturation = 1; // Of her. She sleeps in the dark.
+    float shown = 1;                      // Her opacity.
+    ui::Rect canvas;                      // Where she is drawn, in design pixels. The camera fits this box.
+    ui::Rect screen;                      // The small desktop. She never leaves it.
+    float desk = 0;                       // Its opacity.
+};
+
 class Stage {
 public:
     void aim(const View& view, bool instant = false);
@@ -45,6 +55,7 @@ public:
         Backdrop backdrop;
         bool desktop;       // The small desktop with its taskbar, behind the figure or portrait. Not with a plain backdrop.
         bool figure = true; // False while a corner portrait or card stands in for her.
+        const FirstScene* first = nullptr; // Instead of the backdrop and desktop.
     };
     // Draws into the window's framebuffer. Sizes in real pixels.
     void draw(const Scene& scene, int width, int height);
@@ -53,6 +64,10 @@ public:
 
 private:
     void drawHills(int width, int height, float alpha);
+    void drawFirst(const Scene& scene, int width, int height);
+    struct Shot { waifu::SceneCamera camera; glm::vec3 center; float ground, height; };
+    // How she is seen from now_, in a picture of these proportions.
+    [[nodiscard]] Shot shot(const waifu::Avatar& avatar, float aspect) const;
     View now_, to_;
     bool placed_ = false;
     Figure figure_;

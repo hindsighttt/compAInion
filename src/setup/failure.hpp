@@ -14,6 +14,7 @@ struct Failure : std::runtime_error {
     unsigned long code = 0; // Windows' error.
     std::string program;    // Who has the file open, when Windows knows.
     bool restored = true;   // Everything is back to how it was before.
+    bool openingApp = false;
 
     explicit Failure(Kind what, std::filesystem::path where = {}, unsigned long error = 0)
         : std::runtime_error("Setup failed"), kind(what), file(std::move(where)), code(error) {}

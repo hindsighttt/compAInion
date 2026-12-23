@@ -1,9 +1,11 @@
 #include "background_load.hpp"
 #include "ui/app.hpp"
 #include "ui/capture.hpp"
+#include "ui/first_start.hpp"
 
 #include "avatar.hpp"
 #include "files.hpp"
+#include "first_start.hpp"
 #include "known_models.hpp"
 #include "launch.hpp"
 #include "render_settings.hpp"
@@ -11,6 +13,7 @@
 #include "scene.hpp"
 #include "self_tests.hpp"
 #include "tuning_panel.hpp"
+#include "updates.hpp"
 #ifdef _WIN32
 #include "window_frame.hpp"
 #endif
@@ -37,6 +40,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -81,7 +85,9 @@ using waifu::startVoiceSession;
 void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& settingsPath, bool settingsOptional,
                const fs::path& presetDirectory, unsigned speechSampleRate,
                const fs::path& voiceDirectory, const fs::path& shaderDirectory, bool startLive,
-               const fs::path& systemPromptPath, const fs::path& charactersPath, bool restoreCharacter) {
+               const fs::path& systemPromptPath, const fs::path& charactersPath, bool restoreCharacter,
+               const std::optional<waifu::FirstStartUi::Options>& firstStart = std::nullopt,
+               const std::string& opening = {}, const std::function<void(bool, bool)>& afterFirstStart = {}) {
     // Scripted runs have a clock of their own, so every run draws the same frames.
     const auto clock = [] { return studio::capturing() ? ui::playback.clock : glfwGetTime(); };
     const bool speechEnabled = speechSampleRate != 0;
@@ -281,7 +287,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
     showLoading(0);
     std::optional<waifu::VoiceControls> voice;
     if (!voiceDirectory.empty()) {
-        voice.emplace(voiceDirectory, environmentPath("WAIFU_DESKTOP_PERMISSION_FILE"));
+        voice.emplace(voiceDirectory, firstStart ? voiceDirectory / "desktop-permissions.txt" : environmentPath("WAIFU_DESKTOP_PERMISSION_FILE"));
     }
     tuning.setSettingsFile(settingsPath, settingsOptional);
     if (tuning.vsync()) settings.vsync = *tuning.vsync();
@@ -410,8 +416,11 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
     setPersonality(systemPromptPath);
     try {
         bool opened = false;
-        if (restoreCharacter) {
-            const auto selected = characters.lastSelected();
+        std::string made; // By a first start that was put aside.
+        if (firstStart)
+            if (const auto progress = waifu::FirstStartProgress::load(firstStart->progress)) made = progress->character;
+        if (!made.empty() || (restoreCharacter && !firstStart)) {
+            const auto selected = firstStart ? made : characters.lastSelected();
             if (!selected.empty()) {
                 try {
                     openCharacter(selected);
@@ -421,7 +430,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
                 }
             }
         }
-        if (!opened && modelPath.filename() == waifu::default_character::model) {
+        if (!opened && !firstStart && modelPath.filename() == waifu::default_character::model) {
             const auto existing = characters.entries();
             if (std::ranges::find(existing, waifu::default_character::name, &waifu::CharacterEntry::name) == existing.end()) {
                 auto profile = snapshot();
@@ -434,6 +443,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         }
         refreshCharacters();
         findHeadshotsDue();
+        if (firstStart) headshotsDue.clear(); // The next start draws them.
         while (!startLive && !headshotsDue.empty()) drawNextHeadshot();
     } catch (const std::exception& error) {
         tuning.reportStatus(error.what());
@@ -490,7 +500,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
     setTitle();
     if (background) {
         readModel = [](const fs::path& path) { return std::make_unique<waifu::Avatar>(path); };
-        background.reset();
+        if (!firstStart) background.reset(); // The first start opens a model later on.
         glfwSwapInterval(appliedVsync ? 1 : 0);
     }
     studio::lookSaved(settings);
@@ -500,11 +510,11 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
     CornerPreview cornerPreview;
     tuning.setCornerPreviewTexture(cornerPreview.texture());
     std::optional<waifu::MicrophoneOverlay> microphoneOverlay;
-    if (voice) microphoneOverlay.emplace(voiceDirectory / "mic-level.txt");
+    if (voice && !firstStart) microphoneOverlay.emplace(voiceDirectory / "mic-level.txt");
     std::optional<waifu::TranscriptOverlay> transcriptOverlay;
-    if (voice) transcriptOverlay.emplace(voiceDirectory / "live-transcript.txt");
+    if (voice && !firstStart) transcriptOverlay.emplace(voiceDirectory / "live-transcript.txt");
     std::optional<waifu::QuestionOverlay> questionOverlay;
-    if (voice) questionOverlay.emplace();
+    if (voice && !firstStart) questionOverlay.emplace();
     Camera liveCamera;
     double nextLiveFrame = 0.0;
     double hiddenFromCaptureAt = -1.0;
@@ -554,7 +564,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
             // The next change tries again.
         }
     };
-    overlay.showTray(tuning.desktopPresentation());
+    if (!firstStart) overlay.showTray(tuning.desktopPresentation());
     // The menu stops this loop, so a recording must not be left running behind it.
     overlay.whileMenuOpen([&] {
         if (voice) voice->updateDictation(true, clock());
@@ -603,8 +613,51 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
 #endif
     std::array<bool, waifu::studioActions.size()> studioShortcutHeld{};
     double previous = clock();
+    if (!opening.empty()) tuning.reportStatus(opening);
+    using waifu::FirstStartUi;
+    const auto frameInterface = [&] {
+        tuning.beginFrame();
+        tuning.setFrame(settings, renderView, renderer, *avatar, clip, voice ? &*voice : nullptr, modelName, &animation.roles);
+        return tuning.drawInterface(clip, time, paused, looping);
+    };
+    const auto showFrame = [&] {
+        int width{}, height{};
+        glfwGetFramebufferSize(handle, &width, &height);
+        const bool onDesktop = studio::app.workspace == studio::Workspace::Desktop;
+        const auto& onScreen = waifu::StudioUi::studioDesktop(tuning);
+        const bool figure = firstStart ? FirstStartUi::figure() : !onDesktop || !(onScreen.cornerPeek || onScreen.card.enabled);
+        studio::stage.draw({renderer, *avatar, settings, renderView, studio::app.backdrop, onDesktop, figure,
+                            firstStart ? &FirstStartUi::scene() : nullptr}, width, height);
+        tuning.render();
+        studio::takePicture(handle);
+        glfwSwapBuffers(handle);
+    };
+    // The clip a moment of the first start calls for. Other models rest in their idle pose instead.
+    const auto playCue = [&](const FirstStartUi::Cue& cue) {
+        const std::string prefix = waifu::default_character::clipPrefix;
+        const auto named = clipByName(prefix + (cue.pose == FirstStartUi::Pose::Sleep ? "MC_Sleep_Loop" : cue.pose == FirstStartUi::Pose::Wake ? "Gal_Surprise_Start"
+                                                : cue.pose == FirstStartUi::Pose::Listen ? "Gal_Idle" : "MC_Idle_Loop"));
+        const std::size_t wanted = named ? *named : voiceIdle.value_or(0);
+        if (!avatar->clipCount() || (wanted == clip && !paused && cue.seconds > 0)) return;
+        if (cue.seconds > 0) avatar->beginPoseTransition(cue.seconds, 0.55f);
+        clip = wanted;
+        time = 0;
+        paused = false;
+        looping = cue.pose != FirstStartUi::Pose::Wake || !named;
+    };
+    if (firstStart) {
+        tuning.setFrame(settings, renderView, renderer, *avatar, clip, voice ? &*voice : nullptr, modelName, &animation.roles);
+        FirstStartUi::begin(tuning, *firstStart);
+    }
+#ifdef _WIN32
+    struct StopUpdates { ~StopUpdates() { studio::app.updates.stop(); } } stopUpdates;
+    if (!firstStart && !studio::capturing()) studio::app.updates.start(waifu::updatePlace(waifu::projectFolder(runningExecutable())));
+#endif
     while (!studio::app.quit) {
         glfwPollEvents();
+#ifdef _WIN32
+        if (studio::app.updates.takeRestart()) studio::app.updating = studio::app.quit = true;
+#endif
         if (studio::capturing() && !studio::stepCapture(handle)) break;
         if (glfwWindowShouldClose(handle)) { // The window's own close button asks first.
             glfwSetWindowShouldClose(handle, GLFW_FALSE);
@@ -626,7 +679,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         case waifu::DesktopOverlay::Action::None: break;
         }
         if (!live && tuning.takeLiveRequest() && !studio::capturing()) goLive();
-        if (!live && !studio::capturing()) overlay.showTray(tuning.desktopPresentation()); // Its shortcut may have been changed.
+        if (!live && !firstStart && !studio::capturing()) overlay.showTray(tuning.desktopPresentation()); // Its shortcut may have been changed.
         if (microphoneOverlay) {
             try {
                 microphoneOverlay->update(
@@ -697,6 +750,48 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
             nextLiveFrame = now - nextLiveFrame > liveFrame ? now + liveFrame : nextLiveFrame + liveFrame;
         }
 #endif
+        if (firstStart) {
+            if (input.nextModel) FirstStartUi::offer(*std::exchange(input.nextModel, std::nullopt));
+            if (const auto chosen = FirstStartUi::takeModel()) {
+                std::string problem;
+                try {
+                    std::unique_ptr<waifu::Avatar> model;
+                    const auto read = [&] { model = std::make_unique<waifu::Avatar>(*chosen); };
+                    if (background) {
+                        background->run(read, [&] {
+                            glfwPollEvents();
+                            frameInterface();
+                            showFrame();
+                        });
+                        glfwSwapInterval(appliedVsync ? 1 : 0);
+                    } else read();
+                    installModel(std::move(model), *chosen);
+                } catch (const std::exception& error) {
+                    problem = error.what();
+                    while (glGetError() != GL_NO_ERROR) {}
+                }
+                FirstStartUi::modelOpened(problem);
+                previous = clock();
+            }
+            if (const auto cue = FirstStartUi::takeCue()) playCue(*cue);
+            if (const auto ending = FirstStartUi::end(); ending != FirstStartUi::End::None) {
+                FirstStartUi::close();
+                if (ending == FirstStartUi::End::Quit || studio::capturing() || !afterFirstStart) break;
+                // What comes next takes a while to open. This window stays until it has.
+                const waifu::OtherWindow other(waifu::runningExecutable());
+                auto next = std::async(std::launch::async, [&] { afterFirstStart(ending == FirstStartUi::End::Session, FirstStartUi::endLive()); });
+                const double began = clock();
+                while (clock() - began < 60 && !other.visible() &&
+                       (ending == FirstStartUi::End::Studio || next.wait_for(std::chrono::seconds(0)) != std::future_status::ready)) {
+                    glfwPollEvents();
+                    frameInterface();
+                    showFrame();
+                }
+                glfwHideWindow(handle);
+                next.get(); // A voice session is watched until it ends.
+                return;
+            }
+        }
         if (input.nextModel) {
             try {
                 loadModel(*input.nextModel);
@@ -764,10 +859,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
             if (pressed(StudioAction::Performance)) tuning.togglePerformanceOverlay();
             if (pressed(StudioAction::Timeline)) tuning.togglePlayback();
             if (reload) reloadRendering();
-            tuning.beginFrame();
-            tuning.setFrame(settings, renderView, renderer, *avatar, clip, voice ? &*voice : nullptr, modelName,
-                            &animation.roles);
-            seeked = tuning.drawInterface(clip, time, paused, looping);
+            seeked = frameInterface();
             if (tuning.takeCharacterRenderReload()) reloadRendering();
             if (const auto request = tuning.takeCharacterRequest()) {
                 try {
@@ -793,15 +885,22 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
 #ifdef _WIN32
                         profile.cornerPeek = tuning.desktopPresentation(); // Starts with the look on screen.
 #endif
-                        profile.entry = characters.create(profile, request->name, request->personality);
+                        const auto existing = characters.entries();
+                        const auto replaced = std::ranges::find(existing, request->id, &waifu::CharacterEntry::id);
+                        if (!request->id.empty() && replaced != existing.end()) {
+                            profile.entry = *replaced;
+                            characters.rename(profile, request->name, request->personality);
+                        } else profile.entry = characters.create(profile, request->name, request->personality);
 #ifdef _WIN32
                         if (speech) speech->interrupt();
 #endif
                         markCharacterActive(std::move(profile));
                         studio::lookSaved(settings);
                         tuning.finishCharacterCreation();
-                        findHeadshotsDue();
-                        tuning.reportStatus("Saved " + activeCharacter->entry.name);
+                        if (!firstStart) {
+                            findHeadshotsDue();
+                            tuning.reportStatus("Saved " + activeCharacter->entry.name);
+                        }
                     }
                 } catch (const std::exception& error) {
                     if (request->action == waifu::CharacterAction::Create) tuning.reportCharacterCreateError(error.what());
@@ -913,7 +1012,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
             }
         }
         std::optional<std::size_t> wanted;
-        if (voice) {
+        if (voice && !firstStart) {
             // A pose she chose (sitting, sleeping...) holds while she thinks; only her normal idle switches to
             // the thinking pose and back.
             if (chosenOnce) wanted = chosenOnce;
@@ -1010,20 +1109,86 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
             tuning.setCornerPreviewError(error.what());
         }
 #endif
-        int width{}, height{};
-        glfwGetFramebufferSize(handle, &width, &height);
-        const bool onDesktop = studio::app.workspace == studio::Workspace::Desktop;
-        const auto& onScreen = waifu::StudioUi::studioDesktop(tuning);
-        studio::stage.draw({renderer, *avatar, settings, renderView, studio::app.backdrop, onDesktop,
-                          !onDesktop || !(onScreen.cornerPeek || onScreen.card.enabled)}, width, height);
-        tuning.render();
-        studio::takePicture(handle);
-        glfwSwapBuffers(handle);
+        showFrame();
         // A minimized window draws nothing and vsync may stop throttling it; idle briefly instead of spinning.
         // 10 ms keeps speech audio fed and voice controls responsive.
         if (glfwGetWindowAttrib(handle, GLFW_ICONIFIED)) glfwWaitEventsTimeout(0.01);
     }
 }
+
+const char* const withoutVoice = "Add your DeepSeek and Fish Audio keys in Settings, then start compAInion again to talk to her.";
+
+// The shaders of the project folder this executable belongs to, so an installed copy edits its own files. Without
+// one, the renderer falls back to the source folder it was built from.
+fs::path projectShaders(const fs::path& directory) {
+    for (auto candidate = directory; !candidate.empty(); candidate = candidate.parent_path()) {
+        if (fs::is_regular_file(candidate / "tools" / "voice_chat.py") &&
+            fs::is_regular_file(candidate / "shaders" / "lighting.frag"))
+            return candidate / "shaders";
+        if (candidate == candidate.root_path()) break;
+    }
+    return {};
+}
+
+#ifdef _WIN32
+void runFirstStart(const fs::path& executable, waifu::FirstStartUi::Options options, const fs::path& shaders,
+                   const std::function<void(bool, bool)>& after) {
+    const auto directory = executable.parent_path();
+    ui::assets = directory / "assets";
+    options.project = waifu::projectFolder(executable);
+    options.sample = fs::absolute(directory / "assets" / "CesiumMan.glb");
+    fs::path model = options.sample;
+    if (options.flow == waifu::FirstStartUi::Flow::Account) {
+        if (const auto hers = options.project / "models" / waifu::default_character::model; fs::is_regular_file(hers)) model = hers;
+    } else if (const auto progress = waifu::FirstStartProgress::load(options.progress);
+               progress && !progress->model.empty() && fs::is_regular_file(progress->model)) model = progress->model;
+    // The look a voice session starts with.
+    const auto look = directory / "presets" / waifu::default_character::startingLook;
+    const bool known = fs::is_regular_file(look);
+    runViewer(model, false, known ? look : directory / "render.cfg", !known, directory / "presets", 0, options.voice,
+              shaders.empty() ? projectShaders(directory) : shaders, false, systemPromptFile(directory),
+              characterDirectory(directory), false, options, {}, after);
+}
+
+// What opening the app does: the first start on a new computer, and otherwise her voice session.
+int startCompanion(const fs::path& executable, bool startup) {
+    const auto directory = executable.parent_path();
+    waifu::FirstStartUi::Options options;
+    options.voice = waifu::projectFolder(executable) / "build" / "voice-chat";
+    const auto local = environmentPath("LOCALAPPDATA");
+    options.progress = (local.empty() ? directory : local / "WaifuAI") / "first-start.cfg";
+    const auto need = waifu::firstStartNeed(options.progress, characterDirectory(directory), options.voice);
+    // Someone in the middle of the first start finishes that first.
+    if (need != waifu::FirstStartNeed::Setup && waifu::updateAtStart(executable, startup)) return 0;
+    int result = 0;
+    bool update = false;
+    const auto open = [&](bool session, bool live) {
+        if (session) result = startVoiceSession(executable, live, update);
+        else waifu::openWithoutVoice(executable, live);
+    };
+    if (need == waifu::FirstStartNeed::Setup) runFirstStart(executable, options, {}, open);
+    else open(need == waifu::FirstStartNeed::No, startup);
+    // The session has ended, so nothing of it is left that the installer would have to wait for.
+    while (std::exchange(update, false) && !waifu::startInstaller(waifu::updatePlace(waifu::projectFolder(executable)), false)) open(true, false);
+    return result;
+}
+
+// The first start to look at, whether or not this computer needs it. Everything it saves goes to a folder of its own.
+void tryFirstStart(const fs::path& executable, waifu::FirstStartUi::Options options, fs::path voice, const fs::path& shaders) {
+    if (voice.empty()) {
+        const auto folder = fs::temp_directory_path() / "compAInion first start";
+        fs::remove_all(folder);
+        fs::create_directories(folder);
+        _wputenv_s(L"LOCALAPPDATA", folder.c_str());
+        _wputenv_s(L"WAIFU_CHARACTER_DIRECTORY", (folder / "characters").c_str());
+        voice = folder / "voice";
+    }
+    options.trial = true;
+    options.voice = fs::absolute(voice);
+    options.progress = options.voice / "first-start.cfg";
+    runFirstStart(executable, options, shaders, {});
+}
+#endif
 
 } // namespace
 
@@ -1032,8 +1197,8 @@ int main(int argc, char** argv) {
 #ifdef _WIN32
         attachParentConsole();
         const auto executable = runningExecutable();
-        if (argc == 1) return startVoiceSession(executable);
-        if (argc == 2 && std::string_view(argv[1]) == "--startup") return startVoiceSession(executable, true);
+        const bool startup = argc == 2 && std::string_view(argv[1]) == "--startup";
+        if (argc == 1 || startup) return startCompanion(executable, startup);
 #else
         const auto executable = fs::absolute(pathFromUtf8(argv[0]));
 #endif
@@ -1044,14 +1209,17 @@ int main(int argc, char** argv) {
         bool smokeTest = false;
         bool startLive = false;
         bool restoreCharacter = false;
+        std::string opening;
+        std::optional<waifu::FirstStartUi::Options> firstStart;
         unsigned speechSampleRate = 0;
         for (int i = 1; i < argc; ++i) {
             const std::string_view arg(argv[i]);
             if (arg == "--help" || arg == "-h") {
-                std::cout << "Usage: compAInion [--viewer-only] [--startup] [--studio|--live] [--smoke-test] [--capture script folder] [--restore-character] [--settings file] [--shader-dir folder] [model.glb|model.gltf]\n"
+                std::cout << "Usage: compAInion [--viewer-only] [--startup] [--studio|--live] [--first-start [own|account]] [--smoke-test] [--capture script folder] [--restore-character] [--settings file] [--shader-dir folder] [model.glb|model.gltf]\n"
 #ifdef _WIN32
                              "Run with no arguments to start voice chat with the last-used character.\n"
 #endif
+                             "--first-start tries the first setup in a folder of its own. Your characters, keys and settings stay as they are.\n"
                              "Studio opens by default. In Live, Ctrl+Shift+F4 returns to Studio.\n"
                              "Left-drag to orbit, right-drag to pan, scroll to zoom, R to reframe.\n"
                              "Space to pause, Tab for the next clip.\n"
@@ -1069,6 +1237,12 @@ int main(int argc, char** argv) {
             else if (arg == "--restore-character") restoreCharacter = true;
             else if (arg == "--studio") startLive = false;
             else if (arg == "--viewer-only") continue;
+            else if (arg == "--without-voice") opening = withoutVoice;
+            else if (arg == "--first-start") {
+                firstStart.emplace();
+                if (i + 1 < argc && std::string_view(argv[i + 1]) == "account") firstStart->flow = waifu::FirstStartUi::Flow::Account;
+                if (i + 1 < argc && (firstStart->flow == waifu::FirstStartUi::Flow::Account || std::string_view(argv[i + 1]) == "own")) ++i;
+            }
             else if (arg == "--speech-stream") speechSampleRate = 16000;
             else if (arg == "--speech-stream-44100") speechSampleRate = 44100;
             else if (arg == "--voice-controls") {
@@ -1087,23 +1261,23 @@ int main(int argc, char** argv) {
             else model = pathFromUtf8(arg);
         }
         const auto directory = executable.parent_path();
+        if (firstStart) {
+            tryFirstStart(executable, *firstStart, voiceDirectory, shaderDirectory);
+            return 0;
+        }
         ui::assets = directory / "assets";
         restoreCharacter |= (model.empty() && settings.empty()) ||
                             environmentPath("WAIFU_RESTORE_CHARACTER") == fs::path("1");
         if (model.empty()) model = directory / "assets" / "CesiumMan.glb";
         const bool optionalSettings = settings.empty();
         if (optionalSettings) settings = directory / "render.cfg";
-        // Watch the shaders of the project folder this executable belongs to, so an installed copy edits its
-        // own files. Without one, the renderer falls back to the source folder it was built from.
-        for (auto candidate = directory; shaderDirectory.empty() && !candidate.empty(); candidate = candidate.parent_path()) {
-            if (fs::is_regular_file(candidate / "tools" / "voice_chat.py") &&
-                fs::is_regular_file(candidate / "shaders" / "lighting.frag"))
-                shaderDirectory = candidate / "shaders";
-            if (candidate == candidate.root_path()) break;
-        }
+        if (shaderDirectory.empty()) shaderDirectory = projectShaders(directory);
         runViewer(model, smokeTest, settings, optionalSettings, directory / "presets", speechSampleRate,
                   voiceDirectory, shaderDirectory, startLive, systemPromptFile(directory), characterDirectory(directory),
-                  restoreCharacter);
+                  restoreCharacter, std::nullopt, opening);
+#ifdef _WIN32
+        if (studio::app.updating) waifu::finishForUpdate(executable, studio::capturing());
+#endif
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "compAInion: " << error.what() << '\n';

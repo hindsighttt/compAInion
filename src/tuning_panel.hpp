@@ -152,6 +152,8 @@ public:
 private:
     friend struct StudioUi; // The Studio interface (ui/) draws from this state.
     friend struct SettingsUi; // So does the Settings window.
+    friend struct FirstStartUi; // And the first start.
+    friend struct FirstStartSteps;
     enum class GpuMemoryQuery { Unavailable, Dedicated, TexturePool };
 
     std::string gpuMemoryLine();

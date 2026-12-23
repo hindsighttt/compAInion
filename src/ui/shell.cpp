@@ -2,8 +2,11 @@
 
 #include "app.hpp"
 #include "capture.hpp"
+#include "first_start.hpp"
 #include "modal.hpp"
+#include "shell_parts.hpp"
 
+#include "files.hpp"
 #include "render_settings_fields.hpp"
 #include "window_frame.hpp"
 
@@ -55,10 +58,114 @@ void loadOptions(const std::filesystem::path& file) {
     int value = 0;
     while (in >> name >> value)
         if (name == "backdrop") app.backdrop = static_cast<Backdrop>(std::clamp(value, 0, 2));
+        else if (name == "updates") app.automaticUpdates = value != 0;
 }
 void saveOptions() {
     if (optionsFile.empty() || capturing()) return;
-    std::ofstream(optionsFile) << "backdrop " << static_cast<int>(app.backdrop) << '\n';
+    try { // Whole or not at all: the thread that looks for updates reads it too.
+        waifu::replaceFile(optionsFile, "Could not save Studio's options", [](auto& out) {
+            out << "backdrop " << static_cast<int>(app.backdrop) << "\nupdates " << app.automaticUpdates << '\n';
+        });
+    } catch (const std::exception& error) {
+        toast(error.what(), Notice::Warn);
+    }
+}
+
+// ----- Window pieces -----------------------------------------------------------------------------
+void windowBorder() {
+    using namespace ui;
+    const auto [W, H] = screen();
+    auto* list = beginLayer("##frame", {0, 0, W, H}, false);
+    for (const Rect& side : {Rect{0, 0, W, 10}, Rect{0, H - 10, W, 10}, Rect{0, 10, 10, H - 20}, Rect{W - 10, 10, 10, H - 20}}) fill(list, side, theme.bg);
+    cornerOutside(list, 10, 10, 34, 0, theme.bg);
+    cornerOutside(list, W - 44, 10, 34, 1, theme.bg);
+    cornerOutside(list, W - 44, H - 44, 34, 2, theme.bg);
+    cornerOutside(list, 10, H - 44, 34, 3, theme.bg);
+    endLayer();
+}
+void notch(ImDrawList* list, const Rect& r, ImDrawFlags corners, bool left, bool right) {
+    ui::fill(list, r, theme.bg, 24, corners);
+    if (left) ui::cornerOutside(list, r.x - 21, 10, 22, 1, theme.bg);
+    if (right) ui::cornerOutside(list, r.r() - 1, 10, 22, 0, theme.bg);
+}
+waifu::WindowFrame::Box pixelsOf(const Rect& r) {
+    const float s = ui::scale();
+    return {static_cast<int>(r.x * s), static_cast<int>(r.y * s), static_cast<int>(r.r() * s), static_cast<int>(r.b() * s)};
+}
+void windowButtons(GLFWwindow* window, waifu::WindowFrame* frame, ImDrawList* list, float x, waifu::WindowFrame::Layout& chrome) {
+    using namespace ui;
+    using waifu::WindowFrame;
+    const bool maximized = frame ? frame->maximized() : glfwGetWindowAttrib(window, GLFW_MAXIMIZED) || capturing();
+    const auto windowButton = [&](int which, Icon glyph, float size, std::string_view label, bool mirrored) {
+        const Rect r{x, 12, 36, 36};
+        chrome.buttons[static_cast<std::size_t>(which)] = pixelsOf(r);
+        x += 40;
+        const auto mine = static_cast<WindowFrame::Button>(which + 1);
+        const Id key = id(label);
+        Hit h = hit(key, r, label);
+        if (frame) {
+            h.hovered |= frame->hovered() == mine;
+            h.held |= frame->pressed() == mine;
+        }
+        const bool closes = which == 2;
+        const float on = tween(id(key, "h"), h.hovered ? 1.0f : 0.0f, 0.18f, cssEase);
+        const Group press(list);
+        fill(list, r, (closes ? rgb(0xd93a4e) : theme.controlRest).fade(on), 12);
+        const int from = list->VtxBuffer.Size;
+        icon(list, glyph, r.cx(), r.cy(), size, lerp(theme.dim, closes ? rgb(0xffffff) : theme.fg, on));
+        if (mirrored) for (int i = from; i < list->VtxBuffer.Size; ++i) list->VtxBuffer[i].pos.x = 2 * r.cx() - list->VtxBuffer[i].pos.x;
+        press.end(pressScale(key, h.held), {r.cx(), r.cy()}, {}, 1);
+        if (h.focused) focusRing(r, 12);
+        return h.clicked;
+    };
+    if (windowButton(0, Icon::Minus, 16, "Minimize", false)) glfwIconifyWindow(window);
+    if (windowButton(1, maximized ? Icon::Copy : Icon::Square, 14, maximized ? "Restore" : "Maximize", maximized))
+        maximized ? glfwRestoreWindow(window) : glfwMaximizeWindow(window);
+    if (windowButton(2, Icon::X, 16, "Close", false)) app.dialog = Dialog::Quit;
+}
+std::vector<ImVec2> markOutline(ImVec2 at, float size) {
+    std::vector<ImVec2> points;
+    const auto add = [&](float x, float y) { points.push_back({at.x + x * size / 24, at.y + y * size / 24}); };
+    const float from = -IM_PI * 0.5f, tail = std::atan2(9.4f, -4.7f), back = std::atan2(5.5f, -8.8f), end = IM_PI * 1.5f;
+    for (int i = 0; i <= 72; ++i) add(12 + 10.5f * std::cos(from + (tail - from) * i / 72), 12 + 10.5f * std::sin(from + (tail - from) * i / 72));
+    add(2, 22.5f);
+    for (int i = 0; i < 48; ++i) add(12 + 10.5f * std::cos(back + (end - back) * i / 48), 12 + 10.5f * std::sin(back + (end - back) * i / 48));
+    return points;
+}
+void fillBelow(ImDrawList* list, const std::vector<ImVec2>& outline, const std::function<float(float)>& surface, ui::Color color) {
+    const std::size_t count = outline.size();
+    std::size_t start = 0; // Begins above the waves, so every stretch below them is whole.
+    while (start < count && outline[start].y > surface(outline[start].x)) ++start;
+    if (start == count) {
+        list->AddConcavePolyFilled(outline.data(), static_cast<int>(count), color.u32());
+        return;
+    }
+    std::vector<ImVec2> part;
+    const auto crossing = [&](ImVec2 a, ImVec2 b) {
+        float low = 0, high = 1; // a is above, b below.
+        for (int i = 0; i < 12; ++i) {
+            const float t = (low + high) * 0.5f, x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t;
+            (y > surface(x) ? high : low) = t;
+        }
+        return ImVec2(a.x + (b.x - a.x) * high, a.y + (b.y - a.y) * high);
+    };
+    for (std::size_t i = 0; i < count; ++i) {
+        const ImVec2 a = outline[(start + i) % count], b = outline[(start + i + 1) % count];
+        const bool below = a.y > surface(a.x), next = b.y > surface(b.x);
+        if (below) part.push_back(a);
+        if (!below && next) part.push_back(crossing(a, b));
+        if (below && !next) {
+            part.push_back(crossing(b, a));
+            const float from = part.back().x, to = part.front().x;
+            const int steps = std::max(1, static_cast<int>(std::abs(to - from) / 2));
+            for (int k = 1; k < steps; ++k) {
+                const float x = from + (to - from) * static_cast<float>(k) / static_cast<float>(steps);
+                part.push_back({x, surface(x)});
+            }
+            if (part.size() > 2) list->AddConcavePolyFilled(part.data(), static_cast<int>(part.size()), color.u32());
+            part.clear();
+        }
+    }
 }
 
 // ----- Dialog frame ------------------------------------------------------------------------------
@@ -308,36 +415,43 @@ void StudioUi::keys(TuningPanel& t) {
 }
 
 // ----- Top bar -----------------------------------------------------------------------------------
+void StudioUi::restartToUpdate(TuningPanel& t) {
+    SettingsUi::close(t);
+    if (lookChanged(*t.frame_.settings) && app.dialog != Dialog::Update) {
+        app.dialog = Dialog::Update; // Asks first, like quitting does.
+        return;
+    }
+    app.dialog = Dialog::None;
+    app.updates.restart();
+}
 void StudioUi::topBar(TuningPanel& t) {
     using namespace ui;
     const auto [W, H] = screen();
-    { // The black frame around everything.
-        auto* list = beginLayer("##frame", {0, 0, W, H}, false);
-        for (const Rect& side : {Rect{0, 0, W, 10}, Rect{0, H - 10, W, 10}, Rect{0, 10, 10, H - 20}, Rect{W - 10, 10, 10, H - 20}}) fill(list, side, theme.bg);
-        cornerOutside(list, 10, 10, 34, 0, theme.bg);
-        cornerOutside(list, W - 44, 10, 34, 1, theme.bg);
-        cornerOutside(list, W - 44, H - 44, 34, 2, theme.bg);
-        cornerOutside(list, 10, H - 44, 34, 3, theme.bg);
-        endLayer();
-    }
-    const auto notch = [](ImDrawList* list, const Rect& r, ImDrawFlags corners, bool left, bool right) {
-        fill(list, r, theme.bg, 24, corners);
-        if (left) cornerOutside(list, r.x - 21, 10, 22, 1, theme.bg);
-        if (right) cornerOutside(list, r.r() - 1, 10, 22, 0, theme.bg);
-    };
+    windowBorder();
     WindowFrame::Layout chrome;
-    const float s = scale();
-    const auto pixels = [&](const Rect& r) {
-        return WindowFrame::Box{static_cast<int>(r.x * s), static_cast<int>(r.y * s), static_cast<int>(r.r() * s), static_cast<int>(r.b() * s)};
-    };
+    const auto pixels = pixelsOf;
 
     // Her name and the main menu.
     const std::string name = characterName(t);
     const bool changed = lookChanged(*t.frame_.settings);
     const float nameWidth = std::min(128.0f, std::ceil(textWidth(name, medium13)));
     const float personWidth = 6 + 24 + 10 + nameWidth + (changed ? 16 : 0) + 10 + 16 + 8;
+    float middleWidth = 24 + 8;
+    std::array<float, 5> widths{};
+    for (std::size_t i = 0; i < widths.size(); ++i) middleWidth += widths[i] = textWidth(workspaceNames[i], medium13) + 32;
     {
-        const Rect box{0, 0, 16 + 36 + 4 + personWidth + 12, 60};
+        const float before = 16 + 36 + 4 + personWidth;
+        // Only there once an update is downloaded. Without room for its text it shows its picture alone.
+        constexpr std::string_view updateLabel = "Restart to update";
+        const auto update = app.updates.status();
+        static bool restarting = false;
+        if (std::exchange(restarting, update.restarting) && update.stage == Updates::Stage::Failed) toast("The update was damaged, so it has to be downloaded again.", Notice::Warn);
+        const Shown updateShown = presence(id(0u, "update button"), update.stage == Updates::Stage::Ready, 0.2f);
+        const float updateAmount = updateShown.draw ? std::clamp(updateShown.amount, 0.0f, 1.0f) : 0;
+        const float updateText = std::ceil(buttonWidth(updateLabel, false, 14));
+        const bool updateWhole = before + 8 + updateText + 12 + 44 <= (W - middleWidth) * 0.5f; // 44: the round corners up to the next part.
+        const Rect updateBox{before + 8, 12, updateWhole ? updateText : 36, 36};
+        const Rect box{0, 0, before + (8 + updateBox.w) * updateAmount + 12, 60}; // The bar grows and shrinks with it.
         auto* list = beginLayer("##bar left", box);
         notch(list, box, ImDrawFlags_RoundCornersBottomRight, false, true);
         cornerOutside(list, 9.5f, 60, 22, 0, theme.bg);
@@ -402,15 +516,21 @@ void StudioUi::topBar(TuningPanel& t) {
             }
         }
         chrome.controls = {pixels(logo), pixels(person)};
+        if (updateAmount > 0) {
+            const bool can = !update.restarting && !updateShown.leaving;
+            const Group group(list, true);
+            if (updateWhole ? button(id(updateLabel), updateBox, updateLabel, Tone::Quiet, Icon::None, can)
+                            : iconButton(id(updateLabel), updateBox.x, updateBox.y, Icon::RotateCcw, updateLabel, {.enabled = can, .accent = true}))
+                restartToUpdate(t);
+            group.end(1, {}, {}, updateAmount);
+            chrome.controls.push_back(pixels(updateBox));
+        }
         endLayer();
     }
 
     // Workspaces.
     {
-        float width = 24 + 8;
-        std::array<float, 5> widths{};
-        for (std::size_t i = 0; i < widths.size(); ++i) width += widths[i] = textWidth(workspaceNames[i], medium13) + 32;
-        const Rect box{(W - width) * 0.5f, 0, width, 60};
+        const Rect box{(W - middleWidth) * 0.5f, 0, middleWidth, 60};
         auto* list = beginLayer("##bar middle", box);
         notch(list, box, ImDrawFlags_RoundCornersBottom, true, true);
         std::array<float, 5> at{};
@@ -456,37 +576,10 @@ void StudioUi::topBar(TuningPanel& t) {
         chrome.controls.push_back(pixels({x, 12, split, 36}));
         x += split + 12;
 
-        auto* frame = t.windowFrame_;
-        const bool maximized = frame ? frame->maximized() : glfwGetWindowAttrib(t.window_, GLFW_MAXIMIZED) || capturing();
-        const auto windowButton = [&](int which, Icon glyph, float size, std::string_view label, bool mirrored) {
-            const Rect r{x, 12, 36, 36};
-            chrome.buttons[static_cast<std::size_t>(which)] = pixels(r);
-            x += 40;
-            const auto mine = static_cast<WindowFrame::Button>(which + 1);
-            const Id key = id(label);
-            Hit h = hit(key, r, label);
-            if (frame) {
-                h.hovered |= frame->hovered() == mine;
-                h.held |= frame->pressed() == mine;
-            }
-            const bool closes = which == 2;
-            const float on = tween(id(key, "h"), h.hovered ? 1.0f : 0.0f, 0.18f, cssEase);
-            const Group press(list);
-            fill(list, r, (closes ? rgb(0xd93a4e) : theme.controlRest).fade(on), 12);
-            const int from = list->VtxBuffer.Size;
-            icon(list, glyph, r.cx(), r.cy(), size, lerp(theme.dim, closes ? rgb(0xffffff) : theme.fg, on));
-            if (mirrored) for (int i = from; i < list->VtxBuffer.Size; ++i) list->VtxBuffer[i].pos.x = 2 * r.cx() - list->VtxBuffer[i].pos.x;
-            press.end(pressScale(key, h.held), {r.cx(), r.cy()}, {}, 1);
-            if (h.focused) focusRing(r, 12);
-            return h.clicked;
-        };
-        if (windowButton(0, Icon::Minus, 16, "Minimize", false)) glfwIconifyWindow(t.window_);
-        if (windowButton(1, maximized ? Icon::Copy : Icon::Square, 14, maximized ? "Restore" : "Maximize", maximized))
-            maximized ? glfwRestoreWindow(t.window_) : glfwMaximizeWindow(t.window_);
-        if (windowButton(2, Icon::X, 16, "Close", false)) app.dialog = Dialog::Quit;
+        windowButtons(t.window_, t.windowFrame_, list, x, chrome);
         endLayer();
     }
-    chrome.height = static_cast<int>(60 * s);
+    chrome.height = static_cast<int>(60 * scale());
     chrome.covered = app.dialog != Dialog::None || t.settingsWindow_.open || anyPopover();
     if (t.windowFrame_) t.windowFrame_->setLayout(std::move(chrome));
 }
@@ -652,53 +745,6 @@ float wave(float x) {
     }
     return 8 * (1 - low) * (1 - low) * (1 + 2 * low);
 }
-// The logo's speech bubble, clockwise from the top.
-std::vector<ImVec2> markOutline(ImVec2 at) {
-    std::vector<ImVec2> points;
-    const auto add = [&](float x, float y) { points.push_back({at.x + x * markSize / 24, at.y + y * markSize / 24}); };
-    const float from = -IM_PI * 0.5f, tail = std::atan2(9.4f, -4.7f), back = std::atan2(5.5f, -8.8f), end = IM_PI * 1.5f;
-    for (int i = 0; i <= 72; ++i) add(12 + 10.5f * std::cos(from + (tail - from) * i / 72), 12 + 10.5f * std::sin(from + (tail - from) * i / 72));
-    add(2, 22.5f);
-    for (int i = 0; i < 48; ++i) add(12 + 10.5f * std::cos(back + (end - back) * i / 48), 12 + 10.5f * std::sin(back + (end - back) * i / 48));
-    return points;
-}
-// The part of the bubble below the waves.
-void fillMark(ImDrawList* list, const std::vector<ImVec2>& outline, float left, float level, float shift, ui::Color color) {
-    const auto surface = [&](float x) { return level - 7 + wave(x - left + shift); };
-    const std::size_t count = outline.size();
-    std::size_t start = 0; // Begins above the waves, so every stretch below them is whole.
-    while (start < count && outline[start].y > surface(outline[start].x)) ++start;
-    if (start == count) {
-        list->AddConcavePolyFilled(outline.data(), static_cast<int>(count), color.u32());
-        return;
-    }
-    std::vector<ImVec2> part;
-    const auto crossing = [&](ImVec2 a, ImVec2 b) {
-        float low = 0, high = 1; // a is above, b below.
-        for (int i = 0; i < 12; ++i) {
-            const float t = (low + high) * 0.5f, x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t;
-            (y > surface(x) ? high : low) = t;
-        }
-        return ImVec2(a.x + (b.x - a.x) * high, a.y + (b.y - a.y) * high);
-    };
-    for (std::size_t i = 0; i < count; ++i) {
-        const ImVec2 a = outline[(start + i) % count], b = outline[(start + i + 1) % count];
-        const bool below = a.y > surface(a.x), next = b.y > surface(b.x);
-        if (below) part.push_back(a);
-        if (!below && next) part.push_back(crossing(a, b));
-        if (below && !next) {
-            part.push_back(crossing(b, a));
-            const float from = part.back().x, to = part.front().x;
-            const int steps = std::max(1, static_cast<int>(std::abs(to - from) / 2));
-            for (int k = 1; k < steps; ++k) {
-                const float x = from + (to - from) * static_cast<float>(k) / static_cast<float>(steps);
-                part.push_back({x, surface(x)});
-            }
-            if (part.size() > 2) list->AddConcavePolyFilled(part.data(), static_cast<int>(part.size()), color.u32());
-            part.clear();
-        }
-    }
-}
 // A CSS animation: each stretch between two marks eases in and out.
 struct Mark { float at, value; };
 float keyframes(double time, double length, std::initializer_list<Mark> marks) {
@@ -752,9 +798,10 @@ bool StudioUi::loader(TuningPanel&, bool ready, float progress) {
     constexpr float height = markSize + 28 + 30 + 12 + 20;
     const float top = (h - height) * 0.5f, left = (w - markSize) * 0.5f;
     const ImVec2 mark{left, top + keyframes(time, 2.4, {{0, 0}, {0.5f, -8}, {1, 0}})};
-    const auto outline = markOutline(mark);
+    const auto outline = markOutline(mark, markSize);
     list->AddConcavePolyFilled(outline.data(), static_cast<int>(outline.size()), IM_COL32(0x2a, 0x21, 0x27, 255));
-    fillMark(list, outline, left, mark.y + markSize * (1 - 1.06f * filled), static_cast<float>(std::fmod(time, 1.1) / 1.1) * 64, theme.a);
+    const float level = mark.y + markSize * (1 - 1.06f * filled), shift = static_cast<float>(std::fmod(time, 1.1) / 1.1) * 64;
+    fillBelow(list, outline, [&](float x) { return level - 7 + wave(x - left + shift); }, theme.a);
     { // Her eyes look left and right, and blink.
         const float x = keyframes(time, 5, {{0, 0}, {0.22f, 0}, {0.28f, -7}, {0.46f, -7}, {0.52f, 7}, {0.72f, 7}, {0.78f, 0}, {1, 0}});
         const float y = keyframes(time, 5, {{0, 0}, {0.22f, 0}, {0.28f, -2}, {0.72f, -2}, {0.78f, 0}, {1, 0}});
@@ -794,6 +841,14 @@ void StudioUi::frame(TuningPanel& t) {
         }
         toast(std::string(text), notice, std::move(undo));
         t.status_.clear();
+    }
+    if (FirstStartUi::active()) {
+        FirstStartUi::frame(t);
+        ui::drawPopovers();
+        toasts();
+        ui::drawTips();
+        loader(t, app.loading < 0, app.loading < 0 ? 1 : app.loading);
+        return;
     }
     keys(t);
     aim(t);

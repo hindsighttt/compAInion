@@ -19,6 +19,7 @@ import time
 
 PROJECT = Path(__file__).resolve().parents[1]
 MANUAL = {"test_background_chrome", "test_background_input", "test_setup"}
+BUILT = {"test_updates"}  # These run the programs built below.
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -57,16 +58,17 @@ def main():
     quiet = {"PYTHONDONTWRITEBYTECODE": "1"}
 
     together = [(file.stem.removeprefix("test_"), [python, file], quiet)
-                for file in sorted((PROJECT / "tools").glob("test_*.py")) if file.stem not in MANUAL]
+                for file in sorted((PROJECT / "tools").glob("test_*.py")) if file.stem not in MANUAL | BUILT]
     together.append(("mcp_client", ["node", "--test", PROJECT / "tools/test_mcp_client.mjs"], None))
     together = [test for test in together if args.name in test[0]]
 
     physics = [name for name in ("keyed_motion", "loop_momentum") if args.name in name]
     viewer = args.name in "smoke_test"
+    updates = args.name in "updates"
     setup = args.setup and args.name in "setup"
     results = []
 
-    targets = ["waifu_tests"] * bool(physics) + ["waifu_setup_test", "waifu_setup_pack"] * setup
+    targets = ["waifu_tests"] * bool(physics or updates) + ["waifu_setup_test", "waifu_setup_pack"] * setup
     built = True
     if targets:
         if not (build / "CMakeCache.txt").is_file():
@@ -78,6 +80,8 @@ def main():
         results += pool.map(lambda test: run(*test), together)
     if built:
         results += [run(name, [build / f"tests/Release/{name}_test.exe"]) for name in physics]
+    if updates and built:
+        results.append(run("updates", [sys.executable, PROJECT / "tools/test_updates.py"], {**quiet, "UPDATES_BUILD": str(build)}, timeout=600))
     if viewer:
         # Settings and characters of its own, so the real ones are never touched.
         with tempfile.TemporaryDirectory() as folder:

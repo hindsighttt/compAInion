@@ -132,6 +132,19 @@ uniform sampler2D frame;
 uniform float alpha;
 void main() { color = texture(frame, vec2(uv.x, 1.0 - uv.y)) * alpha; })";
 
+// Her in another light.
+const char* litSource = R"(
+uniform sampler2D frame;
+uniform float alpha;
+uniform float brightness;
+uniform float saturation;
+void main() {
+    vec4 c = texture(frame, vec2(uv.x, 1.0 - uv.y));
+    vec3 lit = min(c.rgb * brightness, vec3(c.a));
+    lit = clamp(mix(vec3(dot(lit, vec3(0.213, 0.715, 0.072))), lit, saturation), 0.0, 1.0);
+    color = vec4(lit, c.a) * alpha;
+})";
+
 const char* blurSource = R"(
 uniform sampler2D frame;
 uniform vec2 direction; // One pixel along the blur, in texture coordinates.
@@ -177,7 +190,7 @@ struct Target {
 
 struct Painter {
     Program hills{hillsSource}, night{nightSource}, floor{floorSource}, cover{coverSource}, flat{flatSource},
-        her{herSource}, blur{blurSource};
+        her{herSource}, lit{litSource}, blur{blurSource};
     GLuint vao = 0;
     Target figure, pass, blurred[3];
     Painter() { glGenVertexArrays(1, &vao); }
@@ -284,6 +297,84 @@ void Stage::drawHills(int width, int height, float alpha) {
     Painter::quad();
 }
 
+Stage::Shot Stage::shot(const waifu::Avatar& avatar, float aspect) const {
+    const auto bounds = avatar.bounds();
+    const float modelHeight = std::max(bounds.max.y - bounds.min.y, 1e-4f);
+    float radius = glm::length(bounds.max - bounds.min) * 0.5f;
+    if (!(radius > 0) || !std::isfinite(radius)) radius = 1;
+    // Her tail and hair make the box deeper behind her, so depth is measured from where she stands.
+    glm::vec3 center = (bounds.min + bounds.max) * 0.5f + avatar.groundMotion();
+    center.z = avatar.groundMotion().z;
+    const float ground = bounds.min.y + avatar.groundMotion().y;
+    const float distance = now_.distance * modelHeight * 0.5f / fovTangent;
+    const glm::vec3 target(center.x, ground + modelHeight * now_.height, center.z);
+    const glm::vec3 eye = target + distance * glm::vec3(std::sin(now_.yaw) * std::cos(now_.pitch), std::sin(now_.pitch),
+                                                        std::cos(now_.yaw) * std::cos(now_.pitch));
+    auto projection = glm::perspective(2 * std::atan(fovTangent), aspect,
+                                       radius * 0.005f, distance + radius * 16);
+    projection[2][0] = -now_.x;
+    projection[2][1] = -now_.y;
+    return {{glm::lookAt(eye, target, {0, 1, 0}), projection, eye, radius, distance}, center, ground, modelHeight};
+}
+
+void Stage::drawFirst(const Scene& scene, int width, int height) {
+    const FirstScene& first = *scene.first;
+    Painter& p = painter();
+    const auto window = ui::screen();
+    const auto place = [&](const Program& program, const ui::Rect& r) { program.set("box", r.x / window.x, r.y / window.y, r.w / window.x, r.h / window.y); };
+    const int w = std::max(1, static_cast<int>(std::round(first.canvas.w * ui::scale()))), h = std::max(1, static_cast<int>(std::round(first.canvas.h * ui::scale())));
+    const auto [camera, center, ground, modelHeight] = shot(scene.avatar, static_cast<float>(w) / static_cast<float>(h));
+    const auto onScreen = [&](float up) {
+        const auto at = camera.projection * camera.view * glm::vec4(center.x, ground + modelHeight * up, center.z, 1);
+        return ImVec2(first.canvas.x + (at.x / at.w + 1) * 0.5f * first.canvas.w, first.canvas.y + (1 - at.y / at.w) * 0.5f * first.canvas.h);
+    };
+    figure_ = {onScreen(0), onScreen(0.97f), 0};
+    figure_.size = figure_.feet.y - figure_.head.y;
+
+    const bool her = scene.figure && first.shown > 0;
+    if (her) {
+        p.figure.fit(w, h, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE);
+        const OverlayCopy copy(p.figure.texture);
+        unsigned char unused[4];
+        scene.renderer.drawOverlay(scene.avatar, camera, w, h, scene.settings, unused);
+    }
+    p.begin(width, height);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    if (first.awake > 0) drawHills(width, height, first.awake);
+    const float s = ui::scale();
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(static_cast<int>(first.screen.x * s), height - static_cast<int>(first.screen.b() * s), static_cast<int>(std::ceil(first.screen.w * s)), static_cast<int>(std::ceil(first.screen.h * s)));
+    if (first.desk > 0) {
+        ImVec2 picture;
+        glBindTexture(GL_TEXTURE_2D, ui::hillsTexture(&picture));
+        const float boxAspect = first.screen.w / first.screen.h, photoAspect = picture.x / picture.y;
+        p.cover.use();
+        place(p.cover, first.screen);
+        p.cover.set("cover", boxAspect > photoAspect ? 1 : boxAspect / photoAspect, boxAspect > photoAspect ? photoAspect / boxAspect : 1);
+        p.cover.set("alpha", first.desk);
+        Painter::quad();
+        p.cover.set("box", 0, 0, 1, 1);
+        const float bar = first.screen.w * 52 / 1440, a = 0.92f * first.desk;
+        p.flat.use();
+        place(p.flat, {first.screen.x, first.screen.b() - bar, first.screen.w, bar});
+        p.flat.set("tint", 18 / 255.0f * a, 11 / 255.0f * a, 19 / 255.0f * a, a);
+        Painter::quad();
+    }
+    if (her) {
+        glBindTexture(GL_TEXTURE_2D, p.figure.texture);
+        p.lit.use();
+        place(p.lit, first.canvas);
+        p.lit.set("alpha", first.shown);
+        p.lit.set("brightness", first.brightness);
+        p.lit.set("saturation", first.saturation);
+        Painter::quad();
+    }
+    glDisable(GL_SCISSOR_TEST);
+    glBindVertexArray(0);
+    glUseProgram(0);
+}
+
 void Stage::draw(const Scene& scene, int width, int height) {
     ui::wholeReset();
     if (width <= 0 || height <= 0) return;
@@ -293,25 +384,13 @@ void Stage::draw(const Scene& scene, int width, int height) {
     for (const auto part : {&View::yaw, &View::pitch, &View::distance, &View::height, &View::x, &View::y})
         now_.*part += (to_.*part - now_.*part) * glide;
 
-    const auto bounds = scene.avatar.bounds();
-    const float modelHeight = std::max(bounds.max.y - bounds.min.y, 1e-4f);
-    float radius = glm::length(bounds.max - bounds.min) * 0.5f;
-    if (!(radius > 0) || !std::isfinite(radius)) radius = 1;
-    // Her tail and hair make the box deeper behind her, so depth is measured from where she stands.
-    glm::vec3 center = (bounds.min + bounds.max) * 0.5f + scene.avatar.groundMotion();
-    center.z = scene.avatar.groundMotion().z;
-    const float ground = bounds.min.y + scene.avatar.groundMotion().y;
-    const float distance = now_.distance * modelHeight * 0.5f / fovTangent;
-    const glm::vec3 target(center.x, ground + modelHeight * now_.height, center.z);
-    const glm::vec3 eye = target + distance * glm::vec3(std::sin(now_.yaw) * std::cos(now_.pitch), std::sin(now_.pitch),
-                                                        std::cos(now_.yaw) * std::cos(now_.pitch));
-    auto projection = glm::perspective(2 * std::atan(fovTangent), static_cast<float>(width) / static_cast<float>(height),
-                                       radius * 0.005f, distance + radius * 16);
-    projection[2][0] = -now_.x;
-    projection[2][1] = -now_.y;
-    const waifu::SceneCamera camera{glm::lookAt(eye, target, {0, 1, 0}), projection, eye, radius, distance};
+    if (scene.first) {
+        drawFirst(scene, width, height);
+        return;
+    }
+    const auto [camera, center, ground, modelHeight] = shot(scene.avatar, static_cast<float>(width) / static_cast<float>(height));
     const auto onScreen = [&](float up) {
-        const auto at = projection * camera.view * glm::vec4(center.x, ground + modelHeight * up, center.z, 1);
+        const auto at = camera.projection * camera.view * glm::vec4(center.x, ground + modelHeight * up, center.z, 1);
         const auto size = ui::screen();
         return ImVec2((at.x / at.w + 1) * 0.5f * size.x, (1 - at.y / at.w) * 0.5f * size.y);
     };

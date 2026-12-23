@@ -384,6 +384,20 @@ std::optional<Installed> findInstalled() {
     return Installed{path, utf8(*version)};
 }
 
+std::optional<Installed> installedIn(const fs::path& folder) {
+    const auto registered = findInstalled();
+    std::error_code error;
+    const bool here = registered && fs::equivalent(registered->folder, folder, error);
+    Installed found = here ? *registered : Installed{folder, {}};
+    // The list is put back together with the files when an update fails, so it knows the version best.
+    constexpr std::string_view before = "# compAInion ";
+    std::ifstream in(folder / listName, std::ios::binary);
+    if (std::string line; std::getline(in, line) && line.starts_with(before))
+        if (const auto end = line.find(". ", before.size()); end != std::string::npos) found.version = line.substr(before.size(), end - before.size());
+    if (found.version.empty()) return std::nullopt;
+    return found;
+}
+
 std::uint64_t freeSpace(const fs::path& folder) {
 #ifdef SETUP_TESTING
     if (std::ifstream in(sandbox() / "free-mb.txt"); in) {
@@ -430,35 +444,38 @@ bool closeApp(const fs::path& folder) {
     return false;
 }
 
-void launch(const fs::path& folder) {
-    const auto program = programIn(folder);
-    const auto result = reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", program.c_str(), nullptr, program.parent_path().c_str(), SW_SHOWNORMAL));
-    if (result <= 32) throw Failure(static_cast<DWORD>(result), program);
+bool waitUntilClosed(const fs::path& folder, const std::function<void()>& meanwhile) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    while (appRunning(folder)) {
+        if (meanwhile) meanwhile();
+        if (std::chrono::steady_clock::now() >= end) return false;
+        Sleep(150);
+    }
+    return true;
 }
 
-// ----- Keys ----------------------------------------------------------------------------------------
-bool hasKeys(const fs::path& folder) {
-    const auto keys = folder / L"build" / L"voice-chat";
-    return isFile(keys / L"deepseek.key") || isFile(keys / L"fish.key");
+void launch(const fs::path& folder, bool startup) {
+    const auto program = programIn(folder);
+    const auto workingFolder = program.parent_path();
+    SHELLEXECUTEINFOW open{sizeof(open)};
+    // Setup can close as soon as the shell finishes starting the app.
+    open.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+    open.lpVerb = L"open";
+    open.lpFile = program.c_str();
+    if (startup) open.lpParameters = L"--startup";
+    open.lpDirectory = workingFolder.c_str();
+    open.nShow = SW_SHOWNORMAL;
+    if (!ShellExecuteExW(&open)) {
+        Failure failure(GetLastError(), program);
+        failure.openingApp = true;
+        throw failure;
+    }
 }
+
 bool hasSpeechModel(const fs::path& folder) {
     std::error_code error;
     const auto models = folder / L"build" / L"stt-models";
     return fs::is_directory(models, error) && !fs::is_empty(models, error);
-}
-void saveKeys(const fs::path& folder, const Keys& keys) {
-    const auto place = folder / L"build" / L"voice-chat";
-    makeFolder(place);
-    for (const auto& [name, key] : {std::pair{L"deepseek.key", &keys.deepseek}, std::pair{L"fish.key", &keys.fish}}) {
-        if (key->empty()) continue;
-        const auto file = place / name, staging = place / (std::wstring(name) + L".tmp");
-        {
-            std::ofstream out(staging, std::ios::binary);
-            out << *key << '\n';
-            if (!out.flush()) throw Failure(ERROR_WRITE_FAULT, file);
-        }
-        insist(file, [&] { return MoveFileExW(staging.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING) != 0; });
-    }
 }
 
 // ----- The job --------------------------------------------------------------------------------------
@@ -515,6 +532,11 @@ void Job::doInstall(const Archive& archive, const Choices& choices) {
     if (freeSpace(folder) < neededSpace(archive)) throw Failure(Failure::Kind::Space, folder);
     if (choices.fresh && !folderProblem(folder, archive).empty()) throw Failure(Failure::Kind::Folder, folder);
 
+    if (choices.fromApp) {
+        step_ = Step::Closing;
+        if (!waitUntilClosed(folder, [this] { checkpoint(); })) closeApp(folder);
+    }
+
     // The folders this run makes, so that stopping leaves nothing behind.
     std::vector<fs::path> made;
     for (auto path = folder; !onDisk(path) && path.has_relative_path(); path = path.parent_path()) made.push_back(path);
@@ -546,22 +568,23 @@ void Job::doInstall(const Archive& archive, const Choices& choices) {
             for (float seen = progress_; part > seen && !progress_.compare_exchange_weak(seen, part);) {}
             if (done > archive.appSize) step_ = Step::Runtime;
         });
-        // The uninstaller is this program without the files it carries.
-        const auto code = [&] {
+        std::vector<std::string> files;
+        for (const auto& f : archive.files) files.push_back(f.path);
+        // Signed releases carry a complete uninstaller. Older packages use the setup program's stub.
+        if (!onDisk(incoming / uninstallerName)) {
             std::ifstream in(archive.file, std::ios::binary);
             std::vector<char> bytes(static_cast<std::size_t>(archive.start));
             if (!in.read(bytes.data(), static_cast<std::streamsize>(bytes.size()))) throw Failure(Failure::Kind::Damaged, archive.file);
-            return bytes;
-        }();
-        std::vector<std::string> files;
-        for (const auto& f : archive.files) files.push_back(f.path);
-        files.push_back(utf8(uninstallerName));
+            std::ofstream uninstaller(incoming / uninstallerName, std::ios::binary);
+            uninstaller.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+            if (!uninstaller.flush()) throw Failure(ERROR_DISK_FULL, incoming);
+            files.push_back(utf8(uninstallerName));
+        }
         {
-            std::ofstream uninstaller(incoming / uninstallerName, std::ios::binary), list(incoming / listName, std::ios::binary);
-            uninstaller.write(code.data(), static_cast<std::streamsize>(code.size()));
+            std::ofstream list(incoming / listName, std::ios::binary);
             list << "# compAInion " << archive.version << ". An update or uninstall replaces or removes only these files.\n";
             for (const auto& f : files) list << f << '\n';
-            if (!uninstaller.flush() || !list.flush()) throw Failure(ERROR_DISK_FULL, incoming);
+            if (!list.flush()) throw Failure(ERROR_DISK_FULL, incoming);
         }
         checkpoint();
         if (appRunning(folder)) throw Failure(Failure::Kind::Running, programIn(folder)); // Opened again in the meantime.
@@ -582,9 +605,11 @@ void Job::doInstall(const Archive& archive, const Choices& choices) {
         swap.replace(utf8(listName));
         makeFolder(folder / L"build" / L"voice-chat");
 
-        step_ = Step::Shortcuts;
+        if (!choices.fromApp) step_ = Step::Shortcuts;
         progress_ = 0.98f;
-        registerApp(folder, archive);
+        // The entry in Windows' list of apps may belong to another copy.
+        std::error_code error;
+        if (const auto registered = findInstalled(); !registered || fs::equivalent(registered->folder, folder, error)) registerApp(folder, archive);
         const auto stillThere = [&](const std::string& f) { return !now.contains(f); };
         std::vector<std::string> gone;
         std::ranges::copy_if(before, std::back_inserter(gone), stillThere);
@@ -602,8 +627,10 @@ void Job::doInstall(const Archive& archive, const Choices& choices) {
     try { eraseFolder(outgoing); } catch (const Failure&) {}
     try {
         for (const auto& file : olderUninstaller(folder)) erase(file);
-        makeShortcut(knownFolder(FOLDERID_Programs) / L"compAInion.lnk", programIn(folder));
-        erase(knownFolder(FOLDERID_Programs) / L"compAInion licenses.lnk"); // Now only in the app's folder.
+        if (!choices.fromApp) {
+            makeShortcut(knownFolder(FOLDERID_Programs) / L"compAInion.lnk", programIn(folder));
+            erase(knownFolder(FOLDERID_Programs) / L"compAInion licenses.lnk"); // Now only in the app's folder.
+        }
         if (choices.fresh && choices.desktopShortcut) makeShortcut(knownFolder(FOLDERID_Desktop) / L"compAInion.lnk", programIn(folder));
         if (choices.fresh && choices.startWithWindows) writeValue(registryPath(startupEntry), appName, quoted(programIn(folder)) + L" --startup");
     } catch (const Failure&) {}

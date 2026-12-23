@@ -1,13 +1,17 @@
 #include "launch.hpp"
 #include "files.hpp"
+#include "first_start.hpp"
+#include "updates.hpp"
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <tlhelp32.h>
 #include "wide_text.hpp"
 #endif
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -73,31 +77,43 @@ std::wstring logTail(const fs::path& file, std::size_t bytes = 1200) {
     return wide(text);
 }
 
+// How Studio tells the process that started its voice session to install an update after it: by making this file.
+constexpr const wchar_t* restartVariable = L"WAIFU_UPDATE_RESTART_FILE";
+
+std::vector<unsigned long> copiesOf(const fs::path& executable, bool sameName) {
+    std::vector<unsigned long> found;
+    const HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (all == INVALID_HANDLE_VALUE) return found;
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    for (BOOL more = Process32FirstW(all, &entry); more; more = Process32NextW(all, &entry)) {
+        if (entry.th32ProcessID == GetCurrentProcessId() || _wcsicmp(executable.filename().c_str(), entry.szExeFile) != 0) continue;
+        if (!sameName) {
+            const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID);
+            std::wstring path(32768, L'\0');
+            DWORD length = static_cast<DWORD>(path.size());
+            const bool known = process && QueryFullProcessImageNameW(process, 0, path.data(), &length);
+            if (process) CloseHandle(process);
+            path.resize(known ? length : 0);
+            std::error_code ignored;
+            if (known && !fs::equivalent(path, executable, ignored)) continue; // One we can't look at may be ours.
+        }
+        found.push_back(entry.th32ProcessID);
+    }
+    CloseHandle(all);
+    return found;
+}
+
 } // namespace
 
-int startVoiceSession(const fs::path& executable, bool startup) {
+int startVoiceSession(const fs::path& executable, bool startup, bool& update) {
     const auto fail = [](const std::wstring& message) {
         MessageBoxW(nullptr, message.c_str(), L"compAInion voice chat", MB_OK | MB_ICONERROR);
         return 1;
     };
-    // Prefer the folder this executable lives in, so an installed copy uses its own files. Fall back to the
-    // source folder it was built from.
-    const auto launcher = fs::path("tools") / "voice_chat.py";
-    fs::path project;
-    for (auto candidate = executable.parent_path(); !candidate.empty(); candidate = candidate.parent_path()) {
-        if (fs::is_regular_file(candidate / launcher)) {
-            project = candidate;
-            break;
-        }
-        if (candidate == candidate.root_path()) break;
-    }
-    if (project.empty()) project = pathFromUtf8(WAIFU_SYSTEM_PROMPT_PATH).parent_path();
-
-    // The installer ships its own Python; a source checkout uses the virtual environment Setup.cmd creates.
-    const auto bundledPython = project / "runtime" / "python" / "python.exe";
-    const auto python = fs::is_regular_file(bundledPython) ? bundledPython
-                                                          : project / "build" / "stt-venv" / "Scripts" / "python.exe";
-    const auto script = project / launcher;
+    const auto project = projectFolder(executable);
+    const auto python = projectPython(project);
+    const auto script = project / "tools" / "voice_chat.py";
     if (!fs::is_regular_file(python) || !fs::is_regular_file(script)) {
         return fail(L"Voice chat isn't set up yet. Run \"Setup.cmd\" in the compAInion folder once, "
                     L"or start compAInion.exe --viewer-only to open Studio without voice.");
@@ -129,9 +145,15 @@ int startVoiceSession(const fs::path& executable, bool startup) {
         info.hStdError = log;
     }
     PROCESS_INFORMATION process{};
+    const auto place = updatePlace(project);
+    const auto restart = place.folder.empty() ? fs::path() : place.folder / ("restart-" + std::to_string(GetCurrentProcessId()));
+    if (!restart.empty()) fs::remove(restart, ignored);
+    SetEnvironmentVariableW(restartVariable, restart.empty() ? nullptr : restart.c_str());
     // CREATE_NO_WINDOW gives the session a hidden console that its Node and viewer children share.
-    if (!CreateProcessW(python.c_str(), command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
-                        nullptr, project.c_str(), &info, &process)) {
+    const bool started = CreateProcessW(python.c_str(), command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
+                                        nullptr, project.c_str(), &info, &process) != FALSE;
+    SetEnvironmentVariableW(restartVariable, nullptr); // Only for the session, not for an installer or Studio opened later.
+    if (!started) {
         closeHandles();
         return fail(L"Could not start the compAInion voice environment. Run \"Setup.cmd\" in the compAInion folder again.");
     }
@@ -141,6 +163,8 @@ int startVoiceSession(const fs::path& executable, bool startup) {
     DWORD code = 1;
     const bool finished = GetExitCodeProcess(process.hProcess, &code) != FALSE;
     CloseHandle(process.hProcess);
+    update = !restart.empty() && fs::remove(restart, ignored);
+    if (update) return 0; // Closing Studio in the middle of a reply can count as an error, but it was asked for.
     if (!finished || code != 0) {
         std::wstring message = L"The voice session stopped with an error.\n\n";
         if (const auto tail = logTail(logFile); !tail.empty()) message += L"..." + tail + L"\n\n";
@@ -148,6 +172,49 @@ int startVoiceSession(const fs::path& executable, bool startup) {
         return fail(message);
     }
     return 0;
+}
+
+void openWithoutVoice(const fs::path& executable, bool live) {
+    std::wstring command = L"\"" + executable.native() + L"\" --without-voice --restore-character";
+    if (live) command += L" --live";
+    STARTUPINFOW info{};
+    info.cb = sizeof(info);
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &info, &process))
+        throw std::runtime_error("Could not open Studio. Start compAInion again.");
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+}
+
+bool otherCopyRunning(const fs::path& executable) { return !copiesOf(executable, false).empty(); }
+bool updateAtStart(const fs::path& executable, bool startup) {
+    const auto project = projectFolder(executable);
+    return installedCopy(project) && !otherCopyRunning(executable) && startInstallerByItself(updatePlace(project), startup);
+}
+void finishForUpdate(const fs::path& executable, bool trial) {
+    std::wstring restart(32768, L'\0');
+    restart.resize(GetEnvironmentVariableW(restartVariable, restart.data(), static_cast<DWORD>(restart.size())));
+    if (!restart.empty()) std::ofstream{fs::path(restart)};
+    else if (const auto project = projectFolder(executable); !trial && installedCopy(project) && !startInstaller(updatePlace(project), false))
+        openWithoutVoice(executable, false); // Back to where it was.
+}
+
+OtherWindow::OtherWindow(fs::path executable) : executable_(std::move(executable)), before_(processes(false)) {}
+std::vector<unsigned long> OtherWindow::processes(bool withWindow) const {
+    auto found = copiesOf(executable_, true);
+    if (!withWindow) return found;
+    std::vector<unsigned long> seen;
+    EnumWindows([](HWND window, LPARAM list) -> BOOL {
+        DWORD process = 0;
+        if (IsWindowVisible(window) && GetWindowThreadProcessId(window, &process)) reinterpret_cast<std::vector<unsigned long>*>(list)->push_back(process);
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&seen));
+    std::erase_if(found, [&](unsigned long id) { return std::ranges::find(seen, id) == seen.end(); });
+    return found;
+}
+bool OtherWindow::visible() const {
+    const auto now = processes(true);
+    return std::ranges::any_of(now, [&](unsigned long id) { return std::ranges::find(before_, id) == before_.end(); });
 }
 #endif
 

@@ -1,15 +1,15 @@
 // The Settings window. Every page is the app's own list of settings, with its names, ranges and effects.
 
-#define _CRT_SECURE_NO_WARNINGS // For getenv.
-
 #include "capture.hpp"
 #include "modal.hpp"
 #include "settings_rows.hpp"
 
 #include "avatar.hpp"
 #include "files.hpp"
+#include "../first_start.hpp"
 #include "render_settings.hpp"
 #include "renderer.hpp"
+#include "updates.hpp"
 #ifdef _WIN32
 #include "startup_entry.hpp"
 #endif
@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <ctime>
 #include <fstream>
 
 namespace studio {
@@ -57,35 +58,28 @@ using namespace studio;
 
 namespace {
 
-struct KeyInfo {
-    const char *name, *file, *variable, *purpose;
-    const wchar_t* url;
-    bool required;
-};
-constexpr std::array<KeyInfo, 4> keyInfo{{
-    {"DeepSeek", "deepseek.key", "DEEPSEEK_API_KEY", "Writes her replies.", L"https://platform.deepseek.com/api_keys", true},
-    {"Fish Audio", "fish.key", "FISH_API_KEY", "Gives her a voice.", L"https://fish.audio/app/api-keys/", true},
-    {"Tavily", "tavily.key", "TAVILY_API_KEY", "Used for web search when set.", L"https://app.tavily.com/home", false},
-    {"Brave Search", "brave.key", "BRAVE_SEARCH_API_KEY", "Used for web search when Tavily isn't set.", L"https://api-dashboard.search.brave.com/app/keys", false}}};
-
-std::string readKeyFile(const std::filesystem::path& path) {
-    std::ifstream in(path, std::ios::binary);
-    std::string text{std::istreambuf_iterator<char>(in), {}};
-    if (text.starts_with("\xEF\xBB\xBF")) text.erase(0, 3);
-    return trimmed(text);
-}
-
-void writeSmallFile(const std::filesystem::path& path, std::string_view text) {
-    std::filesystem::create_directories(path.parent_path());
-    replaceFile(path, ("Could not save " + path.filename().string()).c_str(), [&](auto& out) { out << text << '\n'; }, std::ios::binary);
-}
-
 // The fields of the desktop settings that this window edits. The rest belong to the Desktop workspace.
 void copyDesktopFields(const DesktopPresentation& from, DesktopPresentation& to) {
     copyDesktopLook(from, to);
     copyPeekControls(from, to);
     to.openStudio = from.openStudio;
     to.studio = from.studio;
+}
+
+// When GitHub was last asked, such as "today at 14:05".
+std::string dayAndTime(std::int64_t when) {
+    const auto parts = [](std::int64_t seconds) {
+        const auto time = static_cast<std::time_t>(seconds);
+        std::tm local{};
+        localtime_s(&local, &time);
+        return local;
+    };
+    const auto then = parts(when), now = parts(std::time(nullptr)), before = parts(std::time(nullptr) - 24 * 60 * 60);
+    const auto same = [&](const std::tm& other) { return then.tm_year == other.tm_year && then.tm_yday == other.tm_yday; };
+    char date[32]{}, time[16]{};
+    std::strftime(date, sizeof(date), "on %B %d", &then);
+    std::strftime(time, sizeof(time), " at %H:%M", &then);
+    return (same(now) ? "today" : same(before) ? "yesterday" : std::string(date)) + time;
 }
 
 std::string restart(std::string_view help, bool changed) { return std::string(help) + (changed ? " Restart to apply." : ""); }
@@ -121,11 +115,7 @@ void SettingsUi::loadKeys(TuningPanel& t) {
         auto& key = t.settingsWindow_.keys[i];
         key = {};
         key.saved = readKeyFile(t.voiceDirectory_ / keyInfo[i].file);
-        // Environment variables win over the files. Voice chat removes its own two from Studio's environment and
-        // lists the ones that were set in WAIFU_ENVIRONMENT_KEYS instead.
-        const char* value = std::getenv(keyInfo[i].variable);
-        const char* listed = std::getenv("WAIFU_ENVIRONMENT_KEYS");
-        key.fromEnvironment = (value && !trimmed(value).empty()) || (listed && std::string_view(listed).find(keyInfo[i].variable) != std::string_view::npos);
+        key.fromEnvironment = keyFromEnvironment(keyInfo[i]);
     }
 }
 // Applies and saves what changed. Called when no control is held, and when the window closes.
@@ -169,6 +159,11 @@ struct SettingsUi::Pages {
         s.section("Startup");
         if (bool startup = t.startWithWindows_; s.toggle("Start with Windows", "Opens her on your desktop when you sign in.", startup))
             if (studio::capturing() || attempt(t, [&] { setStartupRegistered(startup); })) t.startWithWindows_ = startup;
+        if (app.updates.status().stage != Updates::Stage::Source &&
+            s.toggle("Update automatically", "Downloads new versions and installs them the next time compAInion starts.", app.automaticUpdates)) {
+            saveOptions();
+            app.updates.switched();
+        }
         s.section("Studio");
         s.toggle("Message box", "Type to her from the bottom of the window.", t.promptBoxVisible_);
         s.toggle("Timeline", "The playback bar in Motion.", t.playbackVisible_);
@@ -574,11 +569,48 @@ struct SettingsUi::Pages {
         calling(s, d, w.desktopEdited, 132);
     }
 
+    void updates() {
+        using Stage = Updates::Stage;
+        constexpr std::string_view label = "Updates";
+        const auto status = app.updates.status();
+        const std::string version = "version " + status.version;
+        std::string about, action;
+        switch (status.stage) {
+        case Stage::Source: about = "This copy was built from source. Its updates come from Git."; break;
+        case Stage::Unknown: about = "Not checked yet.", action = "Check now"; break;
+        case Stage::Checking: about = "Checking for updates..."; break;
+        case Stage::UpToDate: about = "You have the latest version. Checked " + dayAndTime(status.checked) + ".", action = "Check now"; break;
+        case Stage::Available: about = "Version " + status.version + " is available.", action = "Update"; break;
+        case Stage::Downloading: about = "Downloading " + version + ", " + std::to_string(status.percent) + "%."; break;
+        case Stage::Ready:
+            about = status.tried ? "Installing " + version + " didn't work last time. You can try again." : "Version " + status.version + " is ready to install.";
+            action = "Restart to update";
+            break;
+        case Stage::Failed:
+            about = status.version.empty() ? "Couldn't check for updates." : status.full ? "There isn't enough free disk space for " + version + "." : "Couldn't download " + version + ".";
+            action = status.version.empty() ? "Check now" : "Try again";
+            break;
+        }
+        if (action.empty()) {
+            if (s.row(label, about)) rowBox(s.at(), {label, about}, 0);
+        } else if (s.button(label, about, action, !status.restarting)) {
+            if (status.stage == Stage::Ready) StudioUi::restartToUpdate(t);
+            else if (status.stage == Stage::Available) app.updates.download();
+            else {
+                app.updates.check(); // Also after a failed download, whose version may have been replaced.
+                if (!status.version.empty()) app.updates.download();
+            }
+        }
+        if (!status.version.empty() && s.button("What's new", "What changed in " + version + ".", "Open release page"))
+            openWithWindows((L"https://github.com/hindsighttt/compAInion/releases/tag/v" + std::wstring(status.version.begin(), status.version.end())).c_str());
+    }
+
     void about() {
         using namespace ui;
         const Renderer& renderer = *t.frame_.renderer;
         s.section("compAInion");
         s.value("Version", std::string(WAIFU_VERSION) + " (new design)");
+        updates();
         if (s.button("Project page", "Guides, releases and source.", "Open GitHub")) openWithWindows(L"https://github.com/hindsighttt/compAInion");
         s.section("Graphics");
         if (s.row("Frame time")) {

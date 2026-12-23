@@ -84,8 +84,13 @@ struct Writer {
     void text(const std::string& value) { number(static_cast<std::uint16_t>(value.size())); put(value.data(), value.size()); }
 };
 
-// Where the program itself ends. A signature added later sits behind the packed files, so it doesn't matter here.
-std::uint64_t programEnd(const File& file) {
+struct ProgramLayout {
+    std::uint64_t end = 0;
+    IMAGE_DATA_DIRECTORY certificate{};
+};
+
+// The payload begins after the program sections and ends before any Authenticode certificate.
+ProgramLayout programLayout(const File& file) {
     const auto dos = file.read(0, sizeof(IMAGE_DOS_HEADER));
     IMAGE_DOS_HEADER header{};
     std::memcpy(&header, dos.data(), sizeof(header));
@@ -95,13 +100,15 @@ std::uint64_t programEnd(const File& file) {
     std::memcpy(&nt, ntBytes.data(), sizeof(nt));
     const auto sections = file.read(base + offsetof(IMAGE_NT_HEADERS64, OptionalHeader) + nt.FileHeader.SizeOfOptionalHeader,
                                     nt.FileHeader.NumberOfSections * sizeof(IMAGE_SECTION_HEADER));
-    std::uint64_t end = 0;
+    ProgramLayout layout;
+    if (nt.OptionalHeader.NumberOfRvaAndSizes > IMAGE_DIRECTORY_ENTRY_SECURITY)
+        layout.certificate = nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_SECURITY];
     for (std::size_t i = 0; i < nt.FileHeader.NumberOfSections; ++i) {
         IMAGE_SECTION_HEADER section{};
         std::memcpy(&section, sections.data() + i * sizeof(section), sizeof(section));
-        end = std::max(end, static_cast<std::uint64_t>(section.PointerToRawData) + section.SizeOfRawData);
+        layout.end = std::max(layout.end, static_cast<std::uint64_t>(section.PointerToRawData) + section.SizeOfRawData);
     }
-    return end;
+    return layout;
 }
 
 // A packed path must stay inside the folder it is unpacked to.
@@ -142,10 +149,19 @@ Archive readArchive(const fs::path& exe) {
     Archive archive;
     archive.file = exe;
     const File file(exe, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING);
-    archive.start = programEnd(file);
-    const auto length = file.size();
-    if (length <= archive.start) return archive;
+    const auto layout = programLayout(file);
+    archive.start = layout.end;
+    auto length = file.size();
     try {
+        const auto [certificateAt, certificateSize] = layout.certificate;
+        if (certificateAt || certificateSize) {
+            if (certificateAt < archive.start || !certificateSize ||
+                static_cast<std::uint64_t>(certificateAt) + certificateSize > length)
+                throw Failure(Failure::Kind::Damaged);
+            length = certificateAt; // The PE security directory uses a file offset.
+        }
+        if (length == archive.start) return archive;
+        if (length < archive.start + sizeof(magic) + 4 + hashSize) throw Failure(Failure::Kind::Damaged);
         const auto head = file.read(archive.start, sizeof(magic) + 4 + hashSize);
         if (std::memcmp(head.data(), magic, sizeof(magic)) != 0) throw Failure(Failure::Kind::Damaged);
         std::uint32_t tableSize = 0;
@@ -345,7 +361,10 @@ void pack(const fs::path& program, const fs::path& folder, const std::string& ve
         table.number(e.file.offset);
     }
     const File stub(program, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING);
-    const auto code = stub.read(0, static_cast<std::size_t>(programEnd(stub)));
+    const auto layout = programLayout(stub);
+    if (layout.certificate.VirtualAddress || layout.certificate.Size)
+        throw std::runtime_error("Pack the installer with an unsigned setup program");
+    const auto code = stub.read(0, static_cast<std::size_t>(layout.end));
     const auto hash = sha256(table.bytes.data(), table.bytes.size());
     const auto tableSize = static_cast<std::uint32_t>(table.bytes.size());
     const File out(output, GENERIC_WRITE, 0, CREATE_ALWAYS);

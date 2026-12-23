@@ -11,6 +11,7 @@
 #include <glad/gl.h>
 
 #include <array>
+#include <ctime>
 #include <deque>
 #include <fstream>
 #include <iomanip>
@@ -203,6 +204,20 @@ bool stepCapture(GLFWwindow* window) {
         while (std::getline(chord, part, '+')) parts.push_back(part == "Ctrl" ? "Control" : part);
         for (const auto& name : parts) steps.push_front({"release", name});
         for (auto it = parts.rbegin(); it != parts.rend(); ++it) steps.push_front({"press", *it});
+    } else if (step.verb == "update") { // What the updater would say: its stage, version, percent and marks.
+        static const std::map<std::string, waifu::Updates::Stage> stages{
+            {"source", waifu::Updates::Stage::Source}, {"unknown", waifu::Updates::Stage::Unknown}, {"checking", waifu::Updates::Stage::Checking},
+            {"latest", waifu::Updates::Stage::UpToDate}, {"available", waifu::Updates::Stage::Available}, {"downloading", waifu::Updates::Stage::Downloading},
+            {"ready", waifu::Updates::Stage::Ready}, {"failed", waifu::Updates::Stage::Failed}};
+        waifu::Updates::Status status;
+        std::string named, mark;
+        words >> named >> status.version >> status.percent >> mark;
+        if (const auto known = stages.find(named); known != stages.end()) status.stage = known->second;
+        if (status.version == "-") status.version.clear();
+        status.checked = std::time(nullptr);
+        status.tried = mark == "tried";
+        status.full = mark == "full";
+        app.updates.show(status);
     } else if (step.verb == "shot") {
         picture = step.rest;
     } else if (step.verb == "film") { // The next press starts it.

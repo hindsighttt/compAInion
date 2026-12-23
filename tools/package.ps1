@@ -6,9 +6,12 @@
 # Output: build\package\compAInion-Setup-<version>.exe (and the staged folder in build\package\stage).
 # Needs: Visual Studio C++ tools, Python 3 with Jinja2 and pip, and internet access.
 param(
-    [string]$Version = '0.9.2',
+    [string]$Version = '0.10.0',
     [switch]$SkipBuild,        # Reuse build\package\cmake from an earlier run.
-    [switch]$IncludeModels     # Also bundle the character models in models\. Only do this for models you may redistribute.
+    [switch]$IncludeModels,    # Also bundle the character models in models\. Only do this for models you may redistribute.
+    [string]$AzureSigningMetadata, # Opt in to signing with an Azure Artifact Signing metadata JSON file.
+    [string]$SignToolPath,
+    [string]$ArtifactSigningDlibPath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -51,6 +54,49 @@ function Find-Cmake {
         Sort-Object FullName -Descending | Select-Object -First 1
     if ($vs) { return $vs.FullName }
     return (Get-Command cmake -ErrorAction Stop).Source
+}
+
+function Sign-ReleaseFile([string]$path) {
+    & $SignToolPath sign /fd SHA256 /tr 'http://timestamp.acs.microsoft.com/' /td SHA256 /dlib $ArtifactSigningDlibPath /dmdf $AzureSigningMetadata $path
+    if ($LASTEXITCODE -ne 0) { throw "Signing failed for $path (SignTool exit $LASTEXITCODE)." }
+    & $SignToolPath verify /pa /v /tw $path
+    if ($LASTEXITCODE -ne 0) { throw "Signature verification failed for $path (SignTool exit $LASTEXITCODE)." }
+}
+
+if ($AzureSigningMetadata) {
+    $AzureSigningMetadata = (Resolve-Path -LiteralPath $AzureSigningMetadata).Path
+    $metadata = Get-Content -Raw -LiteralPath $AzureSigningMetadata | ConvertFrom-Json
+    foreach ($field in 'Endpoint', 'CodeSigningAccountName', 'CertificateProfileName') {
+        if ($metadata.$field -isnot [string] -or [string]::IsNullOrWhiteSpace($metadata.$field)) {
+            throw "Azure signing metadata must include a nonempty $field."
+        }
+    }
+    if (-not $SignToolPath) {
+        $sdkBin = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/bin'
+        $SignToolPath = Get-ChildItem -LiteralPath $sdkBin -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^10\.0\.\d+\.\d+$' } |
+            Sort-Object { [version]$_.Name } -Descending |
+            ForEach-Object { Join-Path $_.FullName 'x64/signtool.exe' } |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+            Select-Object -First 1
+    }
+    if (-not $ArtifactSigningDlibPath) {
+        $client = Join-Path $env:ProgramFiles 'Microsoft/ArtifactSigningClientTools'
+        $ArtifactSigningDlibPath = @('bin/Azure.CodeSigning.Dlib.dll', 'bin/x64/Azure.CodeSigning.Dlib.dll') |
+            ForEach-Object { Join-Path $client $_ } |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+            Select-Object -First 1
+    }
+    if (-not $SignToolPath -or -not (Test-Path -LiteralPath $SignToolPath -PathType Leaf)) {
+        throw 'Install Windows SDK SignTool (x64) or pass -SignToolPath.'
+    }
+    if (-not $ArtifactSigningDlibPath -or -not (Test-Path -LiteralPath $ArtifactSigningDlibPath -PathType Leaf)) {
+        throw 'Install Azure Artifact Signing Client Tools (x64) or pass -ArtifactSigningDlibPath.'
+    }
+    $SignToolPath = (Resolve-Path -LiteralPath $SignToolPath).Path
+    $ArtifactSigningDlibPath = (Resolve-Path -LiteralPath $ArtifactSigningDlibPath).Path
+} elseif ($SignToolPath -or $ArtifactSigningDlibPath) {
+    throw 'Signing tool paths require -AzureSigningMetadata.'
 }
 
 # Setup compares versions to tell an update from a repair, so the program and its installer have to agree.
@@ -168,11 +214,29 @@ Get-ChildItem $packages -Directory -Filter '*.dist-info' | ForEach-Object {
     if (-not $found) { Write-Host "No license file in $name; check its metadata." -ForegroundColor Yellow }
 }
 
-# 7. The installer: the setup program with the staged files packed behind it.
-Step 'Packing the installer'
+# 7. Sign the app and standalone uninstaller before packing, then sign the complete installer.
 $setup = Join-Path $out 'setup/Release'
+$setupProgram = Join-Path $setup 'compAInion-setup.exe'
+if ($AzureSigningMetadata) {
+    Step 'Signing the application and uninstaller'
+    Sign-ReleaseFile (Join-Path $app 'compAInion.exe')
+    $uninstaller = Join-Path $stage 'Uninstall.exe'
+    Copy-Item -LiteralPath $setupProgram -Destination $uninstaller
+    Sign-ReleaseFile $uninstaller
+}
+
+Step 'Packing the installer'
 $installer = Join-Path $work "compAInion-Setup-$Version.exe"
-& (Join-Path $setup 'waifu_setup_pack.exe') (Join-Path $setup 'compAInion-setup.exe') $stage $Version $installer
-if ($LASTEXITCODE) { throw 'Packing the installer failed.' }
-Write-Host ''
+$pending = Join-Path $work "compAInion-Setup-$Version-$([guid]::NewGuid().ToString('N')).exe"
+try {
+    & (Join-Path $setup 'waifu_setup_pack.exe') $setupProgram $stage $Version $pending
+    if ($LASTEXITCODE) { throw 'Packing the installer failed.' }
+    if ($AzureSigningMetadata) {
+        Step 'Signing the installer'
+        Sign-ReleaseFile $pending
+    }
+    Move-Item -LiteralPath $pending -Destination $installer -Force
+} finally {
+    if (Test-Path -LiteralPath $pending) { Remove-Item -LiteralPath $pending -Force }
+}
 Write-Host "Installer: $installer" -ForegroundColor Green

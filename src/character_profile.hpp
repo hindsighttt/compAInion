@@ -68,7 +68,7 @@ enum class CharacterAction { Open, Save, Create };
 
 struct CharacterRequest {
     CharacterAction action;
-    std::string id;
+    std::string id; // For Create: a character this one takes the place of, or empty.
     std::string name;
     std::string personality;
 };
@@ -93,10 +93,14 @@ public:
     // Replaces the character's older headshots.
     void saveHeadshot(const CharacterProfile& profile, std::string_view png) const;
     CharacterEntry create(CharacterProfile profile, std::string name, std::string_view personality);
+    // Gives a character another name and personality.
+    void rename(CharacterProfile& profile, std::string name, std::string_view personality) const;
     void save(const CharacterProfile& profile) const;
     void select(std::string_view id) const;
 
 private:
+    // Without spaces around it. Throws when it can't be used. The character with this id may have it already.
+    [[nodiscard]] std::string usableName(std::string name, std::string_view id = {}) const;
     std::filesystem::path directory_;
 };
 

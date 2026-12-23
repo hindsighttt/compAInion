@@ -194,14 +194,27 @@ std::string CharacterLibrary::lastSelected() const {
     return in >> id && validId(id) ? id : std::string{};
 }
 
-CharacterEntry CharacterLibrary::create(CharacterProfile profile, std::string name, std::string_view personality) {
+std::string CharacterLibrary::usableName(std::string name, std::string_view id) const {
     const auto start = name.find_first_not_of(" \t");
     if (start == std::string::npos || name.size() > 80 || name.find_first_of("\r\n") != std::string::npos ||
         name.find("##") != std::string::npos)
         throw std::runtime_error("Enter a character name of up to 80 bytes on one line, without ##.");
     name = name.substr(start, name.find_last_not_of(" \t") - start + 1);
-    if (std::ranges::any_of(entries(), [&](const CharacterEntry& entry) { return entry.name == name; }))
+    if (std::ranges::any_of(entries(), [&](const CharacterEntry& entry) { return entry.name == name && entry.id != id; }))
         throw std::runtime_error("A character already has that name.");
+    return name;
+}
+
+void CharacterLibrary::rename(CharacterProfile& profile, std::string name, std::string_view personality) const {
+    name = usableName(std::move(name), profile.entry.id);
+    validatePersonality(personality);
+    writePersonality(personalityPath(profile.entry.id), personality);
+    profile.entry.name = std::move(name);
+    save(profile);
+}
+
+CharacterEntry CharacterLibrary::create(CharacterProfile profile, std::string name, std::string_view personality) {
+    name = usableName(std::move(name));
     validatePersonality(personality);
     fs::create_directories(directory_);
     profile.entry = {newId(), std::move(name)};

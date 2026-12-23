@@ -16,7 +16,6 @@ public:
         float size = 156, top = 76; // In the window, centered.
         Mood mood = Mood::Open;
         float fill = 1;             // From 0 to 1.
-        bool away = false;          // Looks down instead of at the pointer.
     };
     void update(const Pose& pose, float pointerX, float pointerY, bool still); // The pointer in the window's own pixels.
     void paint(const Picture& picture) const;

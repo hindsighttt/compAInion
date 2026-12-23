@@ -13,7 +13,7 @@ import zlib
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = Path(os.environ.get("SETUP_BUILD", ROOT / "build/package/cmake/setup/Release"))
-SCREENS = ("welcome options running space working stop failed keys done installed remove removing removed broken").split()
+SCREENS = ("welcome options running space working stop failed done installed remove removing removed broken").split()
 ENTRY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{6B4E2C7A-3D1F-4E58-9A0B-C0A1F7E5D2B3}_is1"
 RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
 kernel32 = ctypes.WinDLL("kernel32")

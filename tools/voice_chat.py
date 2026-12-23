@@ -30,9 +30,12 @@ from speech_to_text import (
 
 PROJECT = Path(__file__).resolve().parents[1]
 VOICE_DIR = PROJECT / "build" / "voice-chat"
-SYSTEM_PROMPT = PROJECT / "cissia-system-prompt.txt"
+# A copy built from Git has no prompts of its own, so it starts with the ones in tools.
+SYSTEM_PROMPT = next(file for file in (PROJECT / "cissia-system-prompt.txt", PROJECT / "tools/default-personality.txt")
+                     if file.is_file() or file.parent != PROJECT)
 # How compAInion works (speech rules, tools, settings). Added after her personality on every turn.
-OPERATING_PROMPT = PROJECT / "cissia-operating-prompt.txt"
+OPERATING_PROMPT = next(file for file in (PROJECT / "cissia-operating-prompt.txt", PROJECT / "tools/default-operating-prompt.txt")
+                        if file.is_file() or file.parent != PROJECT)
 RELEASE = PROJECT / "build" / "Release"
 # Extra receivers of every voice status, such as the phone app bridge.
 STATUS_LISTENERS = []
@@ -633,7 +636,7 @@ def main():
                         help="Ask before desktop actions or approve them automatically. "
                              "Remembered for later sessions; omit it to keep the last choice")
     parser.add_argument("--system-prompt", type=Path, default=SYSTEM_PROMPT,
-                        help="UTF-8 prompt file (default: cissia-system-prompt.txt in the project)")
+                        help="UTF-8 prompt file (default: cissia-system-prompt.txt in the project, else tools/default-personality.txt)")
     parser.add_argument("--agents-status", action="store_true", help="List detected coding CLIs and exit")
     parser.add_argument("--engine", choices=ENGINES, help="Override the speech model selected in Studio")
     parser.add_argument("--device", type=int, help="Microphone index from speech_to_text.py --devices")

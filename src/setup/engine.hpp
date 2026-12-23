@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <filesystem>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -20,6 +21,7 @@ struct Installed {
     std::string version;
 };
 std::optional<Installed> findInstalled();
+std::optional<Installed> installedIn(const std::filesystem::path& folder); // Also a copy that Windows' list of apps doesn't name.
 int compareVersions(const std::string& a, const std::string& b); // Below zero when a is older.
 std::filesystem::path defaultFolder();
 std::filesystem::path programIn(const std::filesystem::path& folder);
@@ -34,24 +36,23 @@ std::string folderProblem(const std::filesystem::path& folder, const Archive& ar
 
 bool appRunning(const std::filesystem::path& folder);
 bool closeApp(const std::filesystem::path& folder); // False when something is still open.
-void launch(const std::filesystem::path& folder);
+bool waitUntilClosed(const std::filesystem::path& folder, const std::function<void()>& meanwhile = {}); // Up to 15 seconds. False when it is still open.
+void launch(const std::filesystem::path& folder, bool startup = false); // startup: quietly, as when Windows starts.
 
-struct Keys { std::string deepseek, fish; };
-bool hasKeys(const std::filesystem::path& folder);
 bool hasSpeechModel(const std::filesystem::path& folder);
-void saveKeys(const std::filesystem::path& folder, const Keys& keys);
 
 struct Choices {
     std::filesystem::path folder;
     bool fresh = true;           // Nothing is installed there yet.
     bool desktopShortcut = false;
     bool startWithWindows = false;
+    bool fromApp = false;        // She asked for this update and is closing right now. Shortcuts stay as they are.
 };
 
 // One run on a thread of its own.
 class Job {
 public:
-    enum class Step { Starting, App, Runtime, Placing, Shortcuts, RemovingApp, RemovingModel, RemovingShortcuts };
+    enum class Step { Starting, Closing, App, Runtime, Placing, Shortcuts, RemovingApp, RemovingModel, RemovingShortcuts };
     Job() = default;
     ~Job();
     Job(const Job&) = delete;

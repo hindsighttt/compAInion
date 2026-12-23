@@ -2,7 +2,6 @@
 
 from pathlib import Path
 import tarfile
-from tempfile import NamedTemporaryFile
 from time import monotonic
 import urllib.request
 
@@ -41,39 +40,49 @@ def missing_models(models, engine="parakeet", *, include_vad=True):
 
 
 def download(url, destination, label, progress, cancelled, attempts=3, *, expected_size=None):
-    """Stream url into destination (via a .part file), reporting progress("label 42%") about twice a second."""
+    """Stream url into destination (via a .part file), reporting progress("label 42%") about twice a second.
+
+    What has arrived stays in the .part file when it is cut off, and the next try or start carries on from there."""
     destination = Path(destination)
+    partial = destination.with_name(destination.name + ".part")
     for attempt in range(attempts):
         if cancelled():
             raise RuntimeError("Cancelled")
-        partial = None
         try:
-            request = urllib.request.Request(url, headers={"User-Agent": "compAInion-setup"})
-            with urllib.request.urlopen(request, timeout=30) as response, NamedTemporaryFile(
-                dir=destination.parent, prefix=destination.name + ".", suffix=".part", delete=False
-            ) as out:
-                partial = Path(out.name)
-                total = expected_size or int(response.headers.get("Content-Length") or 0)
-                done, shown = 0, 0.0
-                while chunk := response.read(1 << 20):
-                    if cancelled():
-                        raise RuntimeError("Cancelled")
-                    out.write(chunk)
-                    done += len(chunk)
-                    if monotonic() - shown > 0.5:
-                        shown = monotonic()
-                        progress(f"{label} {done * 100 // total}%" if total else f"{label} {done >> 20} MB")
+            done = partial.stat().st_size if partial.is_file() else 0
+            headers = {"User-Agent": "compAInion-setup"}
+            if done:
+                headers["Range"] = f"bytes={done}-"
+            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as response:
+                if response.status != 206:
+                    done = 0
+                length = int(response.headers.get("Content-Length") or 0)
+                total = expected_size or (done + length if length else 0)
+                shown = 0.0
+                with partial.open("ab" if done else "wb") as out:
+                    while chunk := response.read(1 << 20):
+                        if cancelled():
+                            raise RuntimeError("Cancelled")
+                        out.write(chunk)
+                        done += len(chunk)
+                        if monotonic() - shown > 0.5:
+                            shown = monotonic()
+                            progress(f"{label} {done * 100 // total}%" if total else f"{label} {done >> 20} MB")
             if total and done != total:
+                if done > total:
+                    partial.unlink()
                 raise OSError(f"Received {done} bytes, expected {total}")
             partial.replace(destination)
             return
         except (OSError, ValueError) as error:
+            if getattr(error, "code", None) == 416:  # Nothing is left to ask for, so it isn't the same file any more.
+                partial.unlink(missing_ok=True)
             if attempt == attempts - 1:
                 raise RuntimeError(f"Could not download {label.lower()}: {error}. Check your internet connection "
                                    "and start compAInion again.") from error
         finally:
-            if partial is not None:
-                partial.unlink(missing_ok=True)
+            if partial.is_file() and not partial.stat().st_size:
+                partial.unlink()
 
 
 def ensure_speech_models(models, progress, cancelled=lambda: False, *, engine="parakeet", include_vad=True):

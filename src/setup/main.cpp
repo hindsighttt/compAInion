@@ -7,12 +7,10 @@
 #include "mascot.hpp"
 #include "window.hpp"
 
-#include "files.hpp"
 #include "ui/theme.hpp"
 #include "ui/widgets.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -35,7 +33,7 @@ namespace fs = std::filesystem;
 using namespace ui;
 namespace {
 
-enum class Screen { Welcome, Options, Running, Space, Working, Stop, Failed, Keys, Done, Installed, Remove, Removing, Removed, Broken };
+enum class Screen { Welcome, Options, Running, Space, Working, Stop, Failed, Done, Installed, Remove, Removing, Removed, Broken };
 enum class Situation { Fresh, Update, Same, Newer, Uninstall };
 
 constexpr Type title{Face::Serif, 34, 37.4f}, body{Face::Regular, 13.5f, 20.925f}, fine = regular12;
@@ -46,7 +44,7 @@ struct Face_ { float size, top; Mood mood; };
 Face_ faceOf(Screen screen) {
     switch (screen) {
     case Screen::Welcome: return {156, 76, Mood::Open};
-    case Screen::Options: case Screen::Keys: return {60, 56, Mood::Open};
+    case Screen::Options: return {60, 56, Mood::Open};
     case Screen::Working: return {188, 80, Mood::Open};
     case Screen::Done: return {156, 76, Mood::Happy};
     case Screen::Installed: return {128, 84, Mood::Happy};
@@ -79,24 +77,39 @@ float centered(ImDrawList* list, float y, std::string_view text, const Type& typ
 }
 
 struct Options {
-    bool silent = false, uninstall = false, deleteData = false, shortcut = false, startup = false, closeApp = false;
+    bool silent = false, uninstall = false, deleteData = false, shortcut = false, startWithWindows = false, closeApp = false;
+    bool update = false, startup = false; // The app asked for it, and how it wants to be opened again.
     fs::path folder; // From the command line.
     bool temporary = false; // The uninstaller's copy outside the folder it removes.
 };
 
+int exitCode(const Failure& failure) {
+    switch (failure.kind) {
+    case Failure::Kind::Running: return 2;
+    case Failure::Kind::Space: return 3;
+    case Failure::Kind::Damaged: return 4;
+    case Failure::Kind::Folder: return 5;
+    default: return 1;
+    }
+}
+
 class App {
 public:
-    App(const Archive& archive, const Options& options);
-    void run() { window_.run(); }
+    App(const Archive& archive, const Options& options, const std::optional<Installed>& updating);
+    void couldNotOpen(const fs::path& folder, const Failure& failure); // Starts with that instead.
+    int run() { // Returns the exit code, which only matters for an update the app asked for.
+        window_.run();
+        return !fromApp_ ? 0 : code_ ? code_ : notOpened_ ? 1 : 0;
+    }
 
 private:
     struct Action { std::string label; std::function<void()> run; enum Look { Main, Quiet, Danger } look = Quiet; bool enabled = true; Icon icon = Icon::None; };
-    struct KeyField { std::array<char, 512> text{}; bool shown = false, focus = false; };
 
     void go(Screen screen);
     void begin();        // Installs, updates or repairs, as far as nothing is in the way.
     void beginRemove();
     void askClose();
+    void leave();        // Closes the window. After an update that didn't happen, the app opens again first.
     void openApp();
     void pickFolder();
     void tick();
@@ -104,12 +117,10 @@ private:
     void content(Screen screen);
     float heading(ImDrawList* list, float gap, std::string_view name, std::string_view text = {});
     void actions(const std::vector<Action>& list);
-    bool keyField(ImDrawList* list, float y, std::string_view name, std::string_view purpose, const wchar_t* link, KeyField& field);
     void failed(ImDrawList* list);
     void finish(const Picture& picture);
     [[nodiscard]] std::string failureText() const;
     [[nodiscard]] std::string failureDetails() const;
-    [[nodiscard]] bool typing() const { return typing_ && screen_ == Screen::Keys; }
 
     const Archive& archive_;
     Window window_;
@@ -121,18 +132,32 @@ private:
     std::optional<Installed> installed_;
     Choices choices_;
     std::string folderProblem_;
-    bool deleteData_ = false, repairing_ = false, typing_ = false, removing_ = false, leave_ = false;
+    bool deleteData_ = false, repairing_ = false, removing_ = false, leave_ = false;
+    bool fromApp_ = false, startup_ = false, opened_ = false, notOpened_ = false;
+    int code_ = 0;
+    double openingSince_ = -1, lookedAt_ = -1;
     fs::path removeFolder_;
-    KeyField deepseek_, fish_;
     std::function<void()> mainAction_;
     std::optional<Failure> failure_;
 };
 
-App::App(const Archive& archive, const Options& options) : archive_(archive), window_(archive.empty() && !archive.damaged ? L"compAInion Uninstall" : L"compAInion Setup") {
+App::App(const Archive& archive, const Options& options, const std::optional<Installed>& updating) : archive_(archive), window_(archive.empty() && !archive.damaged ? L"compAInion Uninstall" : L"compAInion Setup") {
     installed_ = findInstalled();
     choices_.folder = !options.folder.empty() ? options.folder : defaultFolder();
     choices_.desktopShortcut = true;
-    if (archive.damaged) {
+    if (updating) {
+        fromApp_ = choices_.fromApp = true;
+        startup_ = options.startup;
+        situation_ = Situation::Update;
+        installed_ = updating;
+        choices_.folder = updating->folder;
+        choices_.fresh = false;
+        if (archive.damaged) {
+            screen_ = Screen::Broken;
+            code_ = 4;
+        } else begin();
+        changedAt_ = -10; // There is no screen before it.
+    } else if (archive.damaged) {
         screen_ = Screen::Broken;
     } else if (options.uninstall || archive.empty()) {
         situation_ = Situation::Uninstall;
@@ -156,12 +181,18 @@ App::App(const Archive& archive, const Options& options) : archive_(archive), wi
     window_.askClose = [this] { askClose(); };
 }
 
+void App::couldNotOpen(const fs::path& folder, const Failure& failure) {
+    fromApp_ = notOpened_ = true;
+    choices_.folder = folder;
+    failure_ = failure;
+    screen_ = previous_ = Screen::Failed;
+}
+
 void App::go(Screen screen) {
     if (screen == screen_) return;
     previous_ = screen_;
     screen_ = screen;
     changedAt_ = now();
-    typing_ = false;
     if (ImGui::GetCurrentContext()->WithinFrameScope) ImGui::ClearActiveID();
     ImGui::SetNavCursorVisible(false);
 }
@@ -169,9 +200,12 @@ void App::go(Screen screen) {
 void App::begin() {
     failure_.reset();
     leave_ = false;
+    openingSince_ = -1;
+    code_ = 3;
     if (freeSpace(choices_.folder) < neededSpace(archive_)) return go(Screen::Space);
+    code_ = 1;
     if (choices_.fresh && !(folderProblem_ = folderProblem(choices_.folder, archive_)).empty()) return go(Screen::Options);
-    if (!choices_.fresh && appRunning(choices_.folder)) return go(Screen::Running);
+    if (!choices_.fresh && !choices_.fromApp && appRunning(choices_.folder)) return go(Screen::Running);
     removing_ = false;
     doneAt_ = -1;
     window_.keepAwake(L"compAInion is being installed.");
@@ -202,14 +236,24 @@ void App::askClose() {
         job_.cancel();
         return;
     }
-    window_.close();
+    leave();
+}
+
+void App::leave() {
+    const bool intact = !failure_ || (failure_->restored && !failure_->openingApp);
+    if (!fromApp_ || opened_ || !intact || (screen_ == Screen::Running && appRunning(choices_.folder))) return window_.close();
+    if (openingSince_ < 0) openingSince_ = now(); // tick() opens it, as soon as the one that asked for the update is gone.
 }
 
 void App::openApp() {
     try {
-        launch(choices_.folder);
+        launch(choices_.folder, startup_);
+        opened_ = true;
+        notOpened_ = false;
         window_.close();
     } catch (const Failure& failure) {
+        notOpened_ = true;
+        copiedAt_ = -10;
         failure_ = failure;
         go(Screen::Failed);
     }
@@ -239,6 +283,14 @@ void App::pickFolder() {
 }
 
 void App::tick() {
+    if (openingSince_ >= 0 && now() - lookedAt_ > 0.2) {
+        lookedAt_ = now();
+        const bool open = appRunning(choices_.folder);
+        if (!open || now() - openingSince_ > 15) {
+            openingSince_ = -1;
+            return open ? window_.close() : openApp();
+        }
+    }
     if (screen_ != Screen::Working && screen_ != Screen::Removing && screen_ != Screen::Stop) return;
     window_.progress(job_.progress());
     if (!job_.finished()) return;
@@ -250,9 +302,10 @@ void App::tick() {
     window_.progress(-1);
     if (failure) {
         failure_ = failure;
+        code_ = exitCode(*failure);
         switch (failure->kind) {
         case Failure::Kind::Cancelled:
-            if (failure->restored) return leave_ ? window_.close() : go(Screen::Welcome);
+            if (failure->restored) return leave_ ? leave() : go(Screen::Welcome);
             break;
         case Failure::Kind::Running: return go(Screen::Running);
         case Failure::Kind::Space: return go(Screen::Space);
@@ -265,9 +318,13 @@ void App::tick() {
         window_.attention();
         return go(Screen::Failed);
     }
+    code_ = 0;
+    if (fromApp_) {
+        doneAt_ = 1e9; // Once.
+        return openApp();
+    }
     window_.attention();
-    if (screen_ == Screen::Removing) go(Screen::Removed);
-    else go(choices_.fresh && !hasKeys(choices_.folder) ? Screen::Keys : Screen::Done);
+    go(screen_ == Screen::Removing ? Screen::Removed : Screen::Done);
 }
 
 // ----- Parts of a screen -----------------------------------------------------------------------------
@@ -307,53 +364,19 @@ float row(ImDrawList* list, float y, std::string_view name, std::string_view hin
     return y + 54.25f;
 }
 
-bool App::keyField(ImDrawList* list, float y, std::string_view name, std::string_view purpose, const wchar_t* link, KeyField& field) {
-    const Id key = id(name);
-    const float end = text(list, left + 4, y, name, medium13, theme.fg);
-    text(list, end + textWidth(" ", regular13), y, purpose, regular13, theme.dim);
-    const float linkWidth = textWidth("Get a key", regular13);
-    const Rect linkBox{left + width - 4 - linkWidth, y, linkWidth, 19.5f};
-    const Hit get = hit(id(key, "link"), linkBox, std::string("Get a ") + std::string(name) + " key");
-    text(list, linkBox.x, y, "Get a key", regular13, theme.a);
-    if (get.hovered) fill(list, {linkBox.x, y + 17, linkWidth, 1}, theme.a);
-    if (get.focused) focusRing(linkBox, 4);
-    if (get.clicked) ShellExecuteW(window_.handle(), L"open", link, nullptr, nullptr, SW_SHOWNORMAL);
-
-    const Rect box{left, y + 25.5f, width, 44};
-    const bool filled = field.text[0] != 0, wrong = filled && !waifu::plausibleKey(field.text.data());
-    static Id active = 0;
-    const float lit = tween(id(key, "lit"), active == key ? 1.0f : 0.0f, 0.18f, cssEase);
-    fill(list, box, lerp(theme.controlRest, theme.controlHover, lit), 14);
-    if (wrong) ring(list, box, dangerText, 14, 1.5f);
-    else ring(list, box, theme.a.fade(lit), 14, 1.5f);
-    inputLine(id(key, "field"), {box.x + 14, box.y, box.w - 52, box.h}, field.text.data(), field.text.size(), "Paste it here", {Face::Regular, 14, 20},
-              ImGuiInputTextFlags_CharsNoBlank | (field.shown ? 0 : ImGuiInputTextFlags_Password), Align::Left, std::exchange(field.focus, false));
-    const bool focused = ImGui::IsItemActive();
-    if (focused) active = key;
-    else if (active == key) active = 0;
-    if (focused && !field.shown) typing_ = true; // A hidden key is private, so she looks away.
-
-    IconOptions options;
-    options.size = 32;
-    options.radius = 10;
-    options.tip = -1;
-    if (filled) {
-        if (iconButton(id(key, "show"), box.r() - 38, box.y + 6, field.shown ? Icon::EyeOff : Icon::Eye, std::string(field.shown ? "Hide the " : "Show the ") + std::string(name) + " key", options))
-            field.shown = !field.shown;
-    } else if (iconButton(id(key, "paste"), box.r() - 38, box.y + 6, Icon::ClipboardPaste, "Paste the " + std::string(name) + " key", options)) {
-        if (const char* copied = ImGui::GetClipboardText()) {
-            std::string value(copied);
-            std::erase_if(value, [](unsigned char c) { return c <= ' '; });
-            std::snprintf(field.text.data(), field.text.size(), "%s", value.c_str());
-        }
-        field.focus = true;
-    }
-    return !wrong;
-}
-
 // ----- What went wrong --------------------------------------------------------------------------------
 std::string App::failureText() const {
     const Failure& f = *failure_;
+    if (f.openingApp) {
+        if (f.kind == Failure::Kind::Denied || f.code == ERROR_ACCESS_DISABLED_BY_POLICY ||
+            f.code == ERROR_INVALID_IMAGE_HASH || f.code == ERROR_VIRUS_DELETED)
+            return "compAInion is installed, but Windows blocked it from opening. Check Windows Security or ask your IT administrator if this is a managed PC.";
+        if (f.kind == Failure::Kind::Locked)
+            return "Another program is using compAInion. Wait a moment, then try opening it again.";
+        if (f.code == ERROR_FILE_NOT_FOUND || f.code == ERROR_PATH_NOT_FOUND || f.code == ERROR_BAD_EXE_FORMAT)
+            return "Windows couldn't open the app file. Reopen Setup and choose Repair, or use Setup for the installed version.";
+        return "compAInion is installed. Windows couldn't start it. Copy the details for support if it happens again.";
+    }
     const auto name = f.file.empty() ? std::string("a file") : utf8(f.file.filename().native());
     std::string text;
     switch (f.kind) {
@@ -372,7 +395,9 @@ std::string App::failureText() const {
 
 std::string App::failureDetails() const {
     const Failure& f = *failure_;
-    std::string text = "compAInion Setup " + (archive_.version.empty() ? std::string(WAIFU_VERSION) : archive_.version) + "\n" + utf8(f.file.native());
+    std::string text = "compAInion Setup " + (archive_.version.empty() ? std::string(WAIFU_VERSION) : archive_.version);
+    if (f.openingApp) text += "\nOperation: Open compAInion";
+    text += "\n" + utf8(f.file.native());
     if (!f.program.empty()) text += "\nIn use by: " + f.program;
     if (f.code) {
         wchar_t message[512]{};
@@ -400,15 +425,17 @@ void App::failed(ImDrawList* list) {
         copiedAt_ = now();
     }
     const bool hopeless = failure_->kind == Failure::Kind::Damaged || failure_->kind == Failure::Kind::Folder;
-    std::vector<Action> buttons{{"Close", [this] { window_.close(); }, hopeless ? Action::Main : Action::Quiet}};
-    if (!hopeless) buttons.push_back({"Try again", [this] { removing_ ? beginRemove() : begin(); }, Action::Main});
+    const bool oldOne = fromApp_ && failure_->restored && !failure_->openingApp;
+    std::vector<Action> buttons{{oldOne ? "Open old version" : "Close", [this] { leave(); }, hopeless ? Action::Main : Action::Quiet}};
+    if (failure_->openingApp) buttons.push_back({"Try opening again", [this] { openApp(); }, Action::Main});
+    else if (!hopeless) buttons.push_back({"Try again", [this] { removing_ ? beginRemove() : begin(); }, Action::Main});
     actions(buttons);
 }
 
 // ----- The screens --------------------------------------------------------------------------------------
 void App::content(Screen screen) {
     auto* list = ImGui::GetWindowDrawList();
-    const auto close = [this] { window_.close(); };
+    const auto close = [this] { leave(); };
     const auto version = archive_.version;
     drawn_ = screen;
     switch (screen) {
@@ -444,7 +471,7 @@ void App::content(Screen screen) {
     case Screen::Running:
         heading(list, 26, "She's still awake", removing_ ? "compAInion is open. It has to close before it can be removed."
                                                          : "compAInion is open. It has to close before it can be changed. If you're still working on a look, save it first.");
-        actions({{"Back", [this] { go(removing_ ? Screen::Remove : situation_ == Situation::Update ? Screen::Welcome : Screen::Installed); }},
+        actions({fromApp_ ? Action{"Not now", close} : Action{"Back", [this] { go(removing_ ? Screen::Remove : situation_ == Situation::Update ? Screen::Welcome : Screen::Installed); }},
                  {"Close and continue", [this] {
                       closeApp(removing_ ? removeFolder_ : choices_.folder);
                       removing_ ? beginRemove() : begin();
@@ -455,7 +482,7 @@ void App::content(Screen screen) {
         const auto drive = utf8(choices_.folder.root_name().native());
         heading(list, 26, "It's a bit tight", "She needs " + sizeText(need) + ", and " + drive + " has " + sizeText(room) + " left. " +
                 (room >= need ? "That's enough now." : "Free up " + sizeText(need - room) + (choices_.fresh ? ", or pick another drive." : " to go on.")));
-        actions({choices_.fresh ? Action{"Pick another", [this] { pickFolder(); }} : Action{"Back", [this] { go(situation_ == Situation::Update ? Screen::Welcome : Screen::Installed); }},
+        actions({choices_.fresh ? Action{"Pick another", [this] { pickFolder(); }} : fromApp_ ? Action{"Not now", close} : Action{"Back", [this] { go(situation_ == Situation::Update ? Screen::Welcome : Screen::Installed); }},
                  {"Check again", [this] { begin(); }, Action::Main}});
         break;
     }
@@ -463,7 +490,7 @@ void App::content(Screen screen) {
     case Screen::Removing: {
         const bool removing = screen == Screen::Removing;
         const float y = heading(list, 26, removing ? "Packing her things" : repairing_ ? "Patching her up" : choices_.fresh ? "Moving her in" : "Bringing her up to date") + 12;
-        static constexpr const char* steps[]{"Getting ready", "Copying the app", "Adding what she runs on", "Putting everything in place", "Making shortcuts",
+        static constexpr const char* steps[]{"Getting ready", "Waiting for her to close", "Copying the app", "Adding what she runs on", "Putting everything in place", "Making shortcuts",
                                              "Removing the app", "Removing her speech model", "Removing shortcuts"};
         const std::string percent = std::to_string(static_cast<int>(job_.progress() * 100 + 0.5f)) + "%", step = steps[static_cast<int>(job_.step())];
         const Type digits{Face::Medium, 13.5f, 20.25f, 0, true}, plain{Face::Regular, 13.5f, 20.25f};
@@ -484,33 +511,6 @@ void App::content(Screen screen) {
     case Screen::Failed:
         failed(list);
         break;
-    case Screen::Keys: {
-        const float y = heading(list, 10, "Give her a voice", "Your keys stay on this PC. You can also add them later in Settings.") + 20;
-        typing_ = false;
-        const bool first = keyField(list, y, "DeepSeek", "for thinking", L"https://platform.deepseek.com/api_keys", deepseek_);
-        const bool second = keyField(list, y + 85.5f, "Fish Audio", "for speaking", L"https://fish.audio/app/api-keys", fish_);
-        if (!first || !second) textIn(list, {left, y + 163, width, fine.line}, "That doesn't look like a whole key.", fine, dangerText, Align::Center);
-        const auto forget = [this] {
-            SecureZeroMemory(deepseek_.text.data(), deepseek_.text.size());
-            SecureZeroMemory(fish_.text.data(), fish_.text.size());
-        };
-        actions({{"Later", [this, forget] {
-                      forget();
-                      go(Screen::Done);
-                  }},
-                 {"Save", [this, forget] {
-                      try {
-                          saveKeys(choices_.folder, {deepseek_.text.data(), fish_.text.data()});
-                          forget();
-                          go(Screen::Done);
-                      } catch (const Failure&) { // They can still be added in Settings.
-                          forget();
-                          go(Screen::Done);
-                          MessageBeep(MB_ICONWARNING);
-                      }
-                  }, Action::Main, first && second && (deepseek_.text[0] || fish_.text[0])}});
-        break;
-    }
     case Screen::Done:
         heading(list, 26, repairing_ ? "Good as new" : choices_.fresh ? "She's ready" : "All up to date",
                 choices_.fresh && !hasSpeechModel(choices_.folder) ? "The first time she starts, she downloads what she needs to hear you. It's about 650 MB, just once."
@@ -552,6 +552,11 @@ void App::content(Screen screen) {
         break;
     }
     case Screen::Broken:
+        if (fromApp_) {
+            heading(list, 26, "Something's missing", "This update is incomplete or damaged. Your current version still works. Try updating again later.");
+            actions({{"Open old version", close, Action::Main}});
+            break;
+        }
         if (archive_.damaged) heading(list, 26, "Something's missing", "This download is incomplete or damaged. Get Setup again and open the new one.");
         else heading(list, 26, "She isn't here", "compAInion isn't installed on this PC, so there is nothing to remove.");
         actions({{"Close", close, Action::Main}});
@@ -624,10 +629,6 @@ void App::finish(const Picture& picture) {
     const bool busy = screen_ == Screen::Working || screen_ == Screen::Stop || (screen_ == Screen::Failed && !removing_);
     pose.fill = busy ? job_.progress() : screen_ == Screen::Removing || (screen_ == Screen::Failed && removing_) ? 1 - job_.progress() : screen_ == Screen::Removed ? 0.0f : 1.0f;
     if (screen_ == Screen::Working && job_.finished() && !job_.failure()) pose.mood = Mood::Happy;
-    if (typing()) {
-        pose.mood = Mood::Shut;
-        pose.away = true;
-    }
     POINT pointer{};
     GetCursorPos(&pointer);
     ScreenToClient(window_.handle(), &pointer);
@@ -671,13 +672,19 @@ Options readOptions() {
         else if (word == L"--uninstall") o.uninstall = true;
         else if (word == L"--delete-data") o.deleteData = true;
         else if (word == L"--desktop-shortcut") o.shortcut = true;
-        else if (word == L"--start-with-windows") o.startup = true;
+        else if (word == L"--start-with-windows") o.startWithWindows = true;
         else if (word == L"--close-app") o.closeApp = true;
+        else if (word == L"--update") o.update = true;
+        else if (word == L"--startup") o.startup = true;
         else if (word == L"--from-copy") o.temporary = true;
-        else if (const auto folder = value(L"--folder")) o.folder = fs::absolute(*folder).lexically_normal();
+        else if (const auto folder = value(L"--folder")) {
+            o.folder = fs::absolute(*folder).lexically_normal();
+            if (!o.folder.has_filename() && o.folder.has_relative_path()) o.folder = o.folder.parent_path(); // It ended in a backslash.
+        }
         else throw std::runtime_error("Unknown option: " + utf8(word));
     }
     LocalFree(words);
+    if (o.update && o.uninstall) throw std::runtime_error("--update and --uninstall don't go together.");
     return o;
 }
 
@@ -714,17 +721,54 @@ void removeOldCopies() {
     }
 }
 
+void say(const std::string& text) {
+    if (!GetStdHandle(STD_OUTPUT_HANDLE) && !AttachConsole(ATTACH_PARENT_PROCESS)) return;
+    const auto line = text + "\n";
+    DWORD wrote = 0;
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (!out || out == INVALID_HANDLE_VALUE) return;
+    WriteFile(out, line.data(), static_cast<DWORD>(line.size()), &wrote, nullptr);
+}
+void sayFailure(const Failure& failure) {
+    say("That didn't work: " + utf8(failure.file.native()) + (failure.code ? ", Windows error " + std::to_string(failure.code) : ""));
+}
+
+// Opens the app once the one that asked for the update is gone. If that one stays, it is open already.
+void reopen(const fs::path& folder, bool startup) {
+    if (waitUntilClosed(folder)) launch(folder, startup);
+}
+
+// The update the app asked for, without a window. Whatever happens, she is opened again as long as her files are complete.
+int updateSilently(const Archive& archive, const Options& options, const Installed& installed) {
+    int code = 0;
+    if (archive.damaged) {
+        say("This download is incomplete or damaged.");
+        code = 4;
+    } else {
+        Choices choices;
+        choices.folder = installed.folder;
+        choices.fresh = false;
+        choices.fromApp = true;
+        Job job;
+        job.install(archive, choices);
+        job.wait();
+        if (const auto& failure = job.failure()) {
+            sayFailure(*failure);
+            code = exitCode(*failure);
+            if (!failure->restored) return code;
+        } else say("Installed in " + utf8(installed.folder.native()));
+    }
+    try {
+        reopen(installed.folder, options.startup);
+    } catch (const Failure& failure) {
+        sayFailure(failure);
+        if (!code) code = 1;
+    }
+    return code;
+}
+
 // Without a window, for scripts. 0 done, 1 failed, 2 the app is open, 3 no space, 4 a damaged file, 5 not possible there.
 int runSilently(const Archive& archive, const Options& options) {
-    const auto say = [](const std::string& text) {
-        if (GetStdHandle(STD_OUTPUT_HANDLE) || AttachConsole(ATTACH_PARENT_PROCESS)) {
-            const auto line = text + "\n";
-            DWORD wrote = 0;
-            HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
-            if (!out || out == INVALID_HANDLE_VALUE) return;
-            WriteFile(out, line.data(), static_cast<DWORD>(line.size()), &wrote, nullptr);
-        }
-    };
     if (archive.damaged) {
         say("This download is incomplete or damaged.");
         return 4;
@@ -735,7 +779,7 @@ int runSilently(const Archive& archive, const Options& options) {
     choices.fresh = !installed;
     choices.folder = !options.folder.empty() && (!installed || removing) ? options.folder : installed ? installed->folder : removing ? fs::path{} : defaultFolder();
     choices.desktopShortcut = options.shortcut;
-    choices.startWithWindows = options.startup;
+    choices.startWithWindows = options.startWithWindows;
     if (removing && choices.folder.empty()) {
         say("compAInion isn't installed.");
         return 5;
@@ -759,22 +803,17 @@ int runSilently(const Archive& archive, const Options& options) {
     else job.install(archive, choices);
     job.wait();
     if (const auto& failure = job.failure()) {
-        say("That didn't work: " + utf8(failure->file.native()) + (failure->code ? ", Windows error " + std::to_string(failure->code) : ""));
-        switch (failure->kind) {
-        case Failure::Kind::Running: return 2;
-        case Failure::Kind::Space: return 3;
-        case Failure::Kind::Damaged: return 4;
-        case Failure::Kind::Folder: return 5;
-        default: return 1;
-        }
+        sayFailure(*failure);
+        return exitCode(*failure);
     }
     say(removing ? "Removed." : "Installed in " + utf8(choices.folder.native()));
     return 0;
 }
 
 int start() {
-    const Options options = readOptions();
-    const Archive archive = readArchive(ownPath());
+    Options options = readOptions();
+    Archive archive = readArchive(ownPath());
+    if (options.update && archive.empty()) archive.damaged = true; // Never take it for the uninstaller.
     // The uninstaller sits in the app's folder, which it is about to remove.
     if (archive.empty() && !archive.damaged && continueAsCopy(options)) return 0;
     removeOldCopies();
@@ -790,16 +829,57 @@ int start() {
                 if (IsIconic(other)) ShowWindow(other, SW_RESTORE);
                 SetForegroundWindow(other);
             }
-        CloseHandle(only);
-        return options.silent ? 1 : 0;
+        if (!options.update || options.silent) {
+            CloseHandle(only);
+            return options.silent ? 1 : 0;
+        }
+        // The app is closing for this update, so take over once the other one is done. That may leave nothing to do but open her.
+        WaitForSingleObject(only, INFINITE);
     }
 #endif
     int code = 0;
-    if (options.silent) code = runSilently(archive, options);
+    std::optional<Installed> updating;
+    std::optional<Failure> notOpened;
+    fs::path opening;
+    if (options.update) {
+        updating = options.folder.empty() ? findInstalled() : installedIn(options.folder);
+        if (!updating || (!archive.damaged && compareVersions(updating->version, archive.version) >= 0)) { // Nothing to update.
+            const auto installed = updating ? updating : findInstalled();
+            updating.reset();
+            options.folder.clear();
+            if (installed) {
+                opening = installed->folder;
+                try {
+                    reopen(opening, options.startup);
+                } catch (const Failure& failure) {
+                    notOpened = failure;
+                }
+                if (!notOpened || options.silent) {
+                    if (notOpened) sayFailure(*notOpened);
+                    if (only) CloseHandle(only);
+                    return notOpened ? 1 : 0;
+                }
+            } else if (options.silent && !archive.damaged) {
+                say("compAInion isn't installed.");
+                if (only) CloseHandle(only);
+                return 5;
+            }
+        }
+    }
+    if (options.silent) code = updating ? updateSilently(archive, options, *updating) : runSilently(archive, options);
     else {
         bundled = bundledFile;
         applyTheme(themePreset(0));
-        App(archive, options).run();
+        try {
+            App app(archive, options, updating);
+            if (notOpened) app.couldNotOpen(opening, *notOpened);
+            code = app.run();
+        } catch (...) { // Such as a window that can't be made. She shouldn't be gone because of that.
+            if (updating) {
+                try { reopen(updating->folder, options.startup); } catch (const Failure&) {}
+            }
+            throw;
+        }
     }
     if (only) CloseHandle(only);
     return code;

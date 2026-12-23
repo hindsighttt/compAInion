@@ -6,6 +6,7 @@
 Every test works in a folder of its own. The real install, registry entries, shortcuts and data are never touched.
 """
 from concurrent.futures import ThreadPoolExecutor
+import csv
 import ctypes
 from ctypes import wintypes
 import subprocess
@@ -15,6 +16,7 @@ import time
 import traceback
 
 from setup_harness import *
+
 
 tests = []
 packer = ThreadPoolExecutor(2)
@@ -60,6 +62,63 @@ def hold(path):
     handle = kernel.CreateFileW(str(path), 0x80000000, 1, None, 3, 0, None)
     assert handle != wintypes.HANDLE(-1).value
     return lambda: kernel.CloseHandle(handle)
+
+
+# A stand-in for the app that writes down how it was opened, and stays open for "stay" seconds.
+APP = r"""
+using System; using System.IO; using System.Threading;
+class App { static int Main(string[] words) {
+    if (words.Length == 2 && words[0] == "stay") { Thread.Sleep(int.Parse(words[1]) * 1000); return 7; }
+    var folder = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", ".."));
+    var version = File.ReadAllText(Path.Combine(folder, "README.md")).Trim();
+    File.AppendAllText(Path.Combine(Environment.GetEnvironmentVariable("SETUP_SANDBOX"), "opened.txt"), (version + " " + string.Join(" ", words)).Trim() + "\n");
+    return 0;
+} }
+"""
+compiled = {}
+
+
+def with_opening_app(s, version, name, extra=None):
+    with packing:
+        if not compiled:
+            source, program = shared / "app.cs", shared / "app.exe"
+            source.write_text(APP, "utf-8")
+            compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+            subprocess.run([compiler, "/nologo", "/target:winexe", f"/out:{program}", source], check=True, capture_output=True)
+            compiled["app"] = program.read_bytes()
+    return with_app(s, version, {"build/Release/compAInion.exe": compiled["app"], **(extra or {})}, name)
+
+
+def old_and_new(s):
+    """1.0.0 is installed and Setup for 1.1.0 is ready."""
+    old, before = with_opening_app(s, "1.0.0", "Old.exe", {"gone.txt": b"1"})
+    new, files = with_opening_app(s, "1.1.0", "New.exe")
+    same(s.silent(old).returncode, 0)
+    return new, before, files
+
+
+def program(s, folder=None):
+    return (folder or s.default) / "build/Release/compAInion.exe"
+
+
+def stay_open(s, seconds):
+    return subprocess.Popen([program(s), "stay", str(seconds)], env=s.env)
+
+
+def opened(s):
+    log = s.root / "opened.txt"
+    return log.read_text("utf-8").splitlines() if log.exists() else []
+
+
+def opens(s, *expected):
+    until(lambda: len(opened(s)) >= len(expected), 10, f"the app to open {expected}, not {opened(s)}")
+    time.sleep(0.5)  # And not once more.
+    same(opened(s), list(expected), "how the app was opened")
+
+
+def damage(exe):
+    data = exe.read_bytes()
+    exe.write_bytes(data[:-1000000] + bytes([data[-1000000] ^ 1]) + data[-999999:])
 
 
 def uninstalled(s, seconds=20):
@@ -250,7 +309,7 @@ def cut_off_in_the_middle_of_copying(s):
 
 # ----- In the window -------------------------------------------------------------------------------------------
 @test
-def window_install_with_options_and_keys(s):
+def window_install_with_options(s):
     exe, files = with_app(s)
     w = s.open(exe)
     w.wait("welcome")
@@ -259,23 +318,37 @@ def window_install_with_options_and_keys(s):
     w.press("Desktop shortcut")  # Off
     w.press("Start with Windows")  # On
     w.press("Install")
-    w.wait("keys")
-    w.press("Save")  # Nothing to save yet.
-    w.look()
-    same(w.screen, "keys")
-    w.press("Paste it here")
-    w.type("short")
-    w.press("Save")
-    same(w.look(), "keys", "a key that is too short")
-    w.press("Paste it here")
-    w.key(0x23)  # End
-    w.type("-but-now-long-enough")
-    w.press("Save")
     w.wait("done")
-    same(app_files(s), files | {"build/voice-chat/deepseek.key": b"short-but-now-long-enough\n"})
+    same(app_files(s), files)
     assert not s.desktop.exists() and s.value(RUN, "compAInion")
     w.key(0x0D)  # Enter wakes her up.
     same(w.gone(), 0)
+
+
+@test
+def window_access_denied_then_retries_opening(s):
+    exe, _ = with_app(s)
+    w = s.open(exe)
+    w.wait("welcome")
+    w.press("Install")
+    w.wait("done")
+
+    program = s.default / "build/Release/compAInion.exe"
+    original_timestamp = program.stat().st_mtime_ns
+    # Deny execution of only the sandbox executable. Leave its contents readable.
+    identity = subprocess.check_output(["whoami", "/user", "/fo", "csv", "/nh"], text=True, errors="replace")
+    _, sid = next(csv.reader(identity.strip().splitlines()))
+    subprocess.run(["icacls", program, "/deny", f"*{sid}:(X)"], check=True, capture_output=True)
+    try:
+        w.press("Wake her up")
+        w.wait("failed")
+        assert "Try opening again" in w.controls, w.controls
+    finally:
+        subprocess.run(["icacls", program, "/remove:d", f"*{sid}"], check=True, capture_output=True)
+
+    w.press("Try opening again")
+    same(w.gone(), 0)
+    same(program.stat().st_mtime_ns, original_timestamp, "installed executable was untouched")
 
 
 @test
@@ -308,10 +381,8 @@ def window_keep_going_after_asking(s):
     w.key(0x1B)
     w.wait("stop")
     w.press("Keep going")
-    w.wait("keys")
-    same(app_files(s), files)
-    w.press("Later")
     w.wait("done")
+    same(app_files(s), files)
     w.close()
     same(w.gone(), 0)
 
@@ -347,7 +418,7 @@ def window_no_space_then_enough(s):
     w.wait("space")
     (s.root / "free-mb.txt").write_text("3000")
     w.press("Check again")
-    w.wait("keys")
+    w.wait("done")
     same(app_files(s), files)
 
 
@@ -428,6 +499,14 @@ def window_newer_version_is_installed(s):
     w = s.open(old)
     w.wait("installed")
     assert "Repair" not in w.controls and "Uninstall" not in w.controls, w.controls
+    program = s.default / "build/Release/compAInion.exe"
+    backup = program.rename(program.with_suffix(".bak"))
+    w.press("Open")
+    w.wait("failed")
+    backup.rename(program)
+    w.press("Try opening again")
+    same(w.gone(), 0)
+    same(s.value(ENTRY, "DisplayVersion"), "1.10.0")
 
 
 @test
@@ -452,7 +531,7 @@ def window_stays_alive_behind_the_folder_dialog(s):
     user32.PostMessageW(handle, 0x111, 2, 0)  # Cancel
     until(lambda: not dialog(), 10, "the dialog to close")
     w.press("Install")
-    w.wait("keys")
+    w.wait("done")
     same(app_files(s), files)
 
 
@@ -465,6 +544,265 @@ def window_damaged_download(s):
     w.wait("broken")
     w.press("Close")
     same(w.gone(), 0)
+
+
+# ----- The update the app asks for ---------------------------------------------------------------------------
+@test
+def app_update_opens_her_again(s):
+    new, _, files = old_and_new(s)
+    s.menu.unlink()  # Removed by hand, and an update leaves shortcuts alone.
+    s.set_value(RUN, "compAInion", "as it was")
+    w = s.open(new, "--update", "--folder", s.default)
+    same(w.gone(30), 0)
+    same(app_files(s), files)
+    same(s.value(ENTRY, "DisplayVersion"), "1.1.0")
+    opens(s, "compAInion 1.1.0")
+    assert not s.menu.exists() and not s.desktop.exists()
+    same(s.value(RUN, "compAInion"), "as it was")
+
+
+@test
+def app_update_passes_startup_on(s):
+    new, _, files = old_and_new(s)
+    same(s.open(new, "--update", "--folder", f"{s.default}/", "--startup").gone(30), 0)
+    same(app_files(s), files)
+    opens(s, "compAInion 1.1.0 --startup")
+
+
+@test
+def app_update_waits_for_the_app_to_close(s):
+    new, before, files = old_and_new(s)
+    app = stay_open(s, 5)
+    w = s.open(new, "--update", "--folder", s.default)
+    same(w.look(), "working")
+    time.sleep(1)
+    same(w.look(), "working")
+    assert app.poll() is None and w.progress == 0
+    same(app_files(s), before)
+    same(w.gone(30), 0)
+    same(app.wait(1), 7, "it closed by itself")
+    same(app_files(s), files)
+    opens(s, "compAInion 1.1.0")
+
+
+@test
+def app_update_closes_an_app_that_stays(s):
+    new, _, files = old_and_new(s)
+    app = stay_open(s, 90)
+    started = time.monotonic()
+    w = s.open(new, "--update", "--folder", s.default)
+    same(w.gone(60), 0)
+    assert time.monotonic() - started > 14
+    same(app.wait(1), 0, "it was closed")
+    same(app_files(s), files)
+    opens(s, "compAInion 1.1.0")
+
+
+@test
+def app_update_failure_opens_the_old_version(s):
+    new, before, _ = old_and_new(s)
+    release = hold(s.default / "tools/voice_chat.py")
+    w = s.open(new, "--update", "--folder", s.default, "--startup")
+    w.wait("failed")
+    same(app_files(s), before)
+    assert "Try again" in w.controls and not opened(s), w.controls
+    w.press("Open old version")
+    same(w.gone(), 1)
+    release()
+    same(app_files(s), before)
+    same(s.value(ENTRY, "DisplayVersion"), "1.0.0")
+    opens(s, "compAInion 1.0.0 --startup")
+
+
+@test
+def app_update_failure_closed_then_tried_again(s):
+    new, before, files = old_and_new(s)
+    release = hold(s.default / "README.md")
+    w = s.open(new, "--update", "--folder", s.default)
+    w.wait("failed")
+    w.close()  # Alt+F4 or the taskbar.
+    same(w.gone(), 1)
+    opens(s, "compAInion 1.0.0")
+    w = s.open(new, "--update", "--folder", s.default)
+    w.wait("failed")
+    release()
+    w.press("Try again")
+    same(w.gone(30), 0)
+    same(app_files(s), files)
+    opens(s, "compAInion 1.0.0", "compAInion 1.1.0")
+
+
+@test
+def app_update_stopped(s):
+    new, before, _ = old_and_new(s)
+    (s.root / "slow").touch()
+    w = s.open(new, "--update", "--folder", s.default)
+    until(lambda: w.look() == "working" and w.progress > 0, 10, "copying")
+    w.close()
+    w.wait("stop")
+    w.press("Stop")
+    same(w.gone(), 1)
+    same(app_files(s), before)
+    assert not (s.default / ".setup-new").exists()
+    opens(s, "compAInion 1.0.0")
+
+
+@test
+def app_update_stopped_while_the_app_closes(s):
+    new, before, _ = old_and_new(s)
+    app = stay_open(s, 6)
+    w = s.open(new, "--update", "--folder", s.default)
+    w.wait("working")
+    w.close()
+    w.wait("stop")
+    w.press("Stop")
+    same(w.gone(15), 1)
+    same(app.wait(1), 7, "it closed by itself")
+    same(app_files(s), before)
+    opens(s, "compAInion 1.0.0")
+
+
+@test
+def app_update_with_a_damaged_package(s):
+    new, before, _ = old_and_new(s)
+    data = new.read_bytes()
+    new.write_bytes(data[:-5000])
+    w = s.open(new, "--update", "--folder", s.default)
+    w.wait("broken")
+    w.press("Open old version")
+    same(w.gone(), 4)
+    opens(s, "compAInion 1.0.0")
+    new.write_bytes(data)
+    damage(new)  # Only found while unpacking.
+    w = s.open(new, "--update", "--folder", s.default)
+    until(lambda: w.look() in ("failed", "broken"), 30, "the problem")
+    time.sleep(0.2)
+    w.press("Open old version")
+    same(w.gone(), 4)
+    same(app_files(s), before)
+    opens(s, "compAInion 1.0.0", "compAInion 1.0.0")
+
+
+@test
+def app_update_without_space(s):
+    new, before, _ = old_and_new(s)
+    (s.root / "free-mb.txt").write_text("20")
+    w = s.open(new, "--update", "--folder", s.default)
+    w.wait("space")
+    w.press("Not now")
+    same(w.gone(), 3)
+    same(app_files(s), before)
+    opens(s, "compAInion 1.0.0")
+
+
+@test
+def app_update_while_she_is_opened_again(s):
+    new, before, files = old_and_new(s)
+    for button, code in (("Not now", 2), ("Close and continue", 0)):
+        (s.root / "slow").touch()
+        w = s.open(new, "--update", "--folder", s.default)
+        until(lambda: w.look() == "working" and w.progress > 0, 10, "copying")
+        app = stay_open(s, 60)
+        (s.root / "slow").unlink()
+        w.wait("running")
+        w.press(button)
+        same(w.gone(30), code)
+        same(app.poll() is None, code == 2, "still open")
+        same(app_files(s), before if code else files)
+        app.kill()
+        app.wait()
+    opens(s, "compAInion 1.1.0")
+
+
+@test
+def app_update_that_cannot_open_the_app(s):
+    new, _, files = old_and_new(s)
+    broken, _ = with_app(s, "1.2.0", {"build/Release/compAInion.exe": b"not a program"}, "Broken.exe")
+    w = s.open(broken, "--update", "--folder", s.default)
+    w.wait("failed")
+    assert "Try opening again" in w.controls and "Close" in w.controls, w.controls
+    w.press("Close")
+    same(w.gone(), 1)
+    same(opened(s), [])
+
+
+@test
+def app_update_with_nothing_new(s):
+    new, _, files = old_and_new(s)
+    same(s.silent(new).returncode, 0)
+    before = {p: p.stat().st_mtime_ns for p in s.default.rglob("*")}
+    app = stay_open(s, 3)
+    for exe, options in ((new, ()), (s.root / "Old.exe", ("--startup",))):  # The same version, then an older one.
+        same(subprocess.run([exe, "--update", "--folder", s.default, *options], env=s.env, timeout=30).returncode, 0)
+    same(app.wait(1), 7, "it closed by itself")
+    same({p: p.stat().st_mtime_ns for p in s.default.rglob("*")}, before)
+    same(app_files(s), files)
+    opens(s, "compAInion 1.1.0", "compAInion 1.1.0 --startup")
+
+
+@test
+def app_update_of_a_missing_folder(s):
+    new, files = with_opening_app(s, "1.1.0", "New.exe")
+    source = s.root / "source code"
+    code = make_app(source, "1.0.0")
+    for folder in (s.root / "nowhere", source):  # Source code isn't an install either.
+        w = s.open(new, "--update", "--folder", folder)
+        w.wait("welcome")
+        assert "Install" in w.controls and "Options" in w.controls, w.controls
+        w.close()
+        same(w.gone(), 0)
+        same(s.silent(new, "--update", "--folder", folder).returncode, 5)
+    assert not s.default.exists() and not (s.root / "nowhere").exists()
+    # With an install somewhere else, that one is opened.
+    same(s.silent(new).returncode, 0)
+    same(subprocess.run([new, "--update", "--folder", source], env=s.env, timeout=30).returncode, 0)
+    opens(s, "compAInion 1.1.0")
+    same(s.files(source), code)
+    same(app_files(s), files)
+
+
+@test
+def app_update_of_a_second_copy(s):
+    new, before, files = old_and_new(s)
+    copy = s.root / "Second copy"
+    shutil.copytree(s.default, copy)
+    same(s.silent(new, "--update", "--folder", copy).returncode, 0)
+    same(app_files(s, copy), files)
+    same(app_files(s), before)
+    same(s.value(ENTRY, "InstallLocation"), str(s.default) + "\\")
+    same(s.value(ENTRY, "DisplayVersion"), "1.0.0")
+    opens(s, "compAInion 1.1.0")
+
+
+@test
+def app_update_silently(s):
+    new, before, files = old_and_new(s)
+    release = hold(s.default / "README.md")
+    same(s.silent(new, "--update", "--folder", s.default, "--startup").returncode, 1)
+    release()
+    same(app_files(s), before)
+    opens(s, "compAInion 1.0.0 --startup")
+    data = new.read_bytes()
+    damage(new)
+    same(s.silent(new, "--update", "--folder", s.default).returncode, 4)
+    same(app_files(s), before)
+    new.write_bytes(data)
+    (s.root / "free-mb.txt").write_text("20")
+    same(s.silent(new, "--update", "--folder", s.default).returncode, 3)
+    (s.root / "free-mb.txt").unlink()
+    app = stay_open(s, 3)
+    same(s.silent(new, "--update", "--folder", s.default).returncode, 0)
+    same(app.wait(1), 7, "it closed by itself")
+    same(app_files(s), files)
+    opens(s, "compAInion 1.0.0 --startup", "compAInion 1.0.0", "compAInion 1.0.0", "compAInion 1.1.0")
+
+
+@test
+def app_update_never_uninstalls(s):
+    _, before, _ = old_and_new(s)
+    same(s.silent(s.default / "Uninstall.exe", "--update", "--folder", s.default).returncode, 4)
+    same(app_files(s), before)
+    opens(s, "compAInion 1.0.0")
 
 
 def run(function):

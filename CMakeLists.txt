@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(compAInion VERSION 0.9.2 LANGUAGES C CXX)
+project(compAInion VERSION 0.10.0 LANGUAGES C CXX)
 
 include(FetchContent)
 set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
@@ -27,10 +27,10 @@ target_link_libraries(waifu_imgui PRIVATE glfw ${CMAKE_DL_LIBS})
 
 add_executable(waifu_viewer
     src/main.cpp src/character_profile.cpp src/avatar.cpp src/cloth_physics.cpp src/renderer.cpp src/render_settings.cpp src/tuning_panel.cpp src/voice_controls.cpp
-    src/launch.cpp src/scene.cpp src/self_tests.cpp
+    src/launch.cpp src/first_start.cpp src/updates.cpp src/scene.cpp src/self_tests.cpp
     src/background_load.cpp src/ui/kit.cpp src/ui/art.cpp src/ui/theme.cpp src/ui/widgets.cpp src/ui/stage.cpp src/ui/rows.cpp src/ui/settings_rows.cpp
     src/ui/shell.cpp src/ui/talk.cpp src/ui/look.cpp src/ui/motion.cpp src/ui/character.cpp src/ui/desktop.cpp src/ui/settings.cpp
-    src/ui/dialogs.cpp src/ui/capture.cpp)
+    src/ui/dialogs.cpp src/ui/first_start.cpp src/ui/capture.cpp)
 target_include_directories(waifu_viewer PRIVATE src)
 set(shader_directory "${CMAKE_CURRENT_SOURCE_DIR}/shaders")
 set(shader_entries "")
@@ -44,7 +44,7 @@ endforeach()
 set(character_file "${CMAKE_CURRENT_SOURCE_DIR}/tools/default-character.json")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${character_file}")
 file(READ "${character_file}" character)
-foreach(key IN ITEMS name voice model clipPrefix)
+foreach(key IN ITEMS name voice model clipPrefix startingLook)
     string(JSON character_${key} GET "${character}" ${key})
 endforeach()
 foreach(index IN ITEMS 0 1)
@@ -78,7 +78,7 @@ if(WIN32)
     target_sources(waifu_viewer PRIVATE src/speech_stream.cpp src/desktop_overlay.cpp src/desktop_settings.cpp src/overlay_drawing.cpp src/voice_overlays.cpp
         src/startup_entry.cpp src/gpu_preference.cpp src/app_ducking.cpp
         src/remote_view.cpp src/window_frame.cpp src/app_icon.rc)
-    target_link_libraries(waifu_viewer PRIVATE waifu_audio user32 gdi32 dwmapi shell32 winmm ole32 ws2_32 advapi32 opengl32)
+    target_link_libraries(waifu_viewer PRIVATE waifu_audio user32 gdi32 dwmapi shell32 winmm ole32 ws2_32 advapi32 opengl32 winhttp bcrypt comdlg32)
     set(headaudio_modules processor.mjs parameters.mjs ringbuffer.mjs mfcc.mjs vadgate.mjs classifier.mjs training.mjs)
     list(TRANSFORM headaudio_modules PREPEND "${headaudio_SOURCE_DIR}/modules/")
     # The prompts are personal and not in Git, so a fresh clone builds without them.
@@ -87,7 +87,7 @@ if(WIN32)
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${prompt}")
             list(APPEND prompt_files "${CMAKE_CURRENT_SOURCE_DIR}/${prompt}")
         else()
-            message(STATUS "No ${prompt}: Studio works, but voice chat needs it. Add it and configure again.")
+            message(STATUS "No ${prompt}: voice chat uses the starter prompt in tools/ instead.")
         endif()
     endforeach()
     add_custom_target(waifu_speech_assets
@@ -182,3 +182,16 @@ foreach(test IN ITEMS keyed_motion loop_momentum)
     add_test(NAME ${test} COMMAND ${test}_test)
     add_dependencies(waifu_tests ${test}_test)
 endforeach()
+# Updates, with a server on this computer in GitHub's place. For tools/test_updates.py, which also uses the real app.
+if(WIN32)
+    add_executable(updates_test EXCLUDE_FROM_ALL tests/updates_test.cpp src/updates.cpp)
+    target_include_directories(updates_test PRIVATE src)
+    target_compile_features(updates_test PRIVATE cxx_std_20)
+    target_compile_definitions(updates_test PRIVATE UPDATE_TESTING WAIFU_VERSION="${PROJECT_VERSION}")
+    target_link_libraries(updates_test PRIVATE winhttp bcrypt shell32)
+    if(MSVC)
+        target_compile_options(updates_test PRIVATE /W4 /permissive- /utf-8)
+    endif()
+    set_target_properties(updates_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests/$<CONFIG>")
+    add_dependencies(waifu_tests updates_test)
+endif()
