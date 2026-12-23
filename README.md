@@ -344,10 +344,12 @@ Under **Properties → Personality → Capabilities**:
 | **Gestures mid-speech** | A tag such as `[surprised]` or `[shy]` plays a matching gesture when her voice reaches it, at least 2.5 s apart. Needs the two settings above |
 | **Hold gestures until done** | A gesture loops until she stops talking or picks another |
 | **Lower other apps while speaking** | Other apps get quieter while she talks (**Lower By** 0 to 100%) and are restored about 0.7 s later. Original volumes are saved so a crash can't leave apps quiet |
-| **Let her see my screen** | When asked, she can check the cursor and open windows, and look at the screen or one window. DeepSeek describes the screenshot separately, and the image is deleted right away. compAInion's own windows are hidden from her captures |
+| **Let her see my screen** | When asked, she can check the cursor and open windows, and look at the screen or one window. DeepSeek describes the screenshot separately, and the image is deleted right away. Ask specifically about compAInion Studio to include it. The Live overlay stays out of screenshots |
 | **Let her read my clipboard** | When asked, she can read copied text (about 12,000 characters, with keys redacted), have a copied image described, or list copied files |
 
 All are off by default except Emotions.
+
+With **Let her see my screen** on, ask “Where’s the address bar on my screen?” or “Where’s the Go Live button in your Studio?” Cissia marks the visible item with a glowing white outline that expands and contracts for about five seconds. You can click through the outline and keep using the app normally. If Studio is closed or minimized, open or restore it before asking about its controls.
 
 ## Desktop agent
 

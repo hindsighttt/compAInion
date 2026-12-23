@@ -1,6 +1,7 @@
 """Execute Cissia's workspace tools locally. Mutations and launches need user approval."""
 
 import base64
+from contextlib import nullcontext
 import ctypes
 import difflib
 from fnmatch import fnmatch
@@ -12,17 +13,19 @@ import stat
 import tempfile
 from threading import Event, Thread
 from time import time
+from uuid import uuid4
 
 from coding_delegates import CodingDelegates
 from desktop_process import run_process
 from web_tools import WebTools
-from screen_tools import ScreenTools
+from screen_tools import ScreenTools, encode_png
 from clipboard_tools import read_clipboard
 from scheduled_tasks import ScheduledTasks, describe_schedule, next_run, normalize_schedule
 
 
 TEXT_LIMIT = 1024 * 1024
 OUTPUT_LIMIT = 12000
+POINTING_REQUESTS = {"capture_pointing_screen", "show_screen_highlight"}
 SCAN_LIMIT = 5000
 SKIP_SCAN = {".git", ".venv", "venv", "node_modules", "__pycache__", "build", "dist"}
 TOKEN = re.compile(
@@ -89,7 +92,12 @@ class DesktopTools:
         self.screen = ScreenTools(log.parent)
         self.screen_allowed = screen_allowed or (lambda: False)
         self.screen_file = log.parent / "screen-capture.png"
+        self.pointing_file = log.parent / f"screen-pointing-{uuid4().hex}.png"
+        self.pointing_capture = None
+        self.cursor = None
         self.handlers.update({"screen_status": self.screen_status, "look_at_screen": self.look_at_screen})
+        self.handlers.update({"capture_pointing_screen": self.capture_pointing_screen,
+                              "show_screen_highlight": self.show_screen_highlight})
         # Clipboard access is off unless the user turns on "Let her read my clipboard".
         self.clipboard_allowed = clipboard_allowed or (lambda: False)
         self.clipboard_file = log.parent / "clipboard-image.png"
@@ -145,10 +153,15 @@ class DesktopTools:
 
     def background_input(self):
         if self.background is None:
-            from agent_cursor import AgentCursor
             from background_input import BackgroundInput
-            self.background = BackgroundInput(self.background_apps_file, AgentCursor(), self.background_allowed)
+            self.background = BackgroundInput(self.background_apps_file, self.agent_cursor(), self.background_allowed)
         return self.background
+
+    def agent_cursor(self):
+        if self.cursor is None:
+            from agent_cursor import AgentCursor
+            self.cursor = AgentCursor()
+        return self.cursor
 
     def background_windows(self, _confirm, _cancel):
         apps = self.background_input().allowed_apps()
@@ -273,6 +286,7 @@ class DesktopTools:
     def private(name):
         name = name.lower()
         return (name in {".git", ".npmrc", ".netrc", ".pypirc", "credentials", "secrets"}
+                or name.startswith("screen-pointing-") and name.endswith(".png")
                 or name == ".env" or name.startswith(".env.")
                 or name.endswith((".key", ".pem", ".pfx", ".p12"))
                 or name.startswith(("id_ed25519", "id_rsa")))
@@ -305,11 +319,13 @@ class DesktopTools:
             raise ValueError("Use a UTF-8 text file of at most 1 MiB")
         return raw.decode("utf-8")
 
-    def execute(self, name, args, status, cancelled):
+    def execute(self, name, args, status, cancelled, *, allow_pointing=False):
         approval_mode = None
         try:
             if name not in self.handlers or not isinstance(args, dict):
                 raise ValueError("Unknown tool or invalid arguments")
+            if name in POINTING_REQUESTS and not allow_pointing:
+                raise ValueError("Screen pointing requires an interactive desktop turn")
             if cancelled():
                 return {"error": "Session closed"}
             status(f"Working: {name.replace('_', ' ')}")
@@ -529,11 +545,55 @@ try {{
             raise ValueError("Screen access is off. The user can turn on \"Let her see my screen\" in settings.")
         if window is not None and (not isinstance(window, str) or len(window) > 200):
             raise ValueError("Name the window by part of its title or app name")
+        if self.cursor and not window and not self.cursor.excluded_from_capture:
+            self.cursor.hide()
         png, details = self.screen.screenshot(window.strip() if window and window.strip() else None)
         staging = self.screen_file.with_suffix(".tmp")
         staging.write_bytes(png)
         staging.replace(self.screen_file)
         return {**details, "image_file": str(self.screen_file)}
+
+    def clear_pointing_capture(self):
+        self.pointing_capture = None
+        self.pointing_file.unlink(missing_ok=True)
+
+    def capture_pointing_screen(self, _confirm, _cancel, window=None):
+        self.clear_pointing_capture()
+        if not self.screen_allowed():
+            raise ValueError('Turn on "Let her see my screen" to highlight something')
+        if window is not None and (not isinstance(window, str) or len(window) > 200):
+            raise ValueError("Name the window by part of its title or app name")
+        if self.cursor:
+            self.cursor.hide()
+        frame, target = self.screen.pointing_frame(window.strip() if window else None)
+        capture_id = uuid4().hex
+        self.pointing_file.write_bytes(encode_png(frame.rgb))
+        self.pointing_capture = (capture_id, frame)
+        height, width = frame.rgb.shape[:2]
+        return {"capture_id": capture_id, "image_file": str(self.pointing_file),
+                "size": [width, height], "window": target}
+
+    def show_screen_highlight(self, _confirm, cancel, capture_id, box):
+        pending = self.pointing_capture
+        if pending is None or pending[0] != capture_id:
+            raise ValueError("The screenshot for this highlight is no longer current")
+        self.clear_pointing_capture()
+        if not self.screen_allowed():
+            raise ValueError("Screen access was turned off")
+        frame = pending[1]
+        desktop_box = frame.desktop_box(box)
+        # Check Studio against the visible desktop with its contents still present.
+        capture_scope = self.screen.without_cissia() if frame.monitor is not None else nullcontext()
+        with capture_scope:
+            if not frame.unchanged(box, desktop_box):
+                if frame.monitor is None:
+                    raise ValueError("Bring Studio to the front and ask me to look again.")
+                raise ValueError("The screen changed before I could point. Ask me to look again.")
+        if cancel() or not self.screen_allowed():
+            raise ValueError("The screen pointing request was cancelled")
+        if not self.agent_cursor().highlight(desktop_box):
+            return {"error": "I couldn't display the highlight.", "reason": "overlay_unavailable"}
+        return {"shown": True}
 
     def update_plan(self, _confirm, _cancel, steps):
         if not isinstance(steps, list) or len(steps) > 12:

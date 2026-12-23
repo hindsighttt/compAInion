@@ -1,6 +1,6 @@
 ; Inno Setup script for compAInion. Built by tools\package.ps1, which passes AppVersion, StageDir and OutputDir.
 #ifndef AppVersion
-  #define AppVersion "0.5.0"
+  #define AppVersion "0.6.0"
 #endif
 #ifndef StageDir
   #error StageDir is required. Run tools\package.ps1.

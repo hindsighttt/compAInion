@@ -373,6 +373,13 @@ def converse(args, command, environment, desktop, finished_agents, microphones, 
                 raise RuntimeError("compAInion closed.") from error
 
         def turn(text, agent_report=None, scheduled=None, source="pc"):
+            try:
+                return run_turn(text, agent_report, scheduled, source)
+            finally:
+                if desktop:
+                    desktop.clear_pointing_capture()
+
+        def run_turn(text, agent_report, scheduled, source):
             if scheduled:
                 print(f"[Scheduled task: {scheduled['name']}]", flush=True)
                 publish({"type": "notice", "text": f"Scheduled task: {scheduled['name']}"})
@@ -387,6 +394,7 @@ def converse(args, command, environment, desktop, finished_agents, microphones, 
             set_voice_status("Running scheduled task" if scheduled
                              else "Reading agent report" if agent_report else "Waiting for DeepSeek")
             settings = read_voice_settings()
+            started_while_talking = read_talk_state(talk_state, settings.talk_mode)[1]
             send({
                 "text": text, "agentReport": agent_report,
                 "scheduledTask": {"name": scheduled["name"], "prompt": scheduled["prompt"],
@@ -421,8 +429,16 @@ def converse(args, command, environment, desktop, finished_agents, microphones, 
                     publish({"type": "reply", "text": event["reply"]})
                 if request := event.get("toolRequest"):
                     publish({"type": "tool", "name": request.get("name")})
+
+                    def tool_cancelled():
+                        return chat.poll() is not None or (
+                            request.get("name") == "show_screen_highlight" and not started_while_talking
+                            and read_talk_state(talk_state, settings.talk_mode)[1]
+                        )
+
                     result = (desktop.execute(request["name"], request["args"], set_voice_status,
-                                              lambda: chat.poll() is not None)
+                                              tool_cancelled,
+                                              allow_pointing=not agent_report and not scheduled and source == "pc")
                               if desktop else {"error": "Desktop tools are disabled"})
                     send({"toolResult": {"id": request["id"], "result": result}})
                 if event.get("error"):
