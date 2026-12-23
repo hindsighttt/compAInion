@@ -233,6 +233,14 @@ DesktopOverlay::CornerLayout cornerLayout(const RECT& work, const DesktopPresent
             presentation.corner >= 2 ? height - size - inset : inset + headroom, size, headroom};
 }
 
+std::wstring wide(std::string_view text) {
+    if (text.empty()) return {};
+    const int length = static_cast<int>(text.size());
+    std::wstring result(static_cast<std::size_t>(MultiByteToWideChar(CP_UTF8, 0, text.data(), length, nullptr, 0)), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.data(), length, result.data(), static_cast<int>(result.size()));
+    return result;
+}
+
 struct LayeredBitmap {
     HDC dc{};
     HGDIOBJ original{};
@@ -1513,14 +1521,6 @@ struct TranscriptOverlay::Impl {
         if (window) DestroyWindow(window);
     }
 
-    static std::wstring wide(std::string_view text) {
-        if (text.empty()) return {};
-        const int length = static_cast<int>(text.size());
-        std::wstring result(static_cast<std::size_t>(MultiByteToWideChar(CP_UTF8, 0, text.data(), length, nullptr, 0)), L'\0');
-        MultiByteToWideChar(CP_UTF8, 0, text.data(), length, result.data(), static_cast<int>(result.size()));
-        return result;
-    }
-
     // The end of the word that starts at or contains position.
     std::size_t wordEnd(std::size_t position) const {
         const auto start = target.find_first_not_of(L' ', position);
@@ -1728,14 +1728,226 @@ void TranscriptOverlay::update(double now, bool enabled, bool aboveMeter, GLFWwi
     impl_->update(now, enabled, aboveMeter, studioWindow);
 }
 bool TranscriptOverlay::advance(double now, bool enabled) { return impl_->advance(now, enabled); }
+bool TranscriptOverlay::showing() const { return impl_->opacity > 0.0f; }
 void TranscriptOverlay::setCaptureHidden(bool hidden) { impl_->setCaptureHidden(hidden); }
 TranscriptOverlay::Picture TranscriptOverlay::draw(std::string_view text, float scale) {
     Impl overlay{std::filesystem::path{}};
     overlay.dpiScale = scale;
-    overlay.paint(Impl::wide(text));
+    overlay.paint(wide(text));
     const auto& bitmap = overlay.bitmap;
     const auto* bytes = static_cast<const std::uint8_t*>(bitmap.pixels);
     return {bitmap.size.cx, bitmap.size.cy, overlay.lines,
+            {bytes, bytes + static_cast<std::size_t>(bitmap.size.cx) * bitmap.size.cy * 4}};
+}
+
+struct QuestionOverlay::Impl {
+    static constexpr float width = 400.0f, height = 102.0f, margin = 4.0f, padding = 18.0f;
+    static constexpr float buttonWidth = 76.0f, buttonHeight = 30.0f, buttonGap = 8.0f, fontSize = 15.0f;
+    static constexpr double waitSeconds = 15.0;
+    // A click meant for the app underneath must not answer a question that just appeared.
+    static constexpr double settleSeconds = 0.5;
+    static constexpr wchar_t windowClass[] = L"compAInionQuestion";
+
+    HWND window{};
+    HMONITOR monitor{};
+    LayeredBitmap bitmap, mask;
+    std::wstring question;
+    double lastFrame{}, shownFor{};
+    float dpiScale = 1.0f, opacity = 0.0f;
+    int hovered = -1, pressed = -1; // 0 = No, 1 = Yes.
+    bool captureHidden = false, repaint = true;
+    Answer answer = Answer::None;
+
+    ~Impl() {
+        if (window) DestroyWindow(window);
+    }
+
+    // In pixels from the top left of the window.
+    RECT button(int index) const {
+        const float right = margin + width - padding - (index == 1 ? 0.0f : buttonWidth + buttonGap);
+        const float bottom = margin + height - padding + 4.0f;
+        return {std::lround((right - buttonWidth) * dpiScale), std::lround((bottom - buttonHeight) * dpiScale),
+                std::lround(right * dpiScale), std::lround(bottom * dpiScale)};
+    }
+
+    int buttonAt(LPARAM position) const {
+        const POINT point{static_cast<short>(LOWORD(position)), static_cast<short>(HIWORD(position))};
+        for (int index = 0; index < 2; ++index) {
+            const auto area = button(index);
+            if (PtInRect(&area, point)) return index;
+        }
+        return -1;
+    }
+
+    static LRESULT CALLBACK message(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+        if (message == WM_NCCREATE) {
+            const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lparam);
+            SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
+        }
+        auto* self = reinterpret_cast<Impl*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+        if (!self) return DefWindowProcW(window, message, wparam, lparam);
+        const auto hover = [&](int index) {
+            if (std::exchange(self->hovered, index) != index) self->repaint = true;
+        };
+        switch (message) {
+        case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+        case WM_MOUSEMOVE: {
+            TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, window, 0};
+            TrackMouseEvent(&track);
+            hover(self->buttonAt(lparam));
+            SetCursor(LoadCursorW(nullptr, self->hovered >= 0 ? IDC_HAND : IDC_ARROW));
+            return 0;
+        }
+        case WM_MOUSELEAVE:
+            self->pressed = -1;
+            hover(-1);
+            return 0;
+        case WM_LBUTTONDOWN:
+            self->pressed = self->shownFor >= settleSeconds ? self->buttonAt(lparam) : -1;
+            return 0;
+        case WM_LBUTTONUP:
+            if (const int index = std::exchange(self->pressed, -1); index >= 0 && index == self->buttonAt(lparam))
+                self->answer = index == 1 ? Answer::Yes : Answer::No;
+            return 0;
+        default: return DefWindowProcW(window, message, wparam, lparam);
+        }
+    }
+
+    void paint() {
+        const SIZE size{std::lround((width + 2 * margin) * dpiScale), std::lround((height + 2 * margin) * dpiScale)};
+        bitmap.resize(size.cx, size.cy);
+        mask.resize(size.cx, size.cy);
+        std::fill_n(static_cast<std::uint8_t*>(mask.pixels), static_cast<std::size_t>(size.cx) * size.cy * 4, std::uint8_t{0});
+        const auto font = CreateFontW(-std::lround(fontSize * dpiScale), 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE,
+                                      DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+                                      DEFAULT_PITCH, thoughtTypeface(ThoughtBubbleSettings::interTypeface));
+        const auto previousFont = font ? SelectObject(mask.dc, font) : nullptr;
+        SetBkMode(mask.dc, TRANSPARENT);
+        SetTextColor(mask.dc, RGB(255, 255, 255));
+        const std::array buttons{button(0), button(1)};
+        RECT area{std::lround((margin + padding) * dpiScale), std::lround((margin + 13.0f) * dpiScale),
+                  std::lround((margin + width - padding) * dpiScale), buttons[0].top - std::lround(5.0f * dpiScale)};
+        DrawTextW(mask.dc, question.data(), static_cast<int>(question.size()), &area,
+                  DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL | DT_END_ELLIPSIS);
+        constexpr std::array labels{L"No", L"Yes"};
+        for (std::size_t index = 0; index < labels.size(); ++index) {
+            auto label = buttons[index];
+            DrawTextW(mask.dc, labels[index], -1, &label, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
+        }
+        GdiFlush();
+        if (previousFont) SelectObject(mask.dc, previousFont);
+        if (font) DeleteObject(font);
+
+        const auto box = [&](float x, float y, float halfWidth, float halfHeight, float radius) {
+            const float qx = std::abs(x) - halfWidth + radius, qy = std::abs(y) - halfHeight + radius;
+            return std::hypot(std::max(qx, 0.0f), std::max(qy, 0.0f)) + std::min(std::max(qx, qy), 0.0f) - radius;
+        };
+        auto* pixels = static_cast<OverlayPixel*>(bitmap.pixels);
+        const auto* glyphs = static_cast<const OverlayPixel*>(mask.pixels);
+        for (LONG row = 0; row < size.cy; ++row) {
+            const LONG y = size.cy - 1 - row; // The rows are stored bottom first.
+            for (LONG x = 0; x < size.cx; ++x) {
+                const auto at = row * size.cx + x;
+                auto& pixel = pixels[at];
+                pixel = {};
+                const float dx = (static_cast<float>(x) + 0.5f - size.cx * 0.5f) / dpiScale;
+                const float dy = (static_cast<float>(row) + 0.5f - size.cy * 0.5f) / dpiScale;
+                paintGraphiteShell(pixel, box(dx, dy, width * 0.5f, height * 0.5f, 16.0f), dy * 42.0f / height, dpiScale);
+                float ink = 240.0f;
+                for (int index = 0; index < 2; ++index) {
+                    const auto& edge = buttons[static_cast<std::size_t>(index)];
+                    const float distance = box((x + 0.5f - (edge.left + edge.right) * 0.5f) / dpiScale,
+                                               (y + 0.5f - (edge.top + edge.bottom) * 0.5f) / dpiScale,
+                                               buttonWidth * 0.5f, buttonHeight * 0.5f, 8.0f);
+                    if (distance > 1.0f) continue;
+                    const bool lit = hovered == index;
+                    const float shade = index == 1 ? (lit ? 255.0f : 228.0f) : (lit ? 74.0f : 52.0f);
+                    composite(pixel, shade, shade, shade, coverage(distance, dpiScale));
+                    if (index == 1) ink = 18.0f;
+                }
+                if (const auto glyph = glyphs[at].g) composite(pixel, ink, ink, ink, glyph / 255.0f);
+            }
+        }
+    }
+
+    Answer update(double now, std::string_view text, bool hold, bool aboveMeter, GLFWwindow* studio) {
+        const double elapsed = std::min(now - lastFrame, 0.05);
+        if (elapsed < 1.0 / 60.0) return Answer::None;
+        lastFrame = now;
+        if (auto next = wide(text); !next.empty() && next != question) {
+            question = std::move(next);
+            shownFor = 0.0;
+            answer = Answer::None;
+            repaint = true;
+        }
+        const bool visible = !text.empty() && !hold;
+        if (visible && opacity == 0.0f) {
+            auto foreground = GetForegroundWindow();
+            if (!foreground) foreground = glfwGetWin32Window(studio);
+            monitor = MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST);
+            dpiScale = std::clamp(static_cast<float>(GetDpiForWindow(foreground)) / 96.0f, 1.0f, 3.0f);
+            repaint = true;
+        }
+        opacity = std::clamp(opacity + static_cast<float>(elapsed) * (visible ? 7.0f : -7.0f), 0.0f, 1.0f);
+        if (opacity == 0.0f) {
+            if (window && IsWindowVisible(window)) ShowWindow(window, SW_HIDE);
+            hovered = pressed = -1;
+            if (text.empty()) question.clear(); // The same question later starts over.
+            return Answer::None;
+        }
+        if (!window) {
+            WNDCLASSW description{};
+            description.lpfnWndProc = message;
+            description.hInstance = GetModuleHandleW(nullptr);
+            description.lpszClassName = windowClass;
+            if (!RegisterClassW(&description) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
+                fail("Could not register the question window");
+            window = CreateWindowExW(overlayStyles & ~WS_EX_TRANSPARENT, windowClass, L"compAInion Question", WS_POPUP,
+                                     0, 0, 0, 0, nullptr, nullptr, GetModuleHandleW(nullptr), this);
+            if (!window) fail("Could not create the question window");
+            setCaptureHidden(captureHidden);
+        }
+        MONITORINFO info{};
+        info.cbSize = sizeof(info);
+        if (!GetMonitorInfoW(monitor, &info)) {
+            monitor = MonitorFromWindow(glfwGetWin32Window(studio), MONITOR_DEFAULTTOPRIMARY);
+            if (!GetMonitorInfoW(monitor, &info)) return Answer::None;
+        }
+        if (std::exchange(repaint, false)) paint();
+        const auto& area = info.rcWork;
+        const POINT position{area.left + (area.right - area.left - bitmap.size.cx) / 2,
+                             area.bottom - bitmap.size.cy - std::lround((aboveMeter ? 66.0f : 20.0f) * dpiScale)};
+        bitmap.present(window, position, static_cast<BYTE>(std::lround(opacity * 255.0f)));
+        if (!visible) {
+            answer = Answer::None;
+            return Answer::None;
+        }
+        if (hovered < 0) shownFor += elapsed;
+        if (answer == Answer::None && shownFor >= waitSeconds) return Answer::Ignored;
+        return std::exchange(answer, Answer::None);
+    }
+
+    void setCaptureHidden(bool hidden) {
+        captureHidden = hidden;
+        if (window) SetWindowDisplayAffinity(window, hidden ? excludeFromCapture : WDA_NONE);
+    }
+};
+
+QuestionOverlay::QuestionOverlay() : impl_(std::make_unique<Impl>()) {}
+QuestionOverlay::~QuestionOverlay() = default;
+QuestionOverlay::Answer QuestionOverlay::update(double now, std::string_view question, bool hold, bool aboveMeter,
+                                                GLFWwindow* studioWindow) {
+    return impl_->update(now, question, hold, aboveMeter, studioWindow);
+}
+void QuestionOverlay::setCaptureHidden(bool hidden) { impl_->setCaptureHidden(hidden); }
+TranscriptOverlay::Picture QuestionOverlay::draw(std::string_view question, float scale) {
+    Impl overlay;
+    overlay.dpiScale = scale;
+    overlay.question = wide(question);
+    overlay.paint();
+    const auto& bitmap = overlay.bitmap;
+    const auto* bytes = static_cast<const std::uint8_t*>(bitmap.pixels);
+    return {bitmap.size.cx, bitmap.size.cy, 1,
             {bytes, bytes + static_cast<std::size_t>(bitmap.size.cx) * bitmap.size.cy * 4}};
 }
 

@@ -111,6 +111,13 @@ void setStartupRegistered(bool enabled) {
 }
 #endif
 
+std::string trimmed(std::string_view text) {
+    const auto space = [](unsigned char ch) { return ch <= ' '; };
+    while (!text.empty() && space(text.front())) text.remove_prefix(1);
+    while (!text.empty() && space(text.back())) text.remove_suffix(1);
+    return std::string(text);
+}
+
 bool validFishVoice(std::string_view value) {
     return value.size() == 32 && std::ranges::all_of(value, [](unsigned char ch) {
         return std::isxdigit(ch) != 0;
@@ -142,6 +149,30 @@ bool replaceDictationFile(const std::filesystem::path& path, std::string_view li
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
     return false;
+}
+
+// One "heard<tab>correct" pair a line.
+std::vector<VoiceControls::DictationWord> readDictationWords(const std::filesystem::path& path) {
+    std::vector<VoiceControls::DictationWord> words;
+    std::ifstream in(path);
+    for (std::string line; std::getline(in, line);) {
+        const auto tab = line.find('\t');
+        if (tab == std::string::npos || line.find('\t', tab + 1) != std::string::npos) continue;
+        VoiceControls::DictationWord word{trimmed(line.substr(0, tab)), trimmed(line.substr(tab + 1))};
+        if (!word.heard.empty() && !word.correct.empty()) words.push_back(std::move(word));
+    }
+    return words;
+}
+
+void replaceDictationWords(const std::filesystem::path& path, const std::vector<VoiceControls::DictationWord>& words) {
+    std::string lines;
+    for (const auto& [heard, correct] : words) lines += (lines.empty() ? "" : "\n") + heard + '\t' + correct;
+    if (!replaceDictationFile(path, lines)) throw std::runtime_error("Could not save the dictation words");
+}
+
+// Compares like the voice process does for unaccented letters.
+bool sameWord(std::string_view a, std::string_view b) {
+    return std::ranges::equal(a, b, [](unsigned char x, unsigned char y) { return std::tolower(x) == std::tolower(y); });
 }
 
 // The core-only GL loader omits these optional driver query tokens.
@@ -248,6 +279,12 @@ VoiceControls::VoiceControls(const std::filesystem::path& directory, std::filesy
     std::ifstream transcript(directory / "show-transcript.txt");
     std::string transcriptMode;
     showTranscript = transcript >> transcriptMode && transcriptMode == "on";
+    std::ifstream learning(directory / "dictation-learning.txt");
+    std::string learningMode;
+    dictationLearning = learning >> learningMode && learningMode == "on";
+    dictationWords = readDictationWords(directory / "dictation-words.txt");
+    std::ifstream question(directory / "dictation-question.txt");
+    question >> dictationQuestionId_; // Left over from an earlier session.
     std::ifstream speechGpu(directory / "speech-gpu.txt");
     std::string speechGpuMode;
     speechOnGpu = speechGpu >> speechGpuMode && speechGpuMode == "on";
@@ -511,6 +548,55 @@ void VoiceControls::setShowTranscript(bool enabled) {
     showTranscript = enabled;
 }
 
+void VoiceControls::setDictationLearning(bool enabled) {
+    writeVoiceControl(settingsFile.parent_path() / "dictation-learning.txt", [&](auto& out) {
+        out << (enabled ? "on" : "off") << '\n';
+    });
+    dictationLearning = enabled;
+    if (!enabled) dictationQuestion.reset();
+}
+
+void VoiceControls::writeDictationWords(std::vector<DictationWord> words) {
+    replaceDictationWords(settingsFile.parent_path() / "dictation-words.txt", words);
+    dictationWords = std::move(words);
+}
+
+void VoiceControls::saveDictationWord(DictationWord word, std::optional<std::size_t> index) {
+    for (auto* text : {&word.heard, &word.correct}) {
+        std::ranges::replace_if(*text, [](unsigned char ch) { return ch < 0x20; }, ' ');
+        *text = trimmed(*text);
+    }
+    if (word.heard.empty() || word.correct.empty()) return;
+    auto words = dictationWords;
+    if (index && *index < words.size()) words.erase(words.begin() + static_cast<std::ptrdiff_t>(*index));
+    else index = words.size();
+    const auto same = std::ranges::find_if(words, [&](const auto& other) { return sameWord(other.heard, word.heard); });
+    if (same != words.end()) *same = std::move(word);
+    else words.insert(words.begin() + static_cast<std::ptrdiff_t>(*index), std::move(word));
+    writeDictationWords(std::move(words));
+}
+
+void VoiceControls::removeDictationWord(std::size_t index) {
+    if (index >= dictationWords.size()) return;
+    auto words = dictationWords;
+    words.erase(words.begin() + static_cast<std::ptrdiff_t>(index));
+    writeDictationWords(std::move(words));
+}
+
+void VoiceControls::answerDictationQuestion(bool add) {
+    if (!dictationQuestion) return;
+    auto word = *std::exchange(dictationQuestion, std::nullopt);
+    if (add) {
+        saveDictationWord(std::move(word));
+        return;
+    }
+    const auto path = settingsFile.parent_path() / "dictation-declined.txt";
+    auto declined = readDictationWords(path);
+    declined.push_back(std::move(word));
+    if (declined.size() > 200) declined.erase(declined.begin());
+    replaceDictationWords(path, declined);
+}
+
 void VoiceControls::setSpeechOnGpu(bool enabled) {
     writeVoiceControl(settingsFile.parent_path() / "speech-gpu.txt", [&](auto& out) {
         out << (enabled ? "on" : "off") << '\n';
@@ -634,6 +720,15 @@ void VoiceControls::sampleStatus(double now) {
     nextStatusSample_ = now + 0.04;
     std::ifstream dictation(settingsFile.parent_path() / "dictation-available.txt");
     if (int available{}; dictation >> available) dictationAvailable = available == 1;
+    if (dictationLearning) {
+        std::ifstream question(settingsFile.parent_path() / "dictation-question.txt");
+        std::string id, heard, correct;
+        if (std::getline(question, id, '\t') && id != dictationQuestionId_ && std::getline(question, heard, '\t') &&
+            std::getline(question, correct) && !question.eof()) {
+            dictationQuestionId_ = std::move(id);
+            dictationQuestion = DictationWord{trimmed(heard), trimmed(correct)};
+        }
+    }
     std::ifstream file(settingsFile.parent_path() / "status.txt");
     std::string state;
     if (std::getline(file, state) && !state.empty()) status_ = std::move(state);

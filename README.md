@@ -333,7 +333,11 @@ While you dictate, she doesn't hear you, whatever her listening mode, and it wor
 
 If the desktop or taskbar is in front, the words can't be pasted. A message on screen says so, and your words stay on the clipboard for you to paste with Ctrl+V. compAInion can't paste into an app running as administrator, and the shortcut may not respond while one is in front. If a message says **Couldn't paste. Right-click the tray icon to copy your words.**, or your words went somewhere without a text box, right-click the tray icon and choose **Copy last dictation**. It is greyed out until there is one, and only the latest is kept, until voice chat closes. Opening the tray menu cancels a dictation in progress.
 
-**Privacy.** The audio and text stay on your PC: they are not sent to her, DeepSeek or Fish Audio, and are not logged. With **Show what I'm saying** on, the words also pass through a local preview file, `build\voice-chat\live-transcript.txt`. One exception: **Copy last dictation** is an ordinary copy, so Windows clipboard history, and its cloud sync if you turned that on, can keep those words. Words left on the clipboard or on screen can still be seen by her if you let her read the clipboard or screen.
+**Your own words.** Under **Settings → Microphone → Dictation words**, list words it hears wrongly and how you write them, such as "Versal" and "Vercel" or "cube cuttle" and "kubectl". They are fixed in every dictation before it is pasted. Only whole words are replaced, and capital letters in what was heard don't matter.
+
+**Learn from my corrections** (off by default) finds such words for you. After pasting, it watches that one text box for up to 30 seconds, until you leave it or dictate again. If you make the same correction twice within a week, a small question asks whether to always use your spelling. Nothing is added unless you choose **Yes**, and after **No** it doesn't ask about that correction again. It looks for misheard words and names, not for rewording, and ignores common words such as "there". It never reads password boxes. It works in apps that let Windows read their text, such as Edge and ordinary Windows text boxes; VS Code's editor doesn't unless its screen reader mode is on. For other apps, add the words by hand.
+
+**Privacy.** The audio and text stay on your PC: they are not sent to her, DeepSeek or Fish Audio, and are not logged. With **Show what I'm saying** on, the words also pass through a local preview file, `build\voice-chat\live-transcript.txt`. With **Learn from my corrections** on, the text box is read in memory only; just the corrected pairs of words are saved, in `dictation-words.txt`, `dictation-declined.txt`, `dictation-corrections.json` and `dictation-question.txt` in the same folder. One exception: **Copy last dictation** is an ordinary copy, so Windows clipboard history, and its cloud sync if you turned that on, can keep those words. Words left on the clipboard or on screen can still be seen by her if you let her read the clipboard or screen.
 
 ## Companion capabilities
 
@@ -482,6 +486,7 @@ The viewer supports skeletal and node animation, morph targets, vertex colors, 3
 | `src/desktop_overlay.*` | Live overlay, Corner Peek, thought bubble, microphone overlay, live transcript |
 | `src/character_profile.*` | Character save and load |
 | `tools/voice_chat.py`, `tools/speech_to_text.py` | Voice session and local recognizers |
+| `tools/dictation_words.py`, `tools/correction_watch.py` | Dictation words: replacing them, and learning them from corrections |
 | `tools/dictation.py`, `tools/speech_pauses.py`, `tools/paste_text.py`, `src/dictation_shortcut.hpp` | Dictation: recording and delivery, finding pauses, clipboard and paste, shortcut rules |
 | `tools/play_lipsync.mjs` | DeepSeek chat, Fish Audio speech and lip-sync streaming |
 | `tools/desktop_agent.py`, `tools/mcp_client.mjs`, `tools/coding_delegates.py` | Desktop tools, MCP client, coding-agent delegation |

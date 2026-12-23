@@ -221,6 +221,7 @@ public:
     // Reads the file and returns whether there is something to show. update does this itself. A message from the
     // app shows even when not enabled.
     bool advance(double now, bool enabled);
+    [[nodiscard]] bool showing() const;
     void setCaptureHidden(bool hidden);
     // Draws the captions for this text off screen. Returns bottom-up premultiplied pixels and the line count.
     struct Picture {
@@ -230,6 +231,24 @@ public:
         std::vector<std::uint8_t> pixels;
     };
     [[nodiscard]] static Picture draw(std::string_view text, float scale);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+// A yes-or-no question near the bottom of the screen. It never takes the keyboard from the app in front, and goes
+// away by itself when it is left alone.
+class QuestionOverlay {
+public:
+    enum class Answer { None, Yes, No, Ignored };
+
+    QuestionOverlay();
+    ~QuestionOverlay();
+    // Shows the question, or hides it when empty. While hold is true it waits out of sight.
+    Answer update(double now, std::string_view question, bool hold, bool aboveMeter, GLFWwindow* studioWindow);
+    void setCaptureHidden(bool hidden);
+    [[nodiscard]] static TranscriptOverlay::Picture draw(std::string_view question, float scale);
 
 private:
     struct Impl;

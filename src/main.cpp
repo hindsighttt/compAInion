@@ -592,6 +592,88 @@ void verifyTranscript() {
     if (!overlay.advance(28.0, true)) fail("a malformed file was not ignored");
     std::filesystem::remove(file);
 }
+// Checks the word list, and that the question about a word can be answered with the mouse.
+void verifyDictationWords(GLFWwindow* studio) {
+    auto check = [](bool passed, const char* message) {
+        if (!passed) throw std::runtime_error(std::string("Dictation words check: ") + message);
+    };
+    const auto directory = fs::temp_directory_path() / ("waifu-words-" + std::to_string(GetCurrentProcessId()));
+    fs::create_directories(directory);
+    const auto write = [&](const char* name, std::string_view text) { std::ofstream(directory / name) << text; };
+    write("dictation-question.txt", "1\told\tolder\n");
+    {
+        waifu::VoiceControls voice(directory);
+        voice.setDictationLearning(true);
+        double now = 1.0;
+        const auto sample = [&] { voice.sampleStatus(now += 1.0); };
+        sample();
+        check(!voice.dictationQuestion, "a question from an earlier run was asked");
+        write("dictation-question.txt", "2\tVersal\tVer");
+        sample();
+        check(!voice.dictationQuestion, "a half-written question was asked");
+        write("dictation-question.txt", "2\tVersal\tVercel\n");
+        sample();
+        check(voice.dictationQuestion && voice.dictationQuestion->correct == "Vercel", "the question was not read");
+        voice.answerDictationQuestion(true);
+        sample();
+        check(!voice.dictationQuestion, "an answered question was asked again");
+        voice.saveDictationWord({" cube\tcuttle ", "kubectl"});
+        voice.saveDictationWord({"versal", "Vercel Inc"});
+        voice.saveDictationWord({"", "nothing"});
+        check(voice.dictationWords.size() == 2 && voice.dictationWords[0].correct == "Vercel Inc", "a word was listed twice");
+        voice.saveDictationWord({"Versel", "Vercel"}, 0);
+        write("dictation-question.txt", "3\tJon\tJohn\n");
+        sample();
+        voice.answerDictationQuestion(false);
+    }
+    waifu::VoiceControls again(directory);
+    check(again.dictationLearning && again.dictationWords.size() == 2 && again.dictationWords[0].heard == "Versel" &&
+          again.dictationWords[1].heard == "cube cuttle", "the words were not saved");
+    again.removeDictationWord(0);
+    check(again.dictationWords.size() == 1, "a word was not removed");
+    std::ifstream declined(directory / "dictation-declined.txt");
+    std::string line;
+    check(std::getline(declined, line) && line == "Jon\tJohn", "a refused word was not remembered");
+    declined.close();
+    fs::remove_all(directory);
+
+    const std::string question = "Always write \xE2\x80\x9CVercel\xE2\x80\x9D instead of \xE2\x80\x9CVersal\xE2\x80\x9D?";
+    const auto picture = waifu::QuestionOverlay::draw(question, 1.0f);
+    for (std::size_t i = 0; i < picture.pixels.size(); i += 4) {
+        const auto* pixel = picture.pixels.data() + i;
+        check(std::max({pixel[0], pixel[1], pixel[2]}) <= pixel[3], "non-premultiplied pixel");
+    }
+    using Answer = waifu::QuestionOverlay::Answer;
+    waifu::QuestionOverlay overlay;
+    double now = 100.0;
+    const auto run = [&](double seconds) {
+        for (const double end = now + seconds; now < end;)
+            if (const auto answer = overlay.update(now += 0.05, question, false, false, studio); answer != Answer::None) return answer;
+        return Answer::None;
+    };
+    check(run(0.2) == Answer::None, "it was answered by itself");
+    const auto window = FindWindowW(L"compAInionQuestion", nullptr);
+    check(window != nullptr, "the question did not appear");
+    RECT area{};
+    GetWindowRect(window, &area);
+    const float scale = static_cast<float>(area.right - area.left) / static_cast<float>(waifu::QuestionOverlay::draw(question, 1.0f).width);
+    const auto click = [&](float x) {
+        const auto at = MAKELPARAM(std::lround(x * scale), std::lround(75.0f * scale));
+        SendMessageW(window, WM_LBUTTONDOWN, 0, at);
+        SendMessageW(window, WM_LBUTTONUP, 0, at);
+    };
+    click(350.0f);
+    check(run(0.1) == Answer::None, "a click just after it appeared answered it");
+    run(0.5);
+    click(100.0f);
+    check(run(0.1) == Answer::None, "a click beside the buttons answered it");
+    click(350.0f);
+    check(run(0.1) == Answer::Yes, "Yes did not work");
+    click(265.0f);
+    check(run(0.1) == Answer::No, "No did not work");
+    check(run(20.0) == Answer::Ignored, "it did not go away by itself");
+    std::cout << "Dictation words and their question work\n";
+}
 // Checks when the dictation shortcut starts, keeps and drops a recording, and which shortcuts it accepts.
 void verifyDictation() {
     using waifu::DictationEvent;
@@ -736,6 +818,7 @@ void verifyRendering(GLFWwindow* window, waifu::Renderer& renderer, waifu::Avata
         verifyThoughtBubble(window);
         verifyTranscript();
         verifyDictation();
+        verifyDictationWords(window);
 #endif
         if (glGetError() != GL_NO_ERROR) throw std::runtime_error("Live smoke test failed with an OpenGL error");
         std::cout << "Live overlay rendered " << modelPixels << " opaque model pixels and " << clearPixels
@@ -1221,6 +1304,8 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
     if (voice) microphoneOverlay.emplace(voiceDirectory / "mic-level.txt");
     std::optional<waifu::TranscriptOverlay> transcriptOverlay;
     if (voice) transcriptOverlay.emplace(voiceDirectory / "live-transcript.txt");
+    std::optional<waifu::QuestionOverlay> questionOverlay;
+    if (voice) questionOverlay.emplace();
     Camera liveCamera;
     double nextLiveFrame = 0.0;
     double hiddenFromCaptureAt = -1.0;
@@ -1361,6 +1446,22 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
                 transcriptOverlay.reset();
             }
         }
+        if (questionOverlay) {
+            using Answer = waifu::QuestionOverlay::Answer;
+            try {
+                const auto& word = voice->dictationQuestion;
+                const auto question = word ? "Always write \xE2\x80\x9C" + word->correct + "\xE2\x80\x9D instead of \xE2\x80\x9C" +
+                                                 word->heard + "\xE2\x80\x9D?" : std::string();
+                // It shares its place with the words on screen while the user dictates.
+                const bool hold = voice->dictating() || (transcriptOverlay && transcriptOverlay->showing());
+                const auto answer = questionOverlay->update(glfwGetTime(), question, hold, voice->microphoneOverlay, handle);
+                if (answer == Answer::Ignored) voice->dictationQuestion.reset();
+                else if (answer != Answer::None) voice->answerDictationQuestion(answer == Answer::Yes);
+            } catch (const std::exception& error) {
+                std::cerr << "Dictation question: " << error.what() << '\n';
+                questionOverlay.reset();
+            }
+        }
         if (live) {
             // Right-drag on her turns her (same feel as Studio); a double-click puts the camera back.
             const auto view = overlay.takeViewInput();
@@ -1440,6 +1541,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
             if (const auto request = voice->takeCaptureRequest()) {
                 overlay.setCaptureHidden(handle, request->hide);
                 if (transcriptOverlay) transcriptOverlay->setCaptureHidden(request->hide);
+                if (questionOverlay) questionOverlay->setCaptureHidden(request->hide);
                 hiddenFromCaptureAt = request->hide ? glfwGetTime() : -1.0;
                 try {
                     voice->acknowledgeCapture(request->id);
@@ -1449,6 +1551,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
             } else if (hiddenFromCaptureAt >= 0.0 && glfwGetTime() - hiddenFromCaptureAt > 3.0) {
                 overlay.setCaptureHidden(handle, false);
                 if (transcriptOverlay) transcriptOverlay->setCaptureHidden(false);
+                if (questionOverlay) questionOverlay->setCaptureHidden(false);
                 hiddenFromCaptureAt = -1.0;
             }
         }

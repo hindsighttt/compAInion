@@ -91,13 +91,6 @@ void openFolder(const std::filesystem::path& path) {
 #endif
 }
 
-std::string trimmed(std::string_view text) {
-    const auto space = [](unsigned char ch) { return ch <= ' '; };
-    while (!text.empty() && space(text.front())) text.remove_prefix(1);
-    while (!text.empty() && space(text.back())) text.remove_suffix(1);
-    return std::string(text);
-}
-
 std::string readKeyFile(const std::filesystem::path& path) {
     std::ifstream in(path, std::ios::binary);
     std::string text{std::istreambuf_iterator<char>(in), {}};
@@ -458,6 +451,55 @@ void SettingsUi::microphone(TuningPanel& t) {
     w.voiceEdited |= bui::settingSegments({"Shortcut mode", voice->dictationMode == 0
                                                ? "Hold to talk. Your words are pasted when you let go."
                                                : "Press once to start, again to paste."}, &voice->dictationMode, dictationModes, 2);
+    bui::settingsSection("Dictation words", "Words dictation hears wrongly, and how you spell them.");
+    if (bool on = voice->dictationLearning;
+        bui::settingToggle({"Learn from my corrections",
+                            "Watches the text box for up to 30 seconds after pasting. Fix a word twice and it asks whether to "
+                            "always use your spelling. Never reads password boxes."}, &on))
+        attempt(t.status_, [&] { voice->setDictationLearning(on); });
+    const auto stopEditing = [&] {
+        w.wordEdited.reset();
+        w.wordHeard.fill('\0');
+        w.wordCorrect.fill('\0');
+    };
+    const auto wordFields = [&](const char* title, const char* button) {
+        const float width = bui::settingsButtonWidth("Save");
+        if (!bui::beginSetting({title, "What it hears, then what to write."}, 2 * px(130) + 2 * px(6) + width)) return;
+        bool enter = bui::settingsField("##word_heard", w.wordHeard.data(), w.wordHeard.size(), "Versal", px(130));
+        ImGui::SameLine();
+        enter |= bui::settingsField("##word_correct", w.wordCorrect.data(), w.wordCorrect.size(), "Vercel", px(130));
+        ImGui::SameLine();
+        const bool ready = !trimmed(w.wordHeard.data()).empty() && !trimmed(w.wordCorrect.data()).empty();
+        ImGui::BeginDisabled(!ready);
+        enter |= bui::settingsButton(button, width, ready);
+        ImGui::EndDisabled();
+        if (enter && ready &&
+            attempt(t.status_, [&] { voice->saveDictationWord({w.wordHeard.data(), w.wordCorrect.data()}, w.wordEdited); }))
+            stopEditing();
+        bui::endSetting();
+    };
+    const auto words = voice->dictationWords;
+    for (std::size_t i = 0; i < words.size(); ++i) {
+        ImGui::PushID(static_cast<int>(i));
+        const std::string heard = "Instead of \"" + words[i].heard + "\"";
+        const float change = bui::settingsButtonWidth("Edit"), remove = bui::settingsButtonWidth("Confirm");
+        if (w.wordEdited == i) {
+            wordFields("Change the word", "Save");
+        } else if (bui::beginSetting({words[i].correct.c_str(), heard.c_str()}, change + px(6) + remove)) {
+            if (bui::settingsButton("Edit", change)) {
+                w.wordEdited = i;
+                std::snprintf(w.wordHeard.data(), w.wordHeard.size(), "%s", words[i].heard.c_str());
+                std::snprintf(w.wordCorrect.data(), w.wordCorrect.size(), "%s", words[i].correct.c_str());
+            }
+            ImGui::SameLine();
+            if (confirmButton(t, "word" + words[i].heard, "Delete", remove) &&
+                attempt(t.status_, [&] { voice->removeDictationWord(i); }) && w.wordEdited)
+                stopEditing();
+            bui::endSetting();
+        }
+        ImGui::PopID();
+    }
+    if (!w.wordEdited) wordFields("Add a word", "Add");
     bui::settingsSection("Computer audio", "Lets her hear what your computer is playing, such as a call, instead of your microphone.");
     static constexpr const char* systemAudioModes[]{"Hold", "Toggle"};
     w.voiceEdited |= shortcutSetting(t, 42, "Listen to computer audio", nullptr, voice->systemAudioShortcut, t.voiceConflicts(2), true);

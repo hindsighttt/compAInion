@@ -25,6 +25,7 @@ namespace waifu {
 inline constexpr const char* fishModels[]{"S2.1 Pro (Free)", "S2.1 Pro (Paid)", "Drama 3", "S2 Pro", "S1", "S3 Pro"};
 inline constexpr const char* fishQualities[]{"High", "Balanced", "Fast"};
 bool validFishVoice(std::string_view value);
+std::string trimmed(std::string_view text);
 #ifdef _WIN32
 // Whether "Start with Windows" is registered, and turning it on or off.
 bool startupRegistered(bool refresh);
@@ -135,6 +136,20 @@ struct VoiceControls : CharacterVoice {
     [[nodiscard]] bool dictationQuiet(double now) const { return dictating() || now < dictationQuietUntil_; }
     void requestDictationCopy() const;
     bool dictationAvailable = false; // There is a last dictation to copy.
+    // Words dictation hears wrongly and how the user spells them. The voice process reads the file for every dictation.
+    struct DictationWord {
+        std::string heard, correct;
+    };
+    std::vector<DictationWord> dictationWords;
+    // Adds the word, or replaces the one at index. A word that is already listed gets the new spelling.
+    void saveDictationWord(DictationWord word, std::optional<std::size_t> index = std::nullopt);
+    void removeDictationWord(std::size_t index);
+    // Lets the voice process watch the field it just pasted into for corrections. Off unless turned on.
+    void setDictationLearning(bool enabled);
+    bool dictationLearning = false;
+    // A word the user corrected more than once. It is only added when they say yes.
+    std::optional<DictationWord> dictationQuestion;
+    void answerDictationQuestion(bool add);
     // Lets Cissia check the cursor and look at the screen or a window when asked. Off unless turned on.
     bool screenAccess = false;
     // Lets Cissia read the clipboard (text, images, copied files) when asked. Off unless turned on.
@@ -153,6 +168,8 @@ struct VoiceControls : CharacterVoice {
     void sendMessage(std::string_view text) const;
 
 private:
+    void writeDictationWords(std::vector<DictationWord> words);
+    std::string dictationQuestionId_;
     void sendDictation(const char* command);
     void endDictation(const char* command, double now);
     DictationTrigger dictationTrigger_;
@@ -238,6 +255,10 @@ struct SettingsWindow {
     std::uint64_t levelSample = 0;
     double levelAt = -100.0;
     double nextLevelRead = 0.0;
+    // The dictation word being typed, and which one it replaces.
+    std::array<char, 128> wordHeard{};
+    std::array<char, 128> wordCorrect{};
+    std::optional<std::size_t> wordEdited;
     // What voice chat started with, to show when a change needs a restart.
     std::optional<int> speechModelAtStart;
     bool speechOnGpuAtStart = false;

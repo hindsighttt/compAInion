@@ -296,6 +296,20 @@ class DictationTest(unittest.TestCase):
         self.assertEqual(self.notices(), [])
         self.assertNotIn("secret words", self.errors.getvalue())
 
+    def test_the_users_words_are_used_and_watched(self):
+        self.write("dictation-words.txt", "hello\tHallo")
+        self.start()
+        with patch.object(self.dictation.corrections, "watch") as watch:
+            self.dictate(1)
+            wait_for(lambda: watch.called)
+            self.assertEqual(self.paster.pasted, ["Hallo"])
+            watch.assert_called_once_with("Hallo")
+            self.paster.outcome = Outcome.COPIED
+            self.dictate(2)
+            wait_for(lambda: len(self.paster.pasted) == 2)
+            settle()
+            watch.assert_called_once()
+
     def test_cancel_discards(self):
         self.start()
         self.begin(1)

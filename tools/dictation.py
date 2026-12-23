@@ -1,6 +1,7 @@
 """Record while the dictation shortcut is down and type the words into the app in front.
 
-The app writes the control files; only flags go back. The dictated text stays in this process and is never logged.
+The app writes the control files; only flags go back, and words the user corrected (correction_watch.py).
+The dictated text stays in this process and is never logged.
 """
 
 import os
@@ -12,6 +13,8 @@ from time import monotonic, sleep
 
 import numpy as np
 
+from correction_watch import CorrectionWatch
+from dictation_words import DictationWords
 from live_transcript import latest_samples
 from paste_text import Outcome, Paster
 from speech_pauses import SpeechPauses
@@ -90,13 +93,15 @@ def join_parts(texts):
 
 
 class Dictation:
-    def __init__(self, directory: Path, device, on_meter, paster=None, open_stream=None):
+    def __init__(self, directory: Path, device, on_meter, paster=None, open_stream=None, corrections=None):
         """`device()` returns the microphone index, or None for the default one."""
         self.directory = Path(directory)
         self.device = device
         self.on_meter = on_meter
         self.paster = paster or Paster()
         self.open_stream = open_stream or open_microphone
+        self.words = DictationWords(self.directory / "dictation-words.txt")
+        self.corrections = corrections or CorrectionWatch(self.directory)
         self._active = False
         self._closed = Event()
         self._pasting = Lock()
@@ -123,6 +128,7 @@ class Dictation:
 
     def close(self) -> None:
         self._closed.set()
+        self.corrections.close()
         if not self._threads:
             return
         capture, delivery = self._threads
@@ -200,6 +206,7 @@ class Dictation:
     def _begin(self, ident):
         recording = Recording(ident)
         self._active = True  # Before the microphone opens, so the listener lets go of it.
+        self.corrections.stop()
         if self._live:
             self._live.clear()
         try:
@@ -316,6 +323,7 @@ class Dictation:
                        else join_parts(recording.texts))
 
     def _type(self, text):
+        text = self.words.apply(text)
         with self._pasting:
             if self._closed.is_set():
                 return
@@ -331,6 +339,8 @@ class Dictation:
                 print(f"Could not paste the dictation: {error}", file=sys.stderr, flush=True)
                 self._notice(PASTE_FAILED)
                 return
+            if outcome is Outcome.PASTED:
+                self.corrections.watch(text)
             if not self._live:
                 return
             if outcome is Outcome.PASTED:
