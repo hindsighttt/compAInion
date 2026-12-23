@@ -211,17 +211,13 @@ class DesktopTools:
         element, _ = background.element(control)
         return (element.CurrentName or "control")[:120]
 
-    def mcp_approval(self, confirm, cancel, summary="", force=False):
-        # Asks before an MCP server call or a change to her MCP config. Adding or removing a server (force)
-        # always shows the prompt, even when "Approve automatically" is on: it decides what programs run.
+    def mcp_approval(self, confirm, _cancel, summary=""):
+        # Asks before an MCP server call or a change to her MCP config. Always shows the prompt, even when
+        # approvals are automatic: each server has its own Ask first / Automatic choice, checked by the caller.
         if not isinstance(summary, str) or not summary.strip():
             raise ValueError("Missing approval summary")
         summary = self.redact(summary.strip())[:1500]
-        if force is True:
-            if cancel():
-                return {"approved": False}
-            return {"approved": bool(self.approval(summary, cancel))}
-        return {"approved": bool(confirm(summary))}
+        return {"approved": bool(confirm(summary, always_ask=True))}
 
     def redact(self, text):
         for value in self.credentials:
@@ -329,11 +325,11 @@ class DesktopTools:
                 return {"error": "Session closed"}
             status(f"Working: {name.replace('_', ' ')}")
 
-            def confirm(summary):
+            def confirm(summary, always_ask=False):
                 nonlocal approval_mode
                 if cancelled():
                     return False
-                if self.auto_approve and self.auto_approve():
+                if not always_ask and self.auto_approve and self.auto_approve():
                     approval_mode = "automatic"
                     return True
                 approval_mode = "ask"

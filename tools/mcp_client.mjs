@@ -484,7 +484,7 @@ export class McpManager {
             + `${[command.trim(), ...list].join(" ")}\n\n`
             + (envEntries.length ? `With environment variables: ${envEntries.map(([key]) => key).join(", ")}\n\n` : "")
             + "Only approve servers you trust. They can read and change what their tools can reach.";
-        if (!(await ask(summary, true))) return { error: "The user declined adding this server", approved: false };
+        if (!(await ask(summary))) return { error: "The user declined adding this server", approved: false };
         const definition = { command: command.trim(), args: list, ...(envEntries.length ? { env } : {}) };
         config.document.mcpServers = { ...config.servers, [name]: definition };
         await writeAtomic(this.configPath, JSON.stringify(config.document, null, 2) + "\n");
@@ -511,7 +511,7 @@ export class McpManager {
             return { error: error.message };
         }
         if (!(name in config.servers)) return { error: `No server named ${name}` };
-        if (!(await ask(`Cissia wants to remove the MCP server "${name}" from her config.`, false))) {
+        if (!(await ask(`Cissia wants to remove the MCP server "${name}" from her config.`))) {
             return { error: "The user declined removing this server", approved: false };
         }
         const { [name]: removed, ...rest } = config.servers;

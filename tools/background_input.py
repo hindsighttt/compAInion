@@ -30,6 +30,7 @@ KEYS = {"enter": 0x0D, "tab": 0x09, "escape": 0x1B, "esc": 0x1B, "backspace": 0x
         "space": 0x20, "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27, "home": 0x24, "end": 0x23,
         "pageup": 0x21, "pagedown": 0x22}
 FOCUS_WATCH_SECONDS = 0.25
+FOCUS_RETURN_SECONDS = 1.0   # give up after this long: Windows can refuse to hand focus back
 BROWSERS = {"chrome.exe", "msedge.exe", "brave.exe"}
 MAX_ELEMENTS = 150
 MAX_TEXT = 4000
@@ -136,8 +137,9 @@ class BackgroundInput:
         yield
         if not previous or not user32.IsWindow(previous) or user32.IsIconic(previous):
             return
-        deadline = time.monotonic() + FOCUS_WATCH_SECONDS
-        while time.monotonic() < deadline:
+        started = time.monotonic()
+        deadline = started + FOCUS_WATCH_SECONDS
+        while time.monotonic() < min(deadline, started + FOCUS_RETURN_SECONDS):
             if user32.GetForegroundWindow() != previous:
                 user32.SetForegroundWindow(previous)
                 deadline = time.monotonic() + 0.1   # keep watching in case the app grabs it again

@@ -1166,8 +1166,8 @@ async function runChat(viewer, viewerClosed, fishKey, deepseekKey, signal, readP
                         if (mcpOn) mcpTools.push(...mcp.toolDefs());
                         available.splice(0, available.length, ...baseTools, ...mcpTools);
                     };
-                    const askMcp = async (summary, force) => {
-                        const answer = await invoke("mcp_approval", { summary, force });
+                    const askMcp = async summary => {
+                        const answer = await invoke("mcp_approval", { summary });
                         return answer?.approved === true;
                     };
                     // Tools a scheduled run may not use. Checked on every call too, since the model can name a tool
@@ -1197,7 +1197,7 @@ async function runChat(viewer, viewerClosed, fishKey, deepseekKey, signal, readP
                             return result;
                         }
                         if (useMcp && mcpOn && mcp.owns(name)) {
-                            if (mcp.needsApproval(name) && !(await askMcp(mcp.describeCall(name, args), false))) {
+                            if (mcp.needsApproval(name) && !(await askMcp(mcp.describeCall(name, args)))) {
                                 return { error: "The user declined this tool call" };
                             }
                             return mcp.call(name, args, turnSignal);
