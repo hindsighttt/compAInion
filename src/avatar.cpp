@@ -31,6 +31,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace waifu {
@@ -254,17 +255,28 @@ struct HairSpring {
     float bendScale;
     glm::vec3 tip{};
     glm::vec3 velocity{};
+    glm::vec3 lastTarget{};
+    glm::mat3 lastBasis{1.0f};
     bool initialized = false;
 
-    void apply(glm::mat4& world, float elapsed, const HairMotionSettings& settings) {
+    void apply(glm::mat4& world, float elapsed, const HairMotionSettings& settings, bool looped) {
         const glm::vec3 origin(world[3]);
         const glm::vec3 restOffset = glm::vec3(world[0]) * tipDistance;
         const glm::vec3 target = origin + restOffset;
+        const glm::vec3 previousTarget = std::exchange(lastTarget, target);
+        const glm::mat3 previousBasis = std::exchange(lastBasis, glm::mat3(world));
         if (!initialized || elapsed < 0.0f || elapsed > 0.15f) {
             tip = target;
             velocity = {};
             initialized = true;
             return;
+        }
+
+        if (looped) {
+            // The pose jumped to the start of the clip: carry the bend and swing speed over to it.
+            const auto turn = turnBetween(previousBasis, glm::mat3(world));
+            tip = target + turn * (tip - previousTarget);
+            velocity = turn * velocity;
         }
 
         // Integrate the damped spring exactly for a fixed target during this frame.
@@ -483,7 +495,8 @@ struct Avatar::Impl {
     void bindSpeechMorphs(const cgltf_node& node, std::size_t index) {
         if (!node.mesh || !node.name) return;
         const std::string_view name(node.name);
-        if (name != "Cissia_Face" && name != "Velina_Face" && name != "JaneDoe_Face") return;
+        if (name != "Cissia_Face" && name != "Velina_Face" && name != "JaneDoe_Face" &&
+            name != "Pheony_Face") return;
         const auto& mesh = *node.mesh;
         if (!mesh.target_names) return;
         const auto end = mesh.target_names + mesh.target_names_count;
@@ -526,8 +539,6 @@ struct Avatar::Impl {
         // Cloth runs on every clip, including exact game rigs whose keys already carry the authored motion.
         const HairMotionSettings* motion = hair;
         const bool clothActive = motion && motion->cloth.enabled && !cloth.empty();
-        // A loop can teleport the animation targets while the frame clock advances normally.
-        const float physicsElapsed = looped ? -1.0f : elapsed;
         local = rest;
         animatedWeights = restWeights;
         glm::quat transitionHeadRotation(1.0f, 0.0f, 0.0f, 0.0f);
@@ -611,14 +622,14 @@ struct Avatar::Impl {
             }
             if (hairSprings.empty()) continue;
             if (auto& spring = hairSprings[i]; spring) {
-                if (!clothActive && hair && hair->enabled && hair->bendDegrees > 0.0f) spring->apply(world[i], physicsElapsed, *hair);
+                if (!clothActive && hair && hair->enabled && hair->bendDegrees > 0.0f) spring->apply(world[i], elapsed, *hair, looped);
                 else spring->initialized = false;
             }
         }
         if (clothActive) {
             const glm::vec3 groundShift = followRoot ? glm::vec3(world[*followRoot][3]) * glm::vec3(1.0f, 0.0f, 1.0f)
                                                      : glm::vec3(0.0f);
-            cloth.simulate(world, localMatrix, parents, nodeOrder, physicsElapsed, motion->cloth, groundShift);
+            cloth.simulate(world, localMatrix, parents, nodeOrder, elapsed, motion->cloth, groundShift, looped);
         }
         else cloth.reset();
 

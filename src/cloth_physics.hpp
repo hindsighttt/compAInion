@@ -8,15 +8,21 @@
 #include <vector>
 
 #include <glm/glm.hpp>
+#include <glm/gtc/quaternion.hpp>
 
 namespace waifu {
 
 struct ClothSettings;
 
+// Rotation taking one bone orientation to another. Both may carry the same scale or mirroring.
+glm::quat turnBetween(const glm::mat3& from, const glm::mat3& to);
+
 // Spring-bone secondary motion for hair, skirts, tails and dangling accessories, in the style of
 // anime games: each dynamic bone's tip is a Verlet particle that trails behind the animated pose,
 // is pulled back to it, bounces off capsule colliders on the body, and is limited to a bend cone.
-// The animated pose is the rest target, so a still character settles exactly onto the clip.
+// The animated pose is the rest target, so a still character settles exactly onto the clip. Game clips
+// already animate these bones, so only motion that comes from the body swings them: their own keys are
+// shown as authored, instead of being whipped up again by the springs.
 class ClothRig {
 public:
     struct Node {
@@ -31,13 +37,15 @@ public:
     void build(const std::vector<Node>& nodes, const std::vector<std::size_t>& order);
 
     // Rewrites `world` for every dynamic bone and its descendants. `local` holds each node's animated
-    // local matrix for this frame. A negative `elapsed` (seek or loop) or a hitch resets the rig.
+    // local matrix for this frame. A negative `elapsed` (seek) or a hitch resets the rig. Set `looped` on the
+    // frame where the clip wraps: the swing then moves with the jump in the pose, neither flicking nor stopping.
     // `groundShift` is the character's travel across the ground that the app cancels out on screen
     // (running clips carry the body forward and wrap back each loop). Simulating relative to it keeps
     // cloth from being dragged behind a body that is not really moving.
     void simulate(std::vector<glm::mat4>& world, const std::vector<glm::mat4>& local,
                   const std::vector<std::optional<std::size_t>>& parents, const std::vector<std::size_t>& order,
-                  float elapsed, const ClothSettings& settings, glm::vec3 groundShift = glm::vec3(0.0f));
+                  float elapsed, const ClothSettings& settings, glm::vec3 groundShift = glm::vec3(0.0f),
+                  bool looped = false);
 
     void reset();
     [[nodiscard]] bool empty() const { return joints_.empty(); }
@@ -58,6 +66,8 @@ private:
         // starts deep inside the collider (hip roots, skull roots), where there is nothing to push against.
         std::array<float, 16> reachMid{}, reachTip{};
         glm::vec3 tail{}, previousTail{}, renderFrom{}, lastHead{}, lastTarget{};
+        glm::vec3 headVelocity{}, targetVelocity{};  // of the animated root and tip, to look past a loop's jump
+        glm::mat3 lastBasis{1.0f};
         bool initialized = false;
     };
 
@@ -77,6 +87,9 @@ private:
     std::vector<int> jointOf_;
     std::vector<Collider> colliders_;
     std::vector<char> dirty_;
+    std::vector<char> dynamic_;        // simulated bones and everything below them
+    std::vector<glm::mat4> lastLocal_; // last frame's animated local matrices; empty after a reset
+    std::vector<glm::mat4> keyed_;     // how the clip's own keys moved each dynamic bone this frame, in world space
     std::optional<std::size_t> head_;
     float height_ = 1.0f;
     float reachScale_ = -1.0f;

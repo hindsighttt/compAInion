@@ -1,6 +1,7 @@
 #include "cloth_physics.hpp"
 #include "render_settings.hpp"
 
+#include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 
 #include <algorithm>
@@ -40,6 +41,17 @@ glm::quat between(glm::vec3 from, glm::vec3 to) {
 }
 
 } // namespace
+
+glm::quat turnBetween(const glm::mat3& from, const glm::mat3& to) {
+    const auto unit = [](glm::mat3 basis) {
+        for (int column = 0; column < 3; ++column)
+            basis[column] /= std::max(glm::length(basis[column]), 1e-12f);
+        return basis;
+    };
+    const glm::mat3 start = unit(from);
+    if (std::abs(glm::determinant(start)) <= 1e-3f) return glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+    return glm::normalize(glm::quat_cast(unit(to) * glm::inverse(start)));
+}
 
 void ClothRig::build(const std::vector<Node>& nodes, const std::vector<std::size_t>& order) {
     *this = ClothRig{};
@@ -140,6 +152,10 @@ void ClothRig::build(const std::vector<Node>& nodes, const std::vector<std::size
         collider.restB = collider.b;
     }
     dirty_.assign(nodes.size(), 0);
+    dynamic_.assign(nodes.size(), 0);
+    for (const auto i : order)
+        dynamic_[i] = jointOf_[i] >= 0 || (nodes[i].parent && dynamic_[*nodes[i].parent]);
+    keyed_.assign(nodes.size(), glm::mat4(1.0f));
 }
 
 void ClothRig::placeColliders(const std::vector<glm::mat4>& world, std::vector<Collider>& colliders) const {
@@ -184,13 +200,14 @@ void ClothRig::updateReach(float scale) {
 
 void ClothRig::reset() {
     accumulator_ = 0.0f;
+    lastLocal_.clear();
     for (auto& joint : joints_) joint.initialized = false;
 }
 
 void ClothRig::simulate(std::vector<glm::mat4>& world, const std::vector<glm::mat4>& local,
                         const std::vector<std::optional<std::size_t>>& parents,
                         const std::vector<std::size_t>& order, float elapsed, const ClothSettings& settings,
-                        glm::vec3 groundShift) {
+                        glm::vec3 groundShift, bool looped) {
     if (joints_.empty()) return;
     const float tiny = height_ * 1e-6f;  // lengths below this are treated as zero, whatever the model's scale
     const bool restart = elapsed < 0.0f || elapsed > resetGap;
@@ -210,10 +227,22 @@ void ClothRig::simulate(std::vector<glm::mat4>& world, const std::vector<glm::ma
     }
 
     std::fill(dirty_.begin(), dirty_.end(), 0);
+    // At a loop the whole physics state moves with the jump in the pose instead, which includes the keys.
+    const bool followKeys = !looped && lastLocal_.size() == local.size();
     for (const auto i : order) {
         const auto parent = parents[i];
         const bool parentMoved = parent && dirty_[*parent];
         if (parentMoved) world[i] = world[*parent] * local[i];
+        bool keysMoved = false;
+        if (dynamic_[i]) {
+            keyed_[i] = parent ? keyed_[*parent] : glm::mat4(1.0f);
+            if (followKeys && local[i] != lastLocal_[i] && std::abs(glm::determinant(glm::mat3(lastLocal_[i]))) > 1e-12f) {
+                const glm::mat4 above = parent ? world[*parent] : glm::mat4(1.0f);
+                if (std::abs(glm::determinant(glm::mat3(above))) > 1e-18f)
+                    keyed_[i] = above * local[i] * glm::inverse(lastLocal_[i]) * glm::inverse(above) * keyed_[i];
+            }
+            keysMoved = keyed_[i] != glm::mat4(1.0f);
+        }
         const int index = jointOf_[i];
         if (index < 0) {
             dirty_[i] = parentMoved;
@@ -232,9 +261,33 @@ void ClothRig::simulate(std::vector<glm::mat4>& world, const std::vector<glm::ma
             joint.tail = joint.previousTail = joint.renderFrom = target;
             joint.lastHead = head;
             joint.lastTarget = target;
+            joint.headVelocity = joint.targetVelocity = glm::vec3(0.0f);
+            joint.lastBasis = glm::mat3(world[i]);
             joint.initialized = true;
             dirty_[i] = parentMoved;
             continue;
+        }
+
+        if (keysMoved) {
+            // Carry the physics state along with the keys, so what is left for the springs is the body's motion.
+            const glm::mat4 shift = glm::translate(glm::mat4(1.0f), -groundShift) * keyed_[i] *
+                                    glm::translate(glm::mat4(1.0f), groundShift);
+            for (auto* point : {&joint.tail, &joint.previousTail, &joint.renderFrom, &joint.lastHead, &joint.lastTarget})
+                *point = glm::vec3(shift * glm::vec4(*point, 1.0f));
+        }
+
+        if (looped) {
+            // The pose jumped from where the old cycle was heading to the start of the new one. Move the whole
+            // physics state by that jump, so the bone keeps its bend and swing speed relative to the body.
+            const glm::vec3 expectedHead = joint.lastHead + joint.headVelocity * elapsed;
+            const glm::vec3 expected = joint.lastTarget + joint.targetVelocity * elapsed - expectedHead;
+            const float expectedLength = glm::length(expected);
+            // The bone's orientation supplies the twist; its expected direction then corrects for one frame of motion.
+            auto turn = turnBetween(joint.lastBasis, glm::mat3(world[i]));
+            if (expectedLength > tiny)
+                turn = between(turn * (expected / expectedLength), (target - head) / length) * turn;
+            for (auto* point : {&joint.tail, &joint.previousTail, &joint.renderFrom, &joint.lastHead, &joint.lastTarget})
+                *point = head + turn * (*point - expectedHead);
         }
 
         // Stiffness is the spring's angular frequency: the pull is an acceleration, scaled by step squared.
@@ -244,7 +297,7 @@ void ClothRig::simulate(std::vector<glm::mat4>& world, const std::vector<glm::ma
         const float maxBend = glm::radians(chain.maxBendDegrees);
         for (int s = 1; s <= steps; ++s) {
             // The bone's root and animated tip move smoothly across the frame's substeps.
-            const float blend = std::clamp((static_cast<float>(s) * step - carried) / elapsed, 0.0f, 1.0f);
+            const float blend = std::clamp((static_cast<float>(s) * step - carried) / std::max(elapsed, 1e-6f), 0.0f, 1.0f);
             const glm::vec3 root = glm::mix(joint.lastHead, head, blend);
             const glm::vec3 goal = glm::mix(joint.lastTarget, target, blend);
             const glm::vec3 before = joint.tail;
@@ -326,8 +379,13 @@ void ClothRig::simulate(std::vector<glm::mat4>& world, const std::vector<glm::ma
             }
             joint.tail = next;
         }
+        if (elapsed > 1e-6f) {
+            joint.headVelocity = (head - joint.lastHead) / elapsed;
+            joint.targetVelocity = (target - joint.lastTarget) / elapsed;
+        }
         joint.lastHead = head;
         joint.lastTarget = target;
+        joint.lastBasis = glm::mat3(world[i]);
 
         // Settle exactly onto the pose once motion has died out, so a still character stays pixel-stable.
         const float settle = length * 1e-4f;
@@ -347,6 +405,7 @@ void ClothRig::simulate(std::vector<glm::mat4>& world, const std::vector<glm::ma
         for (int column = 0; column < 3; ++column) world[i][column] = glm::vec4(rotation * glm::vec3(world[i][column]), 0.0f);
         dirty_[i] = 1;
     }
+    lastLocal_ = local;
 }
 
 } // namespace waifu

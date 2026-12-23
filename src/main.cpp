@@ -407,6 +407,10 @@ CompanionClips companionClips(const waifu::Avatar& avatar) {
     constexpr std::array<std::string_view, 7> faces{"", "Happy", "Angry", "Sad", "Shy", "Surprise", "Think"};
     for (std::size_t index = 0; index < avatar.clipCount(); ++index) {
         auto name = avatar.clipName(index);
+        if (name == "Pheony_Ani_Gal_Facial_Blink_Idle") {
+            result.faces[0] = index;
+            continue;
+        }
         if (name.starts_with(cissiaPrefix)) name.remove_prefix(cissiaPrefix.size());
         else if (name.starts_with(velinaPrefix)) name.remove_prefix(velinaPrefix.size());
         else if (name.starts_with(janePrefix)) name.remove_prefix(janePrefix.size());
@@ -1654,6 +1658,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         }
         const double now = glfwGetTime();
         const float elapsed = static_cast<float>(now - previous);
+        auto face = animation.faces[0];
 #ifdef _WIN32
         if (speech) {
             // Her reply carries on silently while the user dictates.
@@ -1668,9 +1673,11 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
                                     1.0f - static_cast<float>(voice->duckAmount) / 100.0f);
             avatar->setSpeechViseme(speech->viseme(), elapsed);
             const auto emotion = voice && voice->emotions ? static_cast<std::size_t>(std::clamp(speech->emotion(), 0, 6)) : 0;
-            avatar->setEmotion(animation.faces[emotion], elapsed);
+            if (animation.faces[emotion]) face = animation.faces[emotion];
         }
 #endif
+        // The blink clip's own keys drive the face when it is selected for preview.
+        avatar->setEmotion(face == animation.faces[0] && face == clip ? std::nullopt : face, elapsed);
         if (voice) {
             if (!voice->animationControl) {
                 chosenRest.reset();
@@ -1740,7 +1747,9 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
             const auto duration = avatar->clipDuration(clip);
             const bool reachesEnd = time >= duration || (!paused && time + elapsed >= duration);
             if (pendingVoiceTarget && !seeked && (reachesEnd || !voice->waitForLoopEnd || switchNow)) {
-                if (voice->waitForLoopEnd && reachesEnd) avatar->pose(clip, duration);
+                // Finish the clip with physics running, so hair keeps swinging into the next one.
+                if (voice->waitForLoopEnd && reachesEnd)
+                    avatar->advancePose(clip, duration, std::max(duration - time, 0.0f), previewTime, settings.hair);
                 const auto target = *pendingVoiceTarget;
                 pendingVoiceTarget.reset();
                 switchNow = false;
