@@ -27,7 +27,7 @@ constexpr int peekHotkeyId = 1;
 constexpr int dictationHotkeyId = 2;
 constexpr int altMaskKey = 0xE8; // A virtual key Windows leaves unassigned.
 constexpr UINT_PTR menuTimerId = 1;
-// Cissia's window takes the mouse only on her visible pixels: per-pixel alpha hit testing passes clicks
+// Her window takes the mouse only on her visible pixels: per-pixel alpha hit testing passes clicks
 // on the transparent area through to whatever is underneath. It never takes keyboard focus.
 constexpr DWORD avatarStyles = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
 constexpr float minimumScale = 0.35f;

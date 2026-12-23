@@ -1,5 +1,6 @@
 #include "avatar.hpp"
 #include "files.hpp"
+#include "known_models.hpp"
 #include "cloth_physics.hpp"
 #include "render_settings.hpp"
 
@@ -409,7 +410,7 @@ struct Avatar::Impl {
         const auto* nodes = data->nodes;
         const auto* end = nodes + data->nodes_count;
         if (std::none_of(nodes, end, [&](const cgltf_node& node) {
-                return node.skin && nameOf(node) == "Cissia_Hair";
+                return node.skin && nameOf(node) == known_models::hair;
             })) return;
         const auto* head = std::find_if(nodes, end, [&](const cgltf_node& node) {
             return nameOf(node) == "Bip001 Head";
@@ -425,7 +426,7 @@ struct Avatar::Impl {
             const auto* ancestor = node.parent;
             while (ancestor && ancestor != head) ancestor = ancestor->parent;
             if (!ancestor) continue;
-            // Cissia's strand bones point along local +X. Terminal joints use their own segment length.
+            // The strand bones point along local +X. Terminal joints use their own segment length.
             float distance = 0.0f;
             for (std::size_t c = 0; c < node.children_count; ++c) {
                 const auto* child = node.children[c];
@@ -491,8 +492,7 @@ struct Avatar::Impl {
     void bindSpeechMorphs(const cgltf_node& node, std::size_t index) {
         if (!node.mesh || !node.name) return;
         const std::string_view name(node.name);
-        if (name != "Cissia_Face" && name != "Velina_Face" && name != "JaneDoe_Face" &&
-            name != "Pheony_Face") return;
+        if (!known_models::contains(known_models::faces, name)) return;
         const auto& mesh = *node.mesh;
         if (!mesh.target_names) return;
         const auto end = mesh.target_names + mesh.target_names_count;
@@ -771,8 +771,7 @@ struct Avatar::Impl {
                 if (name == "WaifuAI toon face map v1") primitive.toonData = 3;
                 if (name == "WaifuAI toon eye palette v1") primitive.toonData = 4;
                 const std::string_view materialName(material->name ? material->name : "");
-                if (primitive.toonData == 2 && materialName == "MAT_Cissia_Hair_T_UI") primitive.paletteOffset = 15;
-                if (primitive.toonData == 2 && materialName == "MAT_Cissia_Weapon_T_UI") primitive.paletteOffset = 15;
+                if (primitive.toonData == 2 && known_models::contains(known_models::secondPalette, materialName)) primitive.paletteOffset = 15;
             }
         }
         const auto positionData = unpack(positions);
@@ -968,9 +967,7 @@ struct Avatar::Impl {
 
     void loadNode(const cgltf_node& node, const std::filesystem::path& directory) {
         const std::string_view name = node.name ? node.name : "";
-        // The grapefruit is split across these two meshes. Its animated bones still load.
-        const bool grapefruit = name == "Cissia_Item_1" || name == "Cissia_Item_2";
-        if (node.mesh && !grapefruit) {
+        if (node.mesh && !known_models::contains(known_models::hidden, name)) {
             for (std::size_t i = 0; i < node.mesh->primitives_count; ++i) upload(node, node.mesh->primitives[i], directory);
         }
         for (std::size_t i = 0; i < node.children_count; ++i) loadNode(*node.children[i], directory);

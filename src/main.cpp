@@ -4,6 +4,7 @@
 
 #include "avatar.hpp"
 #include "files.hpp"
+#include "known_models.hpp"
 #include "launch.hpp"
 #include "render_settings.hpp"
 #include "renderer.hpp"
@@ -156,7 +157,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
     CompanionClips animation;
     auto& [voiceIdle, voiceThink] = animation.roles;
     std::optional<std::size_t> voiceTarget, pendingVoiceTarget;
-    // Animations Cissia picked herself: a resting loop that replaces idle, or a one-off that then returns.
+    // Animations she picked herself: a resting loop that replaces idle, or a one-off that then returns.
     std::optional<std::size_t> chosenRest, chosenOnce;
     bool switchNow = false;
     // Hold gestures toggle: a gesture chosen mid-speech loops until she finishes talking.
@@ -166,18 +167,8 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         constexpr std::string_view words[]{"_Surprise", "_Shy", "_Angry", "_Sad", "_Think"};
         return std::ranges::any_of(words, [&](auto word) { return name.find(word) != std::string_view::npos; });
     };
-    // Clips whose name marks a one-off reaction or movement play once; everything else can loop.
-    const auto playsOnce = [](std::string_view name) {
-        if (name.find("_Start") != std::string_view::npos) return true;
-        constexpr std::string_view janeDefault = "JaneDoe_Default_Ani_";
-        if (name.starts_with(janeDefault)) {
-            name.remove_prefix(janeDefault.size());
-            return name.starts_with("Taunt") || (name.starts_with("UI_") && name != "UI_MainPage_01") ||
-                   name == "QuestStart" || name == "Run_End" || name == "Walk_End_Interact";
-        }
-        return name == "JaneDoe_Nocturne_Ani_MainCity_TurnBack";
-    };
-    // Body animations Cissia may choose from. Facial-only clips are left out: they would snap her body.
+    using waifu::known_models::playsOnce;
+    // Body animations she may choose from. Facial-only clips are left out: they would snap her body.
     const auto selectable = [](std::string_view name) { return name.find("_Facial_") == std::string_view::npos; };
     const auto publishAnimations = [&] {
         if (voiceDirectory.empty()) return;
@@ -430,13 +421,13 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
                 }
             }
         }
-        if (!opened && modelPath.filename() == "Cissia-Animations.glb") {
+        if (!opened && modelPath.filename() == waifu::default_character::model) {
             const auto existing = characters.entries();
-            if (std::ranges::find(existing, "Cissia", &waifu::CharacterEntry::name) == existing.end()) {
+            if (std::ranges::find(existing, waifu::default_character::name, &waifu::CharacterEntry::name) == existing.end()) {
                 auto profile = snapshot();
                 const auto prompt = waifu::readPersonality(systemPromptPath);
                 if (prompt) {
-                    profile.entry = characters.create(profile, "Cissia", *prompt);
+                    profile.entry = characters.create(profile, waifu::default_character::name, *prompt);
                     markCharacterActive(std::move(profile));
                 }
             }

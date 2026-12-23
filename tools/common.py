@@ -1,10 +1,13 @@
-"""What several of the voice chat's programs share: replacing files, and where things are."""
+"""What several of the voice chat's programs share: replacing files, where things are, and the default character."""
 
+import json
 import os
 from pathlib import Path
 from time import sleep
 
 PROJECT = Path(__file__).resolve().parents[1]
+# Who the app comes with: her name, voice, model and looks. Studio is built with the same file.
+DEFAULT_CHARACTER = json.loads((Path(__file__).parent / "default-character.json").read_text(encoding="utf-8"))
 # Also finds the dialog's window, to close it once the phone has answered.
 APPROVAL_TITLE = "compAInion — Approve desktop action"
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "default_character.hpp"
 #include "render_settings.hpp"
 #ifdef _WIN32
 #include "desktop_overlay.hpp"
@@ -15,7 +16,6 @@
 namespace waifu {
 
 inline constexpr std::size_t personalityByteLimit = 16 * 1024;
-inline constexpr auto cissiaFishVoice = "0fb05ca050cc458b975c322a2054084d";
 
 struct CharacterVoice {
     int volume = 100;
@@ -25,7 +25,7 @@ struct CharacterVoice {
     int fishModel = 0;
     int fishQuality = 0;
     double fishSpeed = 1.0;
-    std::string fishVoiceReference = cissiaFishVoice;
+    std::string fishVoiceReference = default_character::voice;
     bool bufferReply = true;
     bool animateReplies = true;
     bool waitForLoopEnd = true;

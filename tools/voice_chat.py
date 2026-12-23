@@ -1,4 +1,4 @@
-"""Talk to Cissia using local transcription, DeepSeek, and Fish Audio."""
+"""Talk to her using local transcription, DeepSeek, and Fish Audio."""
 
 import argparse
 import base64
@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic_ns, sleep
 from typing import NamedTuple
 
-from common import character_directory, replace_file
+from common import DEFAULT_CHARACTER, character_directory, replace_file
 from coding_delegates import AGENTS, command_prefix
 from desktop_agent import DesktopTools, windows_approval
 from dictation import Dictation
@@ -54,7 +54,7 @@ class VoiceSettings(NamedTuple):
     fish_model: int = 0
     fish_quality: int = 0
     fish_speed: float = 1.0
-    fish_voice_reference: str = "0fb05ca050cc458b975c322a2054084d"
+    fish_voice_reference: str = DEFAULT_CHARACTER["voice"]
     wait_for_loop_end: int = 1
     emotions: int = 1
     animation_control: int = 0
@@ -283,7 +283,7 @@ def live_transcript(args, cancelled):
 def run_session(args, session_directory):
     prompt_file = args.system_prompt.resolve(strict=True)
     if not prompt_file.is_file():
-        raise ValueError("Choose a text file for Cissia's system prompt")
+        raise ValueError("Choose a text file for her system prompt")
     launcher = PROJECT / "build" / "Release" / "play_lipsync.mjs"
     if not launcher.is_file():
         raise RuntimeError("Build compAInion in Release before starting voice chat.")
@@ -306,10 +306,10 @@ def run_session(args, session_directory):
         settings = settings._replace(device=args.device)
         replace_file(VOICE_DIR / "controls.cfg", " ".join(map(str, settings)) + "\n", attempts=10)
     command = [bundled_runtime("node/node.exe"), str(launcher), "--deepseek-chat", "--settings",
-               str(first_file(PROJECT / "models" / "cissia-studio-render.cfg",
-                              RELEASE / "presets" / "cissia-studio-render.cfg")),
+               str(first_file(PROJECT / "models" / DEFAULT_CHARACTER["startingLook"],
+                              RELEASE / "presets" / DEFAULT_CHARACTER["startingLook"])),
                "--voice-controls", str(VOICE_DIR),
-               str(first_file(PROJECT / "models" / "Cissia-Animations.glb", RELEASE / "assets" / "CesiumMan.glb"))]
+               str(first_file(PROJECT / "models" / DEFAULT_CHARACTER["model"], RELEASE / "assets" / "CesiumMan.glb"))]
     if args.live:
         command.append("--live")
     keys = provider_keys()
@@ -446,7 +446,7 @@ def converse(args, command, environment, desktop, finished_agents, microphones, 
                             bridge.audio_end()
                     continue
                 if event.get("reply"):
-                    print(f"Cissia: {event['reply']}", flush=True)
+                    print(f"{DEFAULT_CHARACTER['name']}: {event['reply']}", flush=True)
                     publish({"type": "reply", "text": event["reply"]})
                 if request := event.get("toolRequest"):
                     publish({"type": "tool", "name": request.get("name")})
@@ -627,7 +627,7 @@ def main():
     parser.add_argument("--choose-character", action="store_true", help="Pick a saved character before opening compAInion")
     parser.add_argument("--viewer-exe", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--live", action="store_true", help="Start as a desktop overlay instead of opening Studio")
-    parser.add_argument("--workspace", type=Path, default=PROJECT, help="Folder Cissia can work in (default: this project)")
+    parser.add_argument("--workspace", type=Path, default=PROJECT, help="Folder she can work in (default: this project)")
     parser.add_argument("--chat-only", action="store_true", help="Disable desktop tools for this session")
     parser.add_argument("--permission-mode", choices=("ask", "automatic"), default=None,
                         help="Ask before desktop actions or approve them automatically. "

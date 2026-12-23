@@ -470,6 +470,8 @@ The viewer supports skeletal and node animation, morph targets, vertex colors, 3
 | `src/scene.*` | Camera, and drawing her for Studio, Live, Corner Peek and her headshot |
 | `src/self_tests.*`, `tests/`, `tools/run_tests.py` | The checks behind `--smoke-test`, the physics tests, and one command for all tests |
 | `src/avatar.*`, `src/cloth_physics.*` | Model import, animation, hair and cloth simulation |
+| `tools/default-character.json` | The character the app comes with: name, voice, model file, animation prefix and looks. Configure and build after changing it |
+| `src/known_models.hpp` | Mesh, material and animation names of the models with extras such as lip-sync |
 | `src/renderer.*`, `shaders/` | OpenGL passes and live-editable GLSL |
 | `src/render_settings*` | Render settings, presets and the field list the UI is built from |
 | `src/tuning_panel.*` | Studio state and input handling |

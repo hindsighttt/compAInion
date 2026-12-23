@@ -1,4 +1,4 @@
-"""Recurring tasks for Cissia: "every day at nine, check the news", "every 30 minutes, ...".
+"""Recurring tasks for her: "every day at nine, check the news", "every 30 minutes, ...".
 
 The store is a JSON file next to the other voice-chat controls. Times are local and naive.
 Nothing here talks to the model; voice_chat.py asks due() when she is idle and runs a turn.

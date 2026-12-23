@@ -141,7 +141,7 @@ std::vector<Field> fieldsOf(RenderSettings& settings, int wanted) {
 
 bool isSwitch(std::string_view key) { return std::ranges::any_of(switches, [&](const char* k) { return key == k; }); }
 
-const std::array<const char*, 3> presetFiles{"", "cissia-render.cfg", "cissia-studio-render.cfg"};
+const std::array<const char*, 3> presetFiles{"", waifu::default_character::looks[0].file, waifu::default_character::looks[1].file};
 // What each preset looks like, read once. Empty when its file is missing.
 const std::vector<float>& presetLook(const std::filesystem::path& directory, int index) {
     static std::array<std::vector<float>, 3> looks;

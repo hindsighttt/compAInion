@@ -1,4 +1,4 @@
-"""Let Cissia know what is on the user's screen: cursor position, open windows, and screenshots.
+"""Let her know what is on the user's screen: cursor position, open windows, and screenshots.
 
 Everything here is local Windows API work. Nothing is sent anywhere by this module; a vision model that
 describes the screenshots is plugged in separately.
@@ -14,7 +14,7 @@ import zlib
 
 import numpy as np
 
-from common import replace_file
+from common import DEFAULT_CHARACTER, replace_file
 
 user32 = ctypes.windll.user32
 gdi32 = ctypes.windll.gdi32
@@ -130,7 +130,7 @@ def is_own(hwnd):
 
 
 def own_windows():
-    """compAInion's visible windows (Studio, Live overlay), which show Cissia herself."""
+    """compAInion's visible windows (Studio, Live overlay), which show her."""
     found = []
 
     @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
@@ -186,7 +186,7 @@ def monitor_rect(x, y):
 def desktop_pixels(left, top, right, bottom):
     screen = user32.GetDC(None)
     if not screen:
-        raise ValueError("Windows would not let Cissia read the desktop")
+        raise ValueError(f"Windows would not let {DEFAULT_CHARACTER['name']} read the desktop")
     try:
         return capture(screen, left, top, right - left, bottom - top)
     finally:
@@ -200,7 +200,7 @@ def window_pixels(hwnd, bounds):
         raise ValueError("Windows could not read that window's bounds")
     screen = user32.GetDC(None)
     if not screen:
-        raise ValueError("Windows would not let Cissia read the window")
+        raise ValueError(f"Windows would not let {DEFAULT_CHARACTER['name']} read the window")
     try:
         # PrintWindow renders only the requested window. Crop off its invisible resize borders.
         full = capture(screen, 0, 0, outer.right - outer.left, outer.bottom - outer.top, window=hwnd)
@@ -316,7 +316,7 @@ class ScreenTools:
         self.control_directory = control_directory
 
     @contextmanager
-    def without_cissia(self):
+    def without_her(self):
         """Ask compAInion to keep its own windows out of the picture while a screenshot is taken.
 
         The viewer applies the request within a frame or two and confirms it. Without a running viewer
@@ -388,7 +388,7 @@ class ScreenTools:
             "open_windows": listing,
         }
         if under is not None and is_own(under):
-            status["note"] = "The cursor is over Cissia herself."
+            status["note"] = f"The cursor is over {DEFAULT_CHARACTER['name']} herself."
         return status
 
     def screenshot(self, window=None):
@@ -403,7 +403,7 @@ class ScreenTools:
             target = describe(hwnd)
         else:
             left, top, right, bottom = monitor_rect(x, y)
-            with self.without_cissia():
+            with self.without_her():
                 rgb = desktop_pixels(left, top, right, bottom)
             target = {"title": "the whole screen the cursor is on", "app": ""}
         rgb, factor = shrink(np.ascontiguousarray(rgb))
@@ -436,7 +436,7 @@ class ScreenTools:
             display = (r.left, r.top, r.right, r.bottom)
         else:
             display = monitor_rect(*cursor_position())
-        with self.without_cissia():
+        with self.without_her():
             rgb, factor = shrink(np.ascontiguousarray(desktop_pixels(*display)))
         return PointingFrame(display, rgb, factor, hwnd, bounds), describe(hwnd)
 

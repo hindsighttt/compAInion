@@ -1,4 +1,5 @@
 #include "scene.hpp"
+#include "known_models.hpp"
 
 #include <glad/gl.h>
 #include <GLFW/glfw3.h>
@@ -177,25 +178,22 @@ bool CornerPreview::update(Renderer& renderer, const Avatar& avatar, const Rende
 
 CompanionClips companionClips(const Avatar& avatar) {
     CompanionClips result;
-    constexpr std::string_view cissiaPrefix = "Cissia_Ani_";
-    constexpr std::string_view velinaPrefix = "Velina_Ani_";
-    constexpr std::string_view janePrefix = "JaneDoe_Default_Ani_";
     constexpr std::string_view facePrefix = "Gal_Facial_Blink_";
     constexpr std::string_view janeFacePrefix = "Galgame_Facial_Blink_";
     constexpr std::array<std::string_view, 7> faces{"", "Happy", "Angry", "Sad", "Shy", "Surprise", "Think"};
     for (std::size_t index = 0; index < avatar.clipCount(); ++index) {
         auto name = avatar.clipName(index);
-        if (name == "Pheony_Ani_Gal_Facial_Blink_Idle") {
+        if (name == known_models::neutralFaceClip) {
             result.faces[0] = index;
             continue;
         }
-        if (name.starts_with(cissiaPrefix)) name.remove_prefix(cissiaPrefix.size());
-        else if (name.starts_with(velinaPrefix)) name.remove_prefix(velinaPrefix.size());
-        else if (name.starts_with(janePrefix)) name.remove_prefix(janePrefix.size());
-        else if (name == "JaneDoe_Nocturne_Ani_Maincity_Idle") {
+        if (name == known_models::idleClip) {
             result.roles.idle = index;
             continue;
-        } else continue;
+        }
+        const auto known = std::ranges::find_if(known_models::clipPrefixes, [&](auto start) { return name.starts_with(start); });
+        if (known == std::end(known_models::clipPrefixes)) continue;
+        name.remove_prefix(known->size());
         if (name == "MC_Idle_Loop") result.roles.idle = index;
         if (name == "MC_Stand_Think_Loop" || name == "Galgame_Think_Start") result.roles.thinking = index;
         const auto prefix = name.starts_with(janeFacePrefix) ? janeFacePrefix : facePrefix;

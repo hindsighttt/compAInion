@@ -1,4 +1,4 @@
-"""Cissia's click-through marker for pointing and background actions."""
+"""Her click-through marker for pointing and background actions."""
 
 import ctypes
 from ctypes import wintypes
@@ -224,7 +224,7 @@ class AgentCursor:
         user32.RegisterClassW(ctypes.byref(wc))
         self.hwnd = user32.CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-            CLASS_NAME, "Cissia pointer", WS_POPUP, 0, 0, 1, 1, None, None, instance, None)
+            CLASS_NAME, "compAInion pointer", WS_POPUP, 0, 0, 1, 1, None, None, instance, None)
         if self.hwnd:
             self.excluded_from_capture = bool(user32.SetWindowDisplayAffinity(self.hwnd, 0x11))
         self.ready.set()

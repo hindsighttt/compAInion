@@ -195,7 +195,7 @@ float StudioUi::microphoneLevel(TuningPanel& t, bool& live) {
 }
 std::string StudioUi::characterName(const TuningPanel& t) {
     const auto active = std::ranges::find(t.characters_, t.activeCharacter_, &CharacterEntry::id);
-    return active != t.characters_.end() ? active->name : "Cissia";
+    return active != t.characters_.end() ? active->name : default_character::name;
 }
 int StudioUi::characterNumber(TuningPanel& t) {
     const auto active = std::ranges::find(t.characters_, t.activeCharacter_, &CharacterEntry::id);

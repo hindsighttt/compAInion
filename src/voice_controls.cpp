@@ -109,6 +109,7 @@ constexpr ReplyStatus replyStatuses[]{
     {"Waiting for DeepSeek", "Thinking through a reply...", true},
     {"Reading agent report", "Reading the agent's report...", false},
     {"Looking at your screen", "Looking at your screen...", false},
+    {"Finding it on your screen", "Finding it on your screen...", false},
     {"Looking at your clipboard", "Checking the clipboard...", false},
     {"Generating audio", "Preparing to speak...", true},
     {"Waiting to speak", "Preparing to speak...", true},
@@ -622,7 +623,7 @@ void VoiceControls::sampleStatus(double now) {
     std::ifstream file(settingsFile.parent_path() / "status.txt");
     std::string state;
     if (std::getline(file, state) && !state.empty()) status_ = std::move(state);
-    // Cissia asks for an animation by writing "<id> <clip name>". Each id is handled once.
+    // She asks for an animation by writing "<id> <clip name>". Each id is handled once.
     std::ifstream request(settingsFile.parent_path() / "animation-request.txt");
     std::uint64_t id{};
     std::string clipName;

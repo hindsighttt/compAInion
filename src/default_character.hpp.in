@@ -1,0 +1,18 @@
+#pragma once
+
+// Generated from tools/default-character.json, which the voice scripts read too. Change it there.
+
+namespace waifu::default_character {
+
+inline constexpr auto name = "@character_name@";
+inline constexpr auto voice = "@character_voice@"; // A Fish Audio voice ID.
+inline constexpr auto model = "@character_model@"; // Opening this file for the first time makes her character.
+inline constexpr auto clipPrefix = "@character_clipPrefix@"; // What her animation names start with.
+
+struct Look {
+    const char* name;
+    const char* file; // In the presets folder.
+};
+inline constexpr Look looks[]{{"@look0_name@", "@look0_file@"}, {"@look1_name@", "@look1_file@"}};
+
+} // namespace waifu::default_character

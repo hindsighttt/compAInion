@@ -2,6 +2,7 @@
 
 // What the interface remembers besides the app's own settings, and the pieces its views share.
 
+#include "default_character.hpp"
 #include "stage.hpp"
 #include "widgets.hpp"
 
@@ -81,7 +82,7 @@ void saveOptions();
 
 std::string settingsPageName(waifu::SettingsPageId page);
 std::string clipLabel(std::string_view name); // The model's clip names, made readable.
-inline const std::array<std::string, 3> lookPresetNames{"Custom", "Cissia Web Toon (01:58:26)", "Cissia Studio Toon (02:10:36)"};
+inline const std::array<std::string, 3> lookPresetNames{"Custom", waifu::default_character::looks[0].name, waifu::default_character::looks[1].name};
 struct LookEntry { int tab; std::string group, label, key; };
 const std::vector<LookEntry>& lookEntries(); // Every rendering setting, for search.
 void showLookSetting(const LookEntry& entry);

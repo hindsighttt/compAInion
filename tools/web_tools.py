@@ -1,4 +1,4 @@
-"""Read-only web access for Cissia: search the web and read public pages as plain text."""
+"""Read-only web access for her: search the web and read public pages as plain text."""
 
 from html.parser import HTMLParser
 import ipaddress

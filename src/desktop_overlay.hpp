@@ -145,7 +145,7 @@ public:
     // Called before the tray menu opens and repeatedly while it is open: the caller's loop is stopped then.
     void whileMenuOpen(std::function<void()> work);
     [[nodiscard]] Action takeAction();
-    // Mouse input on Cissia in Live mode. Dragging and scrolling are handled by the overlay itself; rotation
+    // Mouse input on her in Live mode. Dragging and scrolling are handled by the overlay itself; rotation
     // (right-drag, in screen pixels) and a double-click reset are passed on for the camera.
     struct ViewInput {
         float rotateX = 0.0f;
@@ -163,7 +163,7 @@ public:
     [[nodiscard]] std::optional<Placement> placement() const;
     void restorePlacement(Placement placement);
     // Keeps compAInion's windows (the Live overlay and Studio) out of screen captures while hidden is true, so
-    // Cissia's own screenshots show what is behind her. Other apps' captures are unaffected otherwise.
+    // her own screenshots show what is behind her. Other apps' captures are unaffected otherwise.
     void setCaptureHidden(GLFWwindow* studioWindow, bool hidden);
     [[nodiscard]] Surface surface(float elapsed, bool replying = false);
     [[nodiscard]] std::optional<bool> cornerListening() const;

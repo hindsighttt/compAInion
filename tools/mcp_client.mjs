@@ -1,4 +1,4 @@
-// A small MCP (Model Context Protocol) client for Cissia. It starts the stdio servers listed in mcp.json,
+// A small MCP (Model Context Protocol) client for her. It starts the stdio servers listed in mcp.json,
 // shows their tools to DeepSeek as ordinary function tools, and routes her calls back to them.
 // No dependencies: stdio MCP is newline-delimited JSON-RPC 2.0.
 import { spawn } from "node:child_process";
@@ -7,7 +7,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { delimiter, extname, join, isAbsolute } from "node:path";
 import { createInterface } from "node:readline";
-import { writeAtomic } from "./shared_files.mjs";
+import { defaultCharacter, writeAtomic } from "./shared_files.mjs";
 
 const protocolVersion = "2025-06-18";
 const startTimeoutMs = 45000;
@@ -385,7 +385,7 @@ export class McpManager {
         const { server, tool } = this.toolMap.get(name);
         let shown = JSON.stringify(args ?? {}, null, 1);
         if (shown.length > 900) shown = `${shown.slice(0, 900)}\n[more]`;
-        return `Cissia wants to use "${tool.name}" from the MCP server "${server.name}".\n\nArguments:\n${shown}`;
+        return `${defaultCharacter.name} wants to use "${tool.name}" from the MCP server "${server.name}".\n\nArguments:\n${shown}`;
     }
 
     needsApproval(name) {
@@ -469,7 +469,7 @@ export class McpManager {
             return { error: `${error.message}. Ask the user to fix it before adding servers.` };
         }
         if (name in config.servers) return { error: `A server named ${name} already exists` };
-        const summary = `Cissia wants to add an MCP server named "${name}". It will run this program on your PC:\n\n`
+        const summary = `${defaultCharacter.name} wants to add an MCP server named "${name}". It will run this program on your PC:\n\n`
             + `${[command.trim(), ...list].join(" ")}\n\n`
             + (envEntries.length ? `With environment variables: ${envEntries.map(([key]) => key).join(", ")}\n\n` : "")
             + "Only approve servers you trust. They can read and change what their tools can reach.";
@@ -500,7 +500,7 @@ export class McpManager {
             return { error: error.message };
         }
         if (!(name in config.servers)) return { error: `No server named ${name}` };
-        if (!(await ask(`Cissia wants to remove the MCP server "${name}" from her config.`))) {
+        if (!(await ask(`${defaultCharacter.name} wants to remove the MCP server "${name}" from her config.`))) {
             return { error: "The user declined removing this server", approved: false };
         }
         const { [name]: removed, ...rest } = config.servers;

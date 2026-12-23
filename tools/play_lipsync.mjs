@@ -11,14 +11,13 @@ import { Training } from "./headaudio/modules/training.mjs";
 import { RECORD_LEN } from "./headaudio/modules/parameters.mjs";
 import { actionToolNames, desktopTools, runDesktopTurn, schedulingToolNames } from "./desktop_agent.mjs";
 import { McpManager, defaultMcpConfigPath, mcpManagementTools } from "./mcp_client.mjs";
-import { writeAtomic } from "./shared_files.mjs";
+import { defaultCharacter, writeAtomic } from "./shared_files.mjs";
 
 const fishSampleRate = 44100;
 // Indexes are saved in controls.cfg; keep this order in sync with tuning_panel.cpp and append new models.
 const fishModels = ["s2.1-pro-free", "s2.1-pro", "drama-3", "s2-pro", "s1", "s3-pro"];
 const fishQualities = ["normal", "balanced", "low"];
-const cissiaFishVoice = "0fb05ca050cc458b975c322a2054084d";
-const fishTestText = "Hi, I'm Cissia. This is my voice and lip sync test. Pick a pair of purple peppers, then count to three. One, two, three.";
+const fishTestText = `Hi, I'm ${defaultCharacter.name}. This is my voice and lip sync test. Pick a pair of purple peppers, then count to three. One, two, three.`;
 const packagedPrompt = new URL("./cissia-system-prompt.txt", import.meta.url);
 // How compAInion works (speech rules, tools, toggles), kept apart from her personality and added after it.
 const packagedOperatingPrompt = new URL("./cissia-operating-prompt.txt", import.meta.url);
@@ -82,7 +81,7 @@ async function fishAudio(text, apiKey, settings, signal) {
     const latency = fishQualities[settings.fishQuality] ?? fishQualities[0];
     const speed = Number.isFinite(settings.fishSpeed) ? Math.max(0.5, Math.min(2.0, settings.fishSpeed)) : 1.0;
     const voice = typeof settings.fishVoiceReference === "string" && /^[a-f0-9]{32}$/i.test(settings.fishVoiceReference)
-        ? settings.fishVoiceReference.toLowerCase() : cissiaFishVoice;
+        ? settings.fishVoiceReference.toLowerCase() : defaultCharacter.voice;
     const responseDeadline = new AbortController();
     const timer = setTimeout(() => responseDeadline.abort(
         new DOMException("Fish Audio did not answer in time", "TimeoutError")), fishResponseTimeoutMs);
@@ -354,7 +353,7 @@ async function main() {
     if (!input || input === "--help") {
         console.log("Usage: node play_lipsync.mjs <audio-file|--pcm|--fish-test|--fish-test-pro> [viewer arguments]");
         console.log("--pcm reads mono 16 kHz signed 16-bit little-endian PCM from stdin.");
-        console.log("--fish-test streams a Cissia voice sample. Set FISH_API_KEY first.");
+        console.log(`--fish-test streams a ${defaultCharacter.name} voice sample. Set FISH_API_KEY first.`);
         return;
     }
     const paidFishTest = input === "--fish-test-pro";
@@ -405,7 +404,7 @@ async function main() {
                 process.exitCode = code ?? 1;
                 return;
             }
-            console.log("Fish Audio accepted the Cissia voice request. Streaming 44.1 kHz PCM into compAInion.");
+            console.log(`Fish Audio accepted the ${defaultCharacter.name} voice request. Streaming 44.1 kHz PCM into compAInion.`);
         } else if (input !== "--pcm") {
             decoder = spawn(process.env.WAIFU_FFMPEG || "ffmpeg", ["-nostdin", "-v", "error", "-i", input, "-vn",
                 "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1"],
@@ -494,7 +493,7 @@ function describeAgentReport(report, operating) {
     return lines.join("\n");
 }
 
-// What Cissia remembers about the user between sessions. Only the user's own requests change it.
+// What she remembers about the user between sessions. Only the user's own requests change it.
 const memoryTool = {
     type: "function",
     function: {
@@ -540,7 +539,7 @@ function memoryStore(directory) {
     };
 }
 
-// Body animations Cissia may switch between, as published by the viewer in animations.txt.
+// Body animations she may switch between, as published by the viewer in animations.txt.
 async function readAnimations(directory) {
     if (!directory) return [];
     try {
@@ -555,8 +554,8 @@ async function readAnimations(directory) {
 
 // "Cissia_Ani_MC_Sit_BusLook01_Loop" -> "sit bus look 01". The model sees both the label and the exact name.
 function animationLabel(name) {
-    return name.replace(/^Cissia_Ani_(MC_|Gal_)?/, "")
-        .replace(/^JaneDoe_(Default|Nocturne)_Ani_(MainCity_|Galgame_|UI_)?/i, "")
+    const own = name.startsWith(defaultCharacter.clipPrefix) ? name.slice(defaultCharacter.clipPrefix.length).replace(/^(MC_|Gal_)/, "") : name;
+    return own.replace(/^JaneDoe_(Default|Nocturne)_Ani_(MainCity_|Galgame_|UI_)?/i, "")
         .replace(/_(Loop|Start)$/, "")
         .replace(/([a-z])([A-Z0-9])/g, "$1 $2").replace(/_/g, " ").toLowerCase();
 }
@@ -670,7 +669,7 @@ async function requestAnimation(directory, animations, name) {
     return { playing: animationLabel(match.name), kind: match.kind };
 }
 
-// Emotion tags such as [happy] are performed by Fish Audio and drive Cissia's face and body.
+// Emotion tags such as [happy] are performed by Fish Audio and drive her face and body.
 // Indexes match SpeechStream::emotion(): 1 happy, 2 angry, 3 sad, 4 shy, 5 surprise, 6 think.
 const emotionWords = [
     [1, /happ|joy|delight|excit|cheer|glad|proud|grateful|laugh|chuckl|giggl|playful|teas|smug|confident|satisf|amus|warm|bright/],

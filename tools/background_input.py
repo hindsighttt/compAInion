@@ -1,4 +1,4 @@
-"""Let Cissia operate permitted apps in the background.
+"""Let her operate permitted apps in the background.
 
 Two ways in, tried in this order:
 1. UI Automation (UIA): read an app's controls and invoke/set/toggle them directly. Needs no focus.

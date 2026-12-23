@@ -1,4 +1,4 @@
-"""Execute Cissia's workspace tools locally. Mutations and launches need user approval."""
+"""Execute her workspace tools locally. Mutations and launches need user approval."""
 
 import base64
 from contextlib import nullcontext
@@ -15,7 +15,7 @@ from threading import Event, Thread
 from time import time
 from uuid import uuid4
 
-from common import APPROVAL_TITLE, replace_file
+from common import APPROVAL_TITLE, DEFAULT_CHARACTER, replace_file
 from coding_delegates import CodingDelegates
 from desktop_process import run_process
 from web_tools import WebTools
@@ -135,7 +135,7 @@ class DesktopTools:
             raise ValueError("Say what the task should do")
         wording = "\nIt may also change files and run commands (each still needs approval unless automatic mode is on)." \
             if actions is True else ""
-        if not confirm(f"Let Cissia run this {describe_schedule(normalized)} while compAInion is open?{wording}\n\n"
+        if not confirm(f"Let {DEFAULT_CHARACTER['name']} run this {describe_schedule(normalized)} while compAInion is open?{wording}\n\n"
                        f"{prompt.strip()[:600]}"):
             return {"error": "User declined this action", "approved": False}
         return {"task": self.task_summary(self.scheduler.add(name, prompt, normalized, actions)), "approved": True}
@@ -179,7 +179,7 @@ class DesktopTools:
     def background_click(self, confirm, _cancel, control, reason=""):
         background = self.background_input()
         name = self.control_name(background, control)
-        if not confirm(f"Let Cissia click \"{name}\" in the background?\n{str(reason)[:300]}"):
+        if not confirm(f"Let {DEFAULT_CHARACTER['name']} click \"{name}\" in the background?\n{str(reason)[:300]}"):
             return {"error": "User declined this action", "approved": False}
         return {**background.click(control), "approved": True}
 
@@ -189,13 +189,13 @@ class DesktopTools:
         if not isinstance(text, str):
             raise ValueError("Text must be a string")
         ending = "\nThen she presses Enter." if submit is True else ""
-        if not confirm(f"Let Cissia type into \"{name}\" in the background?{ending}\n\n{text[:600]}"):
+        if not confirm(f"Let {DEFAULT_CHARACTER['name']} type into \"{name}\" in the background?{ending}\n\n{text[:600]}"):
             return {"error": "User declined this action", "approved": False}
         return {**background.type_text(control, text, replace is not False, submit is True), "approved": True}
 
     def background_key(self, confirm, _cancel, window, key):
         background = self.background_input()
-        if not confirm(f"Let Cissia press \"{key}\" in \"{window}\"?\nThe window comes forward for a split "
+        if not confirm(f"Let {DEFAULT_CHARACTER['name']} press \"{key}\" in \"{window}\"?\nThe window comes forward for a split "
                        f"second so the app accepts the key, then your window gets focus back."):
             return {"error": "User declined this action", "approved": False}
         return {**background.press_key(window, key), "approved": True}
@@ -203,7 +203,7 @@ class DesktopTools:
     def background_scroll(self, confirm, _cancel, control, amount):
         background = self.background_input()
         name = self.control_name(background, control)
-        if not confirm(f"Let Cissia scroll \"{name}\" by {amount} in the background?"):
+        if not confirm(f"Let {DEFAULT_CHARACTER['name']} scroll \"{name}\" by {amount} in the background?"):
             return {"error": "User declined this action", "approved": False}
         return {**background.scroll(control, amount), "approved": True}
 
@@ -575,7 +575,7 @@ try {{
         frame = pending[1]
         desktop_box = frame.desktop_box(box)
         # Check Studio against the visible desktop with its contents still present.
-        capture_scope = self.screen.without_cissia() if frame.monitor is not None else nullcontext()
+        capture_scope = self.screen.without_her() if frame.monitor is not None else nullcontext()
         with capture_scope:
             if not frame.unchanged(box, desktop_box):
                 if frame.monitor is None:

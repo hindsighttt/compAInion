@@ -213,8 +213,9 @@ void herVoice(Settings& s) {
         voice->fishSpeed = std::round(static_cast<double>(speed) * 100.0) / 100.0;
         edited.voiceEdited = true;
     }
-    const bool usesCissia = voice->fishVoiceReference == waifu::cissiaFishVoice;
-    const std::string_view help = usesCissia ? "Using Cissia's voice." : "The 32-character ID from a Fish Audio voice page.";
+    static const std::string defaultVoice = std::string(waifu::default_character::name) + "'s voice";
+    const bool usesDefault = voice->fishVoiceReference == waifu::default_character::voice;
+    const std::string help = usesDefault ? "Using " + defaultVoice + "." : "The 32-character ID from a Fish Audio voice page.";
     if (!s.row("Voice ID", help)) return;
     const std::string draft = waifu::trimmed(voice->fishVoiceDraft.data());
     const bool changed = draft != voice->fishVoiceReference;
@@ -232,7 +233,7 @@ void herVoice(Settings& s) {
     c.w = keep;
     edited.voiceIdTyped |= voice->fishVoiceDraft != before;
     const bool wrong = changed && !draft.empty() && !waifu::validFishVoice(draft);
-    s.when(changed || !usesCissia, "voice id", [&] {
+    s.when(changed || !usesDefault, "voice id", [&] {
         Column& row = s.at();
         const float y = row.y + 2;
         float x = row.x + row.w;
@@ -241,14 +242,14 @@ void herVoice(Settings& s) {
             enter |= button(row.key("Apply voice"), {x, y, apply, 36}, "Apply", Tone::Light, Icon::None, !draft.empty());
             x -= 8;
         }
-        if (!usesCissia) {
-            const float w = buttonWidth("Use Cissia's voice");
-            if (button(row.key("cissia"), {x - w, y, w, 36}, "Use Cissia's voice")) {
-                voice->fishVoiceReference = waifu::cissiaFishVoice;
+        if (!usesDefault) {
+            const float w = buttonWidth("Use " + defaultVoice);
+            if (button(row.key("default voice"), {x - w, y, w, 36}, "Use " + defaultVoice)) {
+                voice->fishVoiceReference = waifu::default_character::voice;
                 voice->fishVoiceDraft.fill('\0');
-                std::ranges::copy(std::string_view(waifu::cissiaFishVoice), voice->fishVoiceDraft.begin());
+                std::ranges::copy(std::string_view(waifu::default_character::voice), voice->fishVoiceDraft.begin());
                 edited.voiceEdited = true;
-                s.t.reportStatus("Using Cissia's voice");
+                s.t.reportStatus("Using " + defaultVoice);
             }
         }
         row.y += 46;

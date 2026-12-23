@@ -18,7 +18,17 @@ $work = Join-Path $project 'build/package'
 $stage = Join-Path $work 'stage'
 $cache = Join-Path $work 'downloads'
 $pythonVersion = '3.12.8'
-$ffmpegZip = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-lgpl-8.1.zip'
+$nodeVersion = '22.24.0'
+# From a build made on the last day of a month: FFmpeg-Builds keeps those for years, and the others for two weeks.
+$ffmpegBuild = 'autobuild-2026-11-30-12-45'
+$ffmpegName = 'ffmpeg-n8.1.3-1018-g945159fc5b-win64-lgpl-8.1.zip'
+# Every download has to match, so the same version of compAInion always ships the same files. When updating one, take
+# the new hash from its publisher: nodejs.org/dist/v<version>/SHASUMS256.txt, or the file's digest on GitHub.
+$hashes = @{
+    "python-$pythonVersion-embed-amd64.zip" = '8d3f33be9eb810f23c102f08475af2854e50484b8e4e06275e937be61ce3d2fb'
+    "node-v$nodeVersion-win-x64.zip" = '4263b6f719b291ceec663d4416100e745429f3981e76eb97d362409e635e3366'
+    $ffmpegName = 'a38f0e8a61686838186ac51e7b81afe3e23a5950b5e9346b38114689da8e02bc'
+}
 
 function Step($text) { Write-Host ''; Write-Host "== $text" -ForegroundColor Cyan }
 function Get-File($url, $name) {
@@ -28,6 +38,11 @@ function Get-File($url, $name) {
         Write-Host "Downloading $name"
         Invoke-WebRequest -Uri $url -OutFile "$path.part" -UseBasicParsing
         Move-Item "$path.part" $path
+    }
+    $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash
+    if ($hash -ne $hashes[$name]) {
+        Remove-Item -LiteralPath $path # So the next run downloads it again.
+        throw "$name is not the expected file. Its SHA-256 is $hash."
     }
     return $path
 }
@@ -74,7 +89,7 @@ if ($LASTEXITCODE -ge 8) { throw 'Copying the build output failed.' }
 $tools = New-Item -ItemType Directory -Force (Join-Path $stage 'tools')
 # Only files in Git: the folder may also hold scripts for a character that is still being made.
 git -C $project ls-files -- 'tools/*' | Where-Object { $_ -notmatch '^tools/.*/' } | ForEach-Object { Get-Item -LiteralPath (Join-Path $project $_) } |
-    Where-Object { $_.Extension -in '.py', '.mjs', '.txt' -and $_.Name -notmatch '^(test_|run_tests|setup_harness|apply_|import_|make_|patch_|merge-|zzz_)' } |
+    Where-Object { $_.Extension -in '.py', '.mjs', '.json', '.txt' -and $_.Name -notmatch '^(test_|run_tests|setup_harness|apply_|import_|make_|patch_|merge-|zzz_)' } |
     Copy-Item -Destination $tools
 # The phone bridge serves the stage and shader sources from the install folder.
 Copy-Item (Join-Path $project 'tools/remote_stage') $tools -Recurse
@@ -114,11 +129,9 @@ python -m pip install --disable-pip-version-check --no-compile --only-binary=:al
     --python-version $shortDotted --implementation cp --target $packages --no-deps 'onnxruntime-directml==1.24.4'
 if ($LASTEXITCODE) { throw 'Installing the graphics card support failed.' }
 
-# 4. Node.js (latest 22.x LTS).
-Step 'Bundling Node.js'
-$index = Invoke-RestMethod 'https://nodejs.org/dist/index.json'
-$node = $index | Where-Object { $_.version -like 'v22.*' -and $_.files -contains 'win-x64-zip' } | Select-Object -First 1
-$nodeZip = Get-File "https://nodejs.org/dist/$($node.version)/node-$($node.version)-win-x64.zip" "node-$($node.version)-win-x64.zip"
+# 4. Node.js.
+Step "Bundling Node.js $nodeVersion"
+$nodeZip = Get-File "https://nodejs.org/dist/v$nodeVersion/node-v$nodeVersion-win-x64.zip" "node-v$nodeVersion-win-x64.zip"
 $nodeTemp = Join-Path $work 'node-extract'
 if (Test-Path $nodeTemp) { Remove-Item -Recurse -Force $nodeTemp }
 Expand-Archive -LiteralPath $nodeZip -DestinationPath $nodeTemp
@@ -128,7 +141,7 @@ Copy-Item (Join-Path $nodeRoot.FullName 'node.exe') $nodeDir
 
 # 5. FFmpeg (LGPL build: no GPL-only components, so it can ship alongside a program under any license).
 Step 'Bundling FFmpeg (LGPL)'
-$ffZip = Get-File $ffmpegZip 'ffmpeg-lgpl.zip'
+$ffZip = Get-File "https://github.com/BtbN/FFmpeg-Builds/releases/download/$ffmpegBuild/$ffmpegName" $ffmpegName
 $ffTemp = Join-Path $work 'ffmpeg-extract'
 if (Test-Path $ffTemp) { Remove-Item -Recurse -Force $ffTemp }
 Expand-Archive -LiteralPath $ffZip -DestinationPath $ffTemp

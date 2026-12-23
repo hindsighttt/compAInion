@@ -137,11 +137,11 @@ struct VoiceControls : CharacterVoice {
     // A word the user corrected more than once. It is only added when they say yes.
     std::optional<DictationWord> dictationQuestion;
     void answerDictationQuestion(bool add);
-    // Lets Cissia check the cursor and look at the screen or a window when asked. Off unless turned on.
+    // Lets her check the cursor and look at the screen or a window when asked. Off unless turned on.
     bool screenAccess = false;
-    // Lets Cissia read the clipboard (text, images, copied files) when asked. Off unless turned on.
+    // Lets her read the clipboard (text, images, copied files) when asked. Off unless turned on.
     bool clipboardAccess = false;
-    // The clip Cissia asked for since the last call, if animation control is on.
+    // The clip she asked for since the last call, if animation control is on.
     [[nodiscard]] std::optional<std::string> takeAnimationRequest() { return std::exchange(animationRequest_, std::nullopt); }
     // Her screen capture asks to hide compAInion's windows from the picture: id and whether to hide.
     struct CaptureRequest {

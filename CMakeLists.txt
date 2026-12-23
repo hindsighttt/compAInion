@@ -40,6 +40,18 @@ foreach(shader IN ITEMS avatar.vert mesh_inputs.glsl shadow.frag normals.frag ou
     file(READ "${shader_directory}/${shader}" shader_source)
     string(APPEND shader_entries "    {\"${shader}\", R\"waifu(${shader_source})waifu\"},\n")
 endforeach()
+# The character the app comes with. The voice scripts read the same file.
+set(character_file "${CMAKE_CURRENT_SOURCE_DIR}/tools/default-character.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${character_file}")
+file(READ "${character_file}" character)
+foreach(key IN ITEMS name voice model clipPrefix)
+    string(JSON character_${key} GET "${character}" ${key})
+endforeach()
+foreach(index IN ITEMS 0 1)
+    string(JSON look${index}_name GET "${character}" looks ${index} name)
+    string(JSON look${index}_file GET "${character}" looks ${index} file)
+endforeach()
+configure_file(src/default_character.hpp.in generated/default_character.hpp @ONLY)
 configure_file(src/embedded_shaders.hpp.in generated/embedded_shaders.hpp @ONLY)
 target_include_directories(waifu_viewer PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_features(waifu_viewer PRIVATE cxx_std_20)
@@ -90,6 +102,7 @@ if(WIN32)
             "${CMAKE_CURRENT_SOURCE_DIR}/tools/desktop_agent.mjs"
             "${CMAKE_CURRENT_SOURCE_DIR}/tools/mcp_client.mjs"
             "${CMAKE_CURRENT_SOURCE_DIR}/tools/shared_files.mjs"
+            "${character_file}"
             ${prompt_files} "$<TARGET_FILE_DIR:waifu_viewer>"
         VERBATIM)
     add_dependencies(waifu_viewer waifu_speech_assets)
@@ -112,7 +125,7 @@ add_custom_command(TARGET waifu_viewer POST_BUILD
 
 # Like the character models they belong to, the presets are not in Git.
 set(preset_files "")
-foreach(preset IN ITEMS cissia-render.cfg cissia-studio-render.cfg)
+foreach(preset IN ITEMS ${look0_file} ${look1_file})
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/models/${preset}")
         list(APPEND preset_files "${CMAKE_CURRENT_SOURCE_DIR}/models/${preset}")
     endif()
