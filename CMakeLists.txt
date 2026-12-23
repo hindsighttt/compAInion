@@ -26,7 +26,8 @@ target_include_directories(waifu_imgui SYSTEM PUBLIC "${imgui_SOURCE_DIR}" "${im
 target_link_libraries(waifu_imgui PRIVATE glfw ${CMAKE_DL_LIBS})
 
 add_executable(waifu_viewer
-    src/main.cpp src/character_profile.cpp src/avatar.cpp src/cloth_physics.cpp src/renderer.cpp src/render_settings.cpp src/tuning_panel.cpp
+    src/main.cpp src/character_profile.cpp src/avatar.cpp src/cloth_physics.cpp src/renderer.cpp src/render_settings.cpp src/tuning_panel.cpp src/voice_controls.cpp
+    src/launch.cpp src/scene.cpp src/self_tests.cpp
     src/background_load.cpp src/ui/kit.cpp src/ui/art.cpp src/ui/theme.cpp src/ui/widgets.cpp src/ui/stage.cpp src/ui/rows.cpp src/ui/settings_rows.cpp
     src/ui/shell.cpp src/ui/talk.cpp src/ui/look.cpp src/ui/motion.cpp src/ui/character.cpp src/ui/desktop.cpp src/ui/settings.cpp
     src/ui/dialogs.cpp src/ui/capture.cpp)
@@ -62,11 +63,21 @@ if(WIN32)
     add_library(waifu_audio STATIC "${miniaudio_SOURCE_DIR}/miniaudio.c")
     target_compile_definitions(waifu_audio PUBLIC MA_NO_DECODING MA_NO_ENCODING MA_NO_ENGINE)
     target_include_directories(waifu_audio SYSTEM PUBLIC "${miniaudio_SOURCE_DIR}")
-    target_sources(waifu_viewer PRIVATE src/speech_stream.cpp src/desktop_overlay.cpp src/gpu_preference.cpp src/app_ducking.cpp
+    target_sources(waifu_viewer PRIVATE src/speech_stream.cpp src/desktop_overlay.cpp src/desktop_settings.cpp src/overlay_drawing.cpp src/voice_overlays.cpp
+        src/startup_entry.cpp src/gpu_preference.cpp src/app_ducking.cpp
         src/remote_view.cpp src/window_frame.cpp src/app_icon.rc)
     target_link_libraries(waifu_viewer PRIVATE waifu_audio user32 gdi32 dwmapi shell32 winmm ole32 ws2_32 advapi32 opengl32)
     set(headaudio_modules processor.mjs parameters.mjs ringbuffer.mjs mfcc.mjs vadgate.mjs classifier.mjs training.mjs)
     list(TRANSFORM headaudio_modules PREPEND "${headaudio_SOURCE_DIR}/modules/")
+    # The prompts are personal and not in Git, so a fresh clone builds without them.
+    set(prompt_files "")
+    foreach(prompt IN ITEMS cissia-system-prompt.txt cissia-operating-prompt.txt)
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${prompt}")
+            list(APPEND prompt_files "${CMAKE_CURRENT_SOURCE_DIR}/${prompt}")
+        else()
+            message(STATUS "No ${prompt}: Studio works, but voice chat needs it. Add it and configure again.")
+        endif()
+    endforeach()
     add_custom_target(waifu_speech_assets
         COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:waifu_viewer>/headaudio/modules"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
@@ -78,8 +89,8 @@ if(WIN32)
             "${CMAKE_CURRENT_SOURCE_DIR}/tools/play_lipsync.mjs"
             "${CMAKE_CURRENT_SOURCE_DIR}/tools/desktop_agent.mjs"
             "${CMAKE_CURRENT_SOURCE_DIR}/tools/mcp_client.mjs"
-            "${CMAKE_CURRENT_SOURCE_DIR}/cissia-system-prompt.txt"
-            "${CMAKE_CURRENT_SOURCE_DIR}/cissia-operating-prompt.txt" "$<TARGET_FILE_DIR:waifu_viewer>"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/shared_files.mjs"
+            ${prompt_files} "$<TARGET_FILE_DIR:waifu_viewer>"
         VERBATIM)
     add_dependencies(waifu_viewer waifu_speech_assets)
 endif()
@@ -99,13 +110,19 @@ add_custom_command(TARGET waifu_viewer POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_directory "${asset_directory}/art" "$<TARGET_FILE_DIR:waifu_viewer>/assets/art"
     VERBATIM)
 
-add_custom_target(waifu_presets
-    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:waifu_viewer>/presets"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-        "${CMAKE_CURRENT_SOURCE_DIR}/models/cissia-render.cfg"
-        "${CMAKE_CURRENT_SOURCE_DIR}/models/cissia-studio-render.cfg"
-        "$<TARGET_FILE_DIR:waifu_viewer>/presets")
-add_dependencies(waifu_viewer waifu_presets)
+# Like the character models they belong to, the presets are not in Git.
+set(preset_files "")
+foreach(preset IN ITEMS cissia-render.cfg cissia-studio-render.cfg)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/models/${preset}")
+        list(APPEND preset_files "${CMAKE_CURRENT_SOURCE_DIR}/models/${preset}")
+    endif()
+endforeach()
+if(preset_files)
+    add_custom_target(waifu_presets
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:waifu_viewer>/presets"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${preset_files} "$<TARGET_FILE_DIR:waifu_viewer>/presets")
+    add_dependencies(waifu_viewer waifu_presets)
+endif()
 
 # compAInion Setup: `cmake --build build --config Release --target waifu_setup`. tools/package.ps1 puts the app's files behind it.
 # It shares Studio's drawing kit, but draws with Windows' software Direct3D and brings its own C++ runtime, so it runs on any PC.
@@ -135,3 +152,20 @@ if(MSVC)
     endforeach()
     set_target_properties(waifu_setup PROPERTIES OUTPUT_NAME compAInion-setup)
 endif()
+
+# Checks that need no window or model: `cmake --build build --config Release --target waifu_tests`, then `ctest`.
+# tools/run_tests.py runs these and every other test.
+enable_testing()
+add_custom_target(waifu_tests)
+foreach(test IN ITEMS keyed_motion loop_momentum)
+    add_executable(${test}_test EXCLUDE_FROM_ALL tests/${test}_test.cpp src/cloth_physics.cpp)
+    target_include_directories(${test}_test PRIVATE src)
+    target_compile_features(${test}_test PRIVATE cxx_std_20)
+    target_link_libraries(${test}_test PRIVATE glm::glm-header-only)
+    if(MSVC)
+        target_compile_options(${test}_test PRIVATE /W4 /permissive- /utf-8)
+    endif()
+    set_target_properties(${test}_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests/$<CONFIG>")
+    add_test(NAME ${test} COMMAND ${test}_test)
+    add_dependencies(waifu_tests ${test}_test)
+endforeach()

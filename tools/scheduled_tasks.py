@@ -6,11 +6,12 @@ Nothing here talks to the model; voice_chat.py asks due() when she is idle and r
 
 from datetime import datetime, timedelta
 import json
-import os
 from pathlib import Path
 import re
 from time import monotonic
 from uuid import uuid4
+
+from common import replace_file
 
 # Each run costs a model call and speech, so a runaway "every minute" task is refused.
 MIN_INTERVAL_MINUTES = 5
@@ -113,9 +114,7 @@ class ScheduledTasks:
                       describe_schedule(task["schedule"]), task["name"])
             rows.append(chr(9).join(" ".join(field.split()) for field in fields))
         try:
-            staging = self.mirror.with_name(f"{self.mirror.name}.{os.getpid()}.tmp")
-            staging.write_text("".join(row + chr(10) for row in rows), encoding="utf-8")
-            staging.replace(self.mirror)
+            replace_file(self.mirror, "".join(row + chr(10) for row in rows))
         except OSError:
             pass  # The panel just shows the last list; the tasks themselves are unaffected.
 
@@ -164,10 +163,8 @@ class ScheduledTasks:
             return False
 
     def save(self):
-        staging = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        staging.write_text(json.dumps({"version": 1, "tasks": self.tasks}, indent=2), encoding="utf-8")
-        staging.replace(self.path)
+        replace_file(self.path, json.dumps({"version": 1, "tasks": self.tasks}, indent=2))
         self.stamp = self.path.stat().st_mtime_ns
         self.write_mirror()
 

@@ -53,10 +53,7 @@ void talkUp(TuningPanel& t) {
 bool computer = false;
 void computerState(TuningPanel& t, bool on) {
     computer = on;
-    if (auto* voice = StudioUi::voice(t)) {
-        // The same file the shortcut writes: recording, not from a corner, from the computer.
-        std::ofstream(voice->settingsFile.parent_path() / "talk.txt") << (on ? "1 0 1\n" : "0\n");
-    }
+    if (auto* voice = StudioUi::voice(t)) voice->recordComputerAudio(on);
 }
 
 // ----- What voice chat reports --------------------------------------------------------------------
@@ -275,7 +272,7 @@ void StudioUi::talk(TuningPanel& t, bool open) {
             const Group press(p.list);
             fill(p.list, r, lerp(theme.controlRest, theme.controlHover, tween(id(key, "h"), h.hovered ? 1.0f : 0.0f, 0.18f, cssEase)), 17.75f);
             textIn(p.list, r, ideas[i], regular13, theme.fg, Align::Center);
-            press.end(1 - 0.05f * tween(id(key, "press"), h.held ? 1.0f : 0.0f, 0.18f), {r.cx(), r.cy()}, {}, 1);
+            press.end(pressScale(key, h.held), {r.cx(), r.cy()}, {}, 1);
             if (h.focused) focusRing(r, 17.75f);
             if (h.clicked) say(t, ideas[i]);
         }
@@ -322,7 +319,7 @@ void StudioUi::composer(TuningPanel& t, bool open) {
         const float t2 = tween(id(key, "muted"), muted ? 1.0f : 0.0f, 0.18f, cssEase);
         fill(list, r, lerp(theme.a, lerp(theme.surface, theme.fg, 0.08f), t2), 16);
         icon(list, muted ? Icon::MicOff : Icon::Mic, r.cx(), r.cy(), 20, lerp(theme.onA, theme.dim, t2));
-        press.end(1 - 0.05f * tween(id(key, "press"), h.held ? 1.0f : 0.0f, 0.18f), {r.cx(), r.cy()}, {}, 1);
+        press.end(pressScale(key, h.held), {r.cx(), r.cy()}, {}, 1);
         if (h.focused) focusRing(r, 16);
     }
     float x = box.x + 60, end = box.r() - 8;
@@ -356,7 +353,7 @@ void StudioUi::composer(TuningPanel& t, bool open) {
             fill(list, r, enabled ? theme.fg : theme.fg.fade(0.4f), 16);
             if (glyph == Icon::Square) fill(list, {r.cx() - 6.67f, r.cy() - 6.67f, 13.34f, 13.34f}, theme.bg, 2.5f);
             else icon(list, glyph, r.cx(), r.cy(), size, enabled ? theme.bg : lerp(theme.surface, theme.bg, 0.4f));
-            press.end(1 - 0.05f * tween(id(key, "press"), h.held ? 1.0f : 0.0f, 0.18f), {r.cx(), r.cy()}, {}, 1);
+            press.end(pressScale(key, h.held), {r.cx(), r.cy()}, {}, 1);
             if (h.focused) focusRing(r, 16);
             if (tipSide >= 0) tip(h, key, r, label, tipSide);
             end -= 52;
@@ -395,7 +392,7 @@ void StudioUi::composer(TuningPanel& t, bool open) {
             const Group press(list);
             fill(list, r, theme.controlRest.fade(on), 12);
             icon(list, Icon::MonitorSpeaker, r.cx(), r.cy(), 18, lerp(theme.dim, theme.fg, on));
-            press.end(1 - 0.05f * tween(id(key, "press"), h.held ? 1.0f : 0.0f, 0.18f), {r.cx(), r.cy()}, {}, 1);
+            press.end(pressScale(key, h.held), {r.cx(), r.cy()}, {}, 1);
             if (h.focused) focusRing(r, 12);
             tip(h, key, r, "Hear this computer", 1);
             end -= 48;

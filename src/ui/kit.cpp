@@ -1,4 +1,5 @@
 #include "kit.hpp"
+#include "files.hpp"
 
 #include <deque>
 #include <map>
@@ -14,6 +15,7 @@
 namespace ui {
 
 namespace fs = std::filesystem;
+using waifu::readFile;
 
 // ----- Color -------------------------------------------------------------------------------------
 Palette theme;
@@ -92,11 +94,6 @@ ImFont* inputRelaxed = nullptr;
 std::vector<std::int16_t> kerning;
 constexpr double lightTextGamma = 2.6, greyTextGamma = 1.8;
 float currentScale = 1, baseScale = 1;
-
-std::vector<char> readFile(const fs::path& path) {
-    std::ifstream in(path, std::ios::binary);
-    return {std::istreambuf_iterator<char>(in), {}};
-}
 
 std::vector<char> readAsset(const char* file) { return bundled ? bundled(file) : readFile(assets / "fonts" / file); }
 
@@ -345,13 +342,6 @@ void icon(ImDrawList* list, Icon which, float cx, float cy, float size, Color co
 
 ImFont* inputFont(float size) { return size == 0 ? inputRelaxed : size < 13.5f ? input13 : size < 15 ? input14 : input16; }
 
-std::string upper(std::string_view value) {
-    std::string out(value);
-    for (char& c : out)
-        if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 32);
-    return out;
-}
-
 // ----- Shapes ------------------------------------------------------------------------------------
 namespace {
 // Browsers put the edges of a box on whole pixels.
@@ -565,7 +555,6 @@ struct Motion {
     int seen = -1;
 };
 std::unordered_map<Id, Motion> motions;
-bool anyMoving = false, wasMoving = false;
 } // namespace
 
 Id id(std::string_view name) { return ImGui::GetID(name.data(), name.data() + name.size()); }
@@ -607,7 +596,6 @@ float tween(Id key, float target, float seconds, Curve curve, float from) {
         m.start = now();
     }
     const float t = static_cast<float>((now() - m.start) / std::max(seconds, 1e-4f));
-    if (t < 1) anyMoving = true;
     return m.value = t >= 1 ? m.to : m.from + (m.to - m.from) * bezier(t, curve.x1, curve.y1, curve.x2, curve.y2);
 }
 
@@ -635,8 +623,6 @@ float spring(Id key, float target, float stiffness, float damping, float from) {
         if (range < 0.0005f * std::max(1.0f, std::abs(target)) && std::abs(m.velocity) < 0.01f) {
             m.value = target;
             m.velocity = 0;
-        } else {
-            anyMoving = true;
         }
     }
     return m.value;
@@ -665,11 +651,9 @@ Shown presence(Id key, bool on, float leave, float stiffness, float damping, boo
             s.value += s.velocity * dt() / 8;
         }
         if (std::abs(1 - s.value) < 0.0005f && std::abs(s.velocity) < 0.01f) s.value = 1;
-        else anyMoving = true;
     } else if (s.value > 0) {
         const float t = static_cast<float>((now() - s.left) / std::max(leave, 1e-4f));
         s.value = t >= 1 ? 0 : s.from * (1 - bezier(t, 0, 0, 0.58f, 1));
-        anyMoving = true;
     }
     return {on || s.value > 0, !on, s.value};
 }
@@ -679,7 +663,6 @@ float motionNow(Id key) {
     const auto it = motions.find(key);
     return it == motions.end() ? 0 : it->second.value;
 }
-bool moving() { return wasMoving; }
 
 // ----- Setup -------------------------------------------------------------------------------------
 namespace {
@@ -716,7 +699,6 @@ void beforeFrame(ImGuiContext* context, ImGuiContextHook*) {
         }
     }
     patchedEvents = g.InputEventsNextEventId;
-    wasMoving = std::exchange(anyMoving, false);
     std::swap(named, namedBefore);
     inners.clear();
     named.clear();

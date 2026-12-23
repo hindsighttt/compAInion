@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic_ns, sleep
 from typing import NamedTuple
 
+from common import character_directory, replace_file
 from coding_delegates import AGENTS, command_prefix
 from desktop_agent import DesktopTools, windows_approval
 from dictation import Dictation
@@ -81,27 +82,22 @@ def read_voice_settings():
                 settings = settings._replace(fish_speed=speed)
         if voice_fields and re.fullmatch(r"[a-fA-F0-9]{32}", voice_fields[0]):
             settings = settings._replace(fish_voice_reference=voice_fields[0].lower())
-        if len(voice_fields) >= 2 and voice_fields[1] in ("0", "1"):
-            settings = settings._replace(wait_for_loop_end=int(voice_fields[1]))
-            if len(voice_fields) >= 3 and voice_fields[2] in ("0", "1"):
-                settings = settings._replace(emotions=int(voice_fields[2]))
-                if len(voice_fields) >= 4 and voice_fields[3] in ("0", "1"):
-                    settings = settings._replace(animation_control=int(voice_fields[3]))
-                    if len(voice_fields) >= 5 and voice_fields[4] in ("0", "1"):
-                        settings = settings._replace(screen_access=int(voice_fields[4]))
-                        if len(voice_fields) >= 6 and voice_fields[5] in ("0", "1"):
-                            settings = settings._replace(clipboard_access=int(voice_fields[5]))
-                            if len(voice_fields) >= 8:
-                                try:
-                                    talk_modifiers, mute_modifiers = map(int, voice_fields[6:8])
-                                except ValueError:
-                                    pass
-                                else:
-                                    if -1 <= talk_modifiers <= 7 and -1 <= mute_modifiers <= 7:
-                                        settings = settings._replace(talk_modifiers=talk_modifiers,
-                                                                     mute_voice_modifiers=mute_modifiers)
-                                if voice_fields[8:9] == ["1"]:
-                                    settings = settings._replace(speech_model=1)
+        options = voice_fields[1:]
+        # Files from before one of these end there, and the rest keep their defaults.
+        for name in ("wait_for_loop_end", "emotions", "animation_control", "screen_access", "clipboard_access"):
+            if not options or options[0] not in ("0", "1"):
+                return settings
+            settings = settings._replace(**{name: int(options.pop(0))})
+        if len(options) >= 2:
+            try:
+                talk_modifiers, mute_modifiers = map(int, options[:2])
+            except ValueError:
+                pass
+            else:
+                if -1 <= talk_modifiers <= 7 and -1 <= mute_modifiers <= 7:
+                    settings = settings._replace(talk_modifiers=talk_modifiers, mute_voice_modifiers=mute_modifiers)
+            if options[2:3] == ["1"]:
+                settings = settings._replace(speech_model=1)
         return settings
     except (OSError, ValueError, TypeError):
         return VoiceSettings()
@@ -171,17 +167,9 @@ def write_microphone_list():
 def set_voice_status(state):
     for listener in STATUS_LISTENERS:
         listener(state)
-    temporary = VOICE_DIR / f"status-{os.getpid()}.tmp"
     try:
-        temporary.write_text(state + "\n", encoding="utf-8")
-        for attempt in range(3):
-            try:
-                temporary.replace(VOICE_DIR / "status.txt")
-                return
-            except PermissionError:
-                if attempt == 2:
-                    raise
-                sleep(0.01)
+        # Studio may be reading it.
+        replace_file(VOICE_DIR / "status.txt", state + "\n", attempts=3, delay=0.01)
     except OSError as error:
         print(f"Could not publish voice status: {error}", file=sys.stderr)
 
@@ -206,7 +194,6 @@ def conversation_log(path):
 
 def microphone_meter(directory):
     path = directory / "mic-level.txt"
-    staging = directory / f"mic-level-{os.getpid()}.tmp"
     active = True
 
     def publish(level):
@@ -214,8 +201,7 @@ def microphone_meter(directory):
         if level is None and not active:
             return
         try:
-            staging.write_text(f"{monotonic_ns()} {level if level is not None else -1.0:.5f}\n", encoding="ascii")
-            staging.replace(path)
+            replace_file(path, f"{monotonic_ns()} {level if level is not None else -1.0:.5f}\n")
             active = level is not None
         except OSError:
             # The next block retries. Meter updates must not interrupt speech capture.
@@ -305,7 +291,7 @@ def run_session(args, session_directory):
     microphones = write_microphone_list()
     publish_meter = microphone_meter(VOICE_DIR)
     talk_state = VOICE_DIR / "talk.txt"
-    talk_state.write_text("0\n", encoding="utf-8")
+    replace_file(talk_state, "0\n", attempts=10)
     clear_studio_messages(VOICE_DIR)
     conversation = VOICE_DIR / "conversation.txt"
     share = conversation_log(conversation)
@@ -318,7 +304,7 @@ def run_session(args, session_directory):
         if args.device not in microphones:
             raise RuntimeError("The requested microphone is unavailable for shared 16 kHz mono capture.")
         settings = settings._replace(device=args.device)
-        (VOICE_DIR / "controls.cfg").write_text(" ".join(map(str, settings)) + "\n", encoding="utf-8")
+        replace_file(VOICE_DIR / "controls.cfg", " ".join(map(str, settings)) + "\n", attempts=10)
     command = [bundled_runtime("node/node.exe"), str(launcher), "--deepseek-chat", "--settings",
                str(first_file(PROJECT / "models" / "cissia-studio-render.cfg",
                               RELEASE / "presets" / "cissia-studio-render.cfg")),
@@ -591,10 +577,7 @@ def converse(args, command, environment, desktop, finished_agents, microphones, 
 
 
 def choose_character():
-    custom = os.environ.get("WAIFU_CHARACTER_DIRECTORY")
-    local = os.environ.get("LOCALAPPDATA")
-    library = (Path(custom).resolve() if custom else Path(local) / "WaifuAI" / "characters"
-               if local else PROJECT / "build" / "Release" / "characters")
+    library = character_directory()
     entries = []
     for folder in library.iterdir() if library.is_dir() else ():
         if not folder.is_dir() or not re.fullmatch(r"[a-f0-9-]{1,64}", folder.name):

@@ -39,6 +39,8 @@ import sys
 from threading import Event, Lock, Thread
 from time import time
 
+from common import APPROVAL_TITLE, character_directory
+
 PROTOCOL = 1
 DEFAULT_PORT = 8765
 WEBSOCKET_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -53,7 +55,6 @@ POSE_BACKLOG = 2
 SHADER_FILES = ("avatar.vert", "mesh_inputs.glsl", "lighting.frag", "normals.frag", "shadow.frag", "outline.frag",
                 "fullscreen.vert", "screen_inputs.glsl", "ao.frag", "ao_blur.frag", "composite.frag")
 STAGE_DIR = Path(__file__).resolve().parent / "remote_stage"
-APPROVAL_TITLE = "compAInion — Approve desktop action"
 
 PROJECT = Path(__file__).resolve().parents[1]
 VOICE_DIR = PROJECT / "build" / "voice-chat"
@@ -80,13 +81,6 @@ def remote_token(directory=VOICE_DIR, renew=False):
     token = secrets.token_urlsafe(18)
     path.write_text(token + "\n", encoding="utf-8")
     return token
-
-
-def character_directory():
-    custom = os.environ.get("WAIFU_CHARACTER_DIRECTORY")
-    local = os.environ.get("LOCALAPPDATA")
-    return (Path(custom).resolve() if custom else Path(local) / "WaifuAI" / "characters"
-            if local else PROJECT / "build" / "Release" / "characters")
 
 
 def active_character(library=None):

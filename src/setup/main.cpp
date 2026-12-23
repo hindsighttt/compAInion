@@ -7,6 +7,7 @@
 #include "mascot.hpp"
 #include "window.hpp"
 
+#include "files.hpp"
 #include "ui/theme.hpp"
 #include "ui/widgets.hpp"
 
@@ -21,6 +22,7 @@
 
 #include <imgui_internal.h>
 #include <objbase.h>
+#include "wide_text.hpp"
 #include <shellapi.h>
 #include <shobjidl.h>
 #include <wrl/client.h>
@@ -318,7 +320,7 @@ bool App::keyField(ImDrawList* list, float y, std::string_view name, std::string
     if (get.clicked) ShellExecuteW(window_.handle(), L"open", link, nullptr, nullptr, SW_SHOWNORMAL);
 
     const Rect box{left, y + 25.5f, width, 44};
-    const bool filled = field.text[0] != 0, wrong = filled && !plausibleKey(field.text.data());
+    const bool filled = field.text[0] != 0, wrong = filled && !waifu::plausibleKey(field.text.data());
     static Id active = 0;
     const float lit = tween(id(key, "lit"), active == key ? 1.0f : 0.0f, 0.18f, cssEase);
     fill(list, box, lerp(theme.controlRest, theme.controlHover, lit), 14);
@@ -817,7 +819,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     } catch (const std::exception& error) {
         problem = error.what();
     }
-    if (!problem.empty() && !std::wcsstr(GetCommandLineW(), L"--silent")) MessageBoxW(nullptr, setup::wide(problem).c_str(), L"compAInion Setup", MB_OK | MB_ICONERROR);
+    if (!problem.empty() && !std::wcsstr(GetCommandLineW(), L"--silent")) MessageBoxW(nullptr, waifu::wide(problem).c_str(), L"compAInion Setup", MB_OK | MB_ICONERROR);
     if (SUCCEEDED(com)) CoUninitialize();
     return code;
 }

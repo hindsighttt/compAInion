@@ -15,13 +15,12 @@ constexpr float colorFade = 0.18f; // The site's color transitions.
 Color between(Id key, std::string_view what, Color rest, Color other, bool on, float seconds = colorFade) {
     return lerp(rest, other, tween(id(key, what), on ? 1.0f : 0.0f, seconds, seconds == colorFade ? cssEase : swift));
 }
-// Pressing something makes it a little smaller.
 struct Press {
     Group group;
     Rect box;
     float amount;
     Press(Id key, const Rect& r, bool held)
-        : group(ImGui::GetWindowDrawList()), box(r), amount(1 - 0.05f * tween(id(key, "press"), held ? 1.0f : 0.0f, colorFade)) {}
+        : group(ImGui::GetWindowDrawList()), box(r), amount(pressScale(key, held)) {}
     ~Press() { group.end(amount, {box.cx(), box.cy()}, {}, 1); }
 };
 struct Dimmed {
@@ -41,6 +40,8 @@ std::optional<Result> takeResult(Id key) {
 }
 
 } // namespace
+
+float pressScale(Id key, bool held) { return 1 - 0.05f * tween(id(key, "press"), held ? 1.0f : 0.0f, colorFade); }
 
 std::string number(const char* format, double value) {
     char out[64];

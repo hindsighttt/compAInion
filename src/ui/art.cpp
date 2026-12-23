@@ -1,4 +1,5 @@
 #include "kit.hpp"
+#include "files.hpp"
 
 #include <glad/gl.h>
 #include <stb_image.h>
@@ -12,12 +13,9 @@
 // Studio's pictures and gradients, as OpenGL textures.
 namespace ui {
 
-namespace {
-std::vector<char> readFile(const std::filesystem::path& path) {
-    std::ifstream in(path, std::ios::binary);
-    return {std::istreambuf_iterator<char>(in), {}};
-}
+using waifu::readFile;
 
+namespace {
 struct Pixels {
     std::unique_ptr<unsigned char, decltype(&stbi_image_free)> data{nullptr, stbi_image_free};
     int w = 0, h = 0;

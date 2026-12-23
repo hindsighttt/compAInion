@@ -1,6 +1,7 @@
 // Motion: her animations, which of them she uses, and the timeline.
 
 #include "app.hpp"
+#include "files.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -9,6 +10,7 @@
 namespace studio {
 
 using namespace ui;
+using waifu::lower;
 
 namespace {
 constexpr float frameRate = 30;
@@ -24,11 +26,6 @@ const Known* find(std::string_view name) {
     for (const auto& k : known)
         if (name.ends_with(k.name)) return &k;
     return nullptr;
-}
-std::string lower(std::string_view text) {
-    std::string out(text);
-    std::ranges::transform(out, out.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return out;
 }
 std::string_view kindOf(std::string_view name) {
     if (const auto* k = find(name)) return k->kind;
@@ -146,7 +143,7 @@ void clips(const Avatar& avatar, const AnimationRoles* roles, bool open) {
             textIn(p.list, {end, r.cy() - 10.25f, w, 20.5f}, role, badge, theme.dim, Align::Center);
         }
         textIn(p.list, {r.x + 52, r.y, end - 12 - r.x - 52, 48}, it->second.label, regular13, theme.fg);
-        group.end(1 - 0.05f * tween(id(key, "press"), h.held ? 1.0f : 0.0f, 0.18f), {r.cx(), r.cy()}, {}, alpha);
+        group.end(pressScale(key, h.held), {r.cx(), r.cy()}, {}, alpha);
         if (h.focused) focusRing(r, 16);
         if (h.clicked) {
             if (playing) *app.paused = !*app.paused;
@@ -208,7 +205,7 @@ void timeline(const Avatar& avatar, bool open, bool panels) {
         const Group press(list);
         fill(list, r, theme.a, 16);
         icon(list, paused ? Icon::PlayFill : Icon::PauseFill, r.cx(), r.cy(), 16, theme.onA);
-        press.end(1 - 0.05f * tween(id(key, "press"), h.held ? 1.0f : 0.0f, 0.18f), {r.cx(), r.cy()}, {}, 1);
+        press.end(pressScale(key, h.held), {r.cx(), r.cy()}, {}, 1);
         if (h.focused) focusRing(r, 16);
         if (h.clicked) paused = !paused;
         x += 52;

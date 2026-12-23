@@ -57,6 +57,18 @@ private:
 // Groups of settings that are both in the Settings window and in a workspace.
 void voicePlayback(Settings& s);
 void voiceModel(Settings& s);
+// Runs the action. When it fails, says why in the status line and returns false.
+template<class Action>
+bool attempt(waifu::TuningPanel& t, Action&& action) {
+    try {
+        action();
+        return true;
+    } catch (const std::exception& error) {
+        t.reportStatus(error.what());
+        return false;
+    }
+}
+
 void herVoice(Settings& s);
 void voiceTiming(Settings& s);
 void expression(Settings& s);

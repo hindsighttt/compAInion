@@ -14,6 +14,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include "wide_text.hpp"
 #include <bcrypt.h>
 #include <compressapi.h>
 
@@ -125,11 +126,6 @@ std::vector<unsigned char> sha256(const void* data, std::size_t size) {
     return hash;
 }
 
-std::wstring wide(std::string_view text) {
-    std::wstring out(static_cast<std::size_t>(MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0)), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), static_cast<int>(out.size()));
-    return out;
-}
 std::string utf8(std::wstring_view text) {
     std::string out(static_cast<std::size_t>(WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr)), '\0');
     WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), static_cast<int>(out.size()), nullptr, nullptr);
@@ -137,7 +133,7 @@ std::string utf8(std::wstring_view text) {
 }
 fs::path under(const fs::path& folder, std::string_view relative) {
     if (!safe(relative)) throw Failure(Failure::Kind::Damaged);
-    auto path = folder / wide(relative);
+    auto path = folder / waifu::wide(relative);
     path.make_preferred();
     return path;
 }

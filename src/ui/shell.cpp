@@ -163,8 +163,7 @@ void StudioUi::resetLayout(TuningPanel& t) {
     toast("Layout reset");
 }
 void StudioUi::openFolder(TuningPanel& t) {
-    if (capturing() || t.voiceDirectory_.empty()) return;
-    ShellExecuteW(nullptr, L"open", t.voiceDirectory_.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (!t.voiceDirectory_.empty()) openWithWindows(t.voiceDirectory_.c_str());
 }
 void StudioUi::saveVoice(TuningPanel& t) {
     if (!t.frame_.voice) return;
@@ -351,7 +350,7 @@ void StudioUi::topBar(TuningPanel& t) {
             const float back = tween(id(menu, "h"), h.hovered ? 1.0f : 0.0f, 0.18f, cssEase);
             fill(list, logo, theme.controlRest.fade(back), 12);
             icon(list, Icon::Logo, logo.cx(), logo.cy(), 24, theme.a);
-            press.end(1 - 0.05f * tween(id(menu, "press"), h.held ? 1.0f : 0.0f, 0.18f), {logo.cx(), logo.cy()}, {}, 1);
+            press.end(pressScale(menu, h.held), {logo.cx(), logo.cy()}, {}, 1);
             if (h.focused) focusRing(logo, 12);
         }
         anchorPopover(menu, logo);
@@ -386,7 +385,7 @@ void StudioUi::topBar(TuningPanel& t) {
             textIn(list, {person.x + 40, person.y, nameWidth + 1, 36}, name, medium13, theme.fg);
             if (changed) circle(list, person.x + 40 + nameWidth + 13, person.cy(), 3, theme.a);
             icon(list, Icon::ChevronDown, person.r() - 16, person.cy(), 16, theme.dim);
-            press.end(1 - 0.05f * tween(id(people, "press"), ph.held ? 1.0f : 0.0f, 0.18f), {person.cx(), person.cy()}, {}, 1);
+            press.end(pressScale(people, ph.held), {person.cx(), person.cy()}, {}, 1);
             if (ph.focused) focusRing(person, 12);
         }
         anchorPopover(people, person);
@@ -477,7 +476,7 @@ void StudioUi::topBar(TuningPanel& t) {
             const int from = list->VtxBuffer.Size;
             icon(list, glyph, r.cx(), r.cy(), size, lerp(theme.dim, closes ? rgb(0xffffff) : theme.fg, on));
             if (mirrored) for (int i = from; i < list->VtxBuffer.Size; ++i) list->VtxBuffer[i].pos.x = 2 * r.cx() - list->VtxBuffer[i].pos.x;
-            press.end(1 - 0.05f * tween(id(key, "press"), h.held ? 1.0f : 0.0f, 0.18f), {r.cx(), r.cy()}, {}, 1);
+            press.end(pressScale(key, h.held), {r.cx(), r.cy()}, {}, 1);
             if (h.focused) focusRing(r, 12);
             return h.clicked;
         };

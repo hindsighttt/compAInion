@@ -1,0 +1,37 @@
+"""What several of the voice chat's programs share: replacing files, and where things are."""
+
+import os
+from pathlib import Path
+from time import sleep
+
+PROJECT = Path(__file__).resolve().parents[1]
+# Also finds the dialog's window, to close it once the phone has answered.
+APPROVAL_TITLE = "compAInion — Approve desktop action"
+
+
+def replace_file(path, content, *, attempts=1, delay=0.005):
+    """Write next to the file, then swap it in, so nobody reads half a file.
+
+    Windows can't swap a file that another program has open. Give attempts when one reads it often."""
+    path = Path(path)
+    staging = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    if isinstance(content, bytes):
+        staging.write_bytes(content)
+    else:
+        staging.write_text(content, encoding="utf-8")
+    for left in reversed(range(attempts)):
+        try:
+            staging.replace(path)
+            return
+        except PermissionError:
+            if not left:
+                raise
+            sleep(delay)
+
+
+def character_directory():
+    """The folder with everyone's saved characters, as main.cpp finds it."""
+    custom = os.environ.get("WAIFU_CHARACTER_DIRECTORY")
+    local = os.environ.get("LOCALAPPDATA")
+    return (Path(custom).resolve() if custom else Path(local) / "WaifuAI" / "characters"
+            if local else PROJECT / "build" / "Release" / "characters")

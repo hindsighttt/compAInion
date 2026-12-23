@@ -1,4 +1,5 @@
 #include "character_profile.hpp"
+#include "files.hpp"
 
 #include <imgui_internal.h>
 
@@ -30,25 +31,10 @@ std::string newId() {
 }
 
 void writeFile(const fs::path& file, const auto& write) {
-    auto staging = file;
-    staging += ".tmp-" + newId();
-    try {
-        std::ofstream out(staging, std::ios::binary);
+    replaceFile(file, "Could not save character data.", [&](auto& out) {
         out.imbue(std::locale::classic());
         write(out);
-        out.close();
-        if (!out) throw std::runtime_error("Could not save character data.");
-        fs::rename(staging, file);
-    } catch (...) {
-        std::error_code ignored;
-        fs::remove(staging, ignored);
-        throw;
-    }
-}
-
-std::string pathText(const fs::path& path) {
-    const auto text = path.u8string();
-    return {text.begin(), text.end()};
+    }, std::ios::binary);
 }
 
 CharacterEntry readEntry(std::istream& in, std::string_view id, std::string& version) {
@@ -85,7 +71,7 @@ CharacterVoice readVoice(std::istream& in) {
 }
 
 bool isHeadshot(const fs::path& file) {
-    return file.extension() == ".png" && pathText(file.filename()).starts_with("headshot-");
+    return file.extension() == ".png" && utf8(file.filename()).starts_with("headshot-");
 }
 
 } // namespace
@@ -132,7 +118,7 @@ std::vector<CharacterEntry> CharacterLibrary::entries() const {
     std::vector<CharacterEntry> result;
     if (!fs::exists(directory_)) return result;
     for (const auto& item : fs::directory_iterator(directory_)) {
-        const auto id = pathText(item.path().filename());
+        const auto id = utf8(item.path().filename());
         if (!validId(id) || !item.is_directory()) continue;
         std::ifstream in(item.path() / "profile.cfg", std::ios::binary);
         if (in) {
@@ -240,7 +226,7 @@ CharacterEntry CharacterLibrary::create(CharacterProfile profile, std::string na
 void CharacterLibrary::save(const CharacterProfile& profile) const {
     if (!validId(profile.entry.id)) throw std::runtime_error("Invalid character preset ID.");
     writeFile(directory_ / profile.entry.id / "profile.cfg", [&](auto& out) {
-        out << "waifu-character-2\n" << std::quoted(profile.entry.name) << '\n' << std::quoted(pathText(profile.model))
+        out << "waifu-character-2\n" << std::quoted(profile.entry.name) << '\n' << std::quoted(utf8(profile.model))
             << '\n' << std::quoted(profile.clip) << '\n' << std::quoted(profile.idle) << '\n'
             << std::quoted(profile.thinking) << '\n' << std::setprecision(std::numeric_limits<float>::max_digits10)
             << profile.time << ' ' << profile.paused << ' ' << profile.looping << ' ' << profile.renderView
@@ -261,7 +247,7 @@ fs::path CharacterLibrary::headshotPath(const CharacterProfile& profile) const {
     std::ostringstream shape;
     shape.imbue(std::locale::classic());
     // The first number counts changes to how headshots are drawn.
-    shape << "1\n" << pathText(profile.model) << '\n' << fs::file_size(profile.model, ignored) << '\n'
+    shape << "1\n" << utf8(profile.model) << '\n' << fs::file_size(profile.model, ignored) << '\n'
           << fs::last_write_time(profile.model, ignored).time_since_epoch().count() << '\n' << profile.idle << '\n';
     auto look = profile.rendering;
     look.vsync = true; // Shared by everyone and invisible.

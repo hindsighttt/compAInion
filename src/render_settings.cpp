@@ -1,4 +1,5 @@
 #include "render_settings.hpp"
+#include "files.hpp"
 #include "render_settings_fields.hpp"
 
 #include <charconv>
@@ -116,22 +117,10 @@ void writeRenderSettings(std::ostream& stream, const RenderSettings& settings) {
 }
 
 void saveRenderSettings(const std::filesystem::path& file, const RenderSettings& settings) {
-    auto temporary = file;
-    temporary += ".tmp-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())
-                + "-" + std::to_string(std::random_device{}());
-    try {
-        std::ofstream stream(temporary);
-        if (!stream) throw std::runtime_error("Could not write rendering settings");
-        stream.imbue(std::locale::classic());
-        writeRenderSettings(stream, settings);
-        stream.close();
-        if (!stream) throw std::runtime_error("Could not finish writing rendering settings");
-        std::filesystem::rename(temporary, file);
-    } catch (...) {
-        std::error_code ignored;
-        std::filesystem::remove(temporary, ignored);
-        throw;
-    }
+    replaceFile(file, "Could not write rendering settings", [&](auto& out) {
+        out.imbue(std::locale::classic());
+        writeRenderSettings(out, settings);
+    });
 }
 
 } // namespace waifu

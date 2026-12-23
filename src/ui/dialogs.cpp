@@ -2,6 +2,7 @@
 
 #include "capture.hpp"
 #include "modal.hpp"
+#include "files.hpp"
 
 #include <imgui_internal.h>
 
@@ -16,11 +17,6 @@ using ui::Face;
 using ui::Type;
 
 namespace {
-std::string lower(std::string_view text) {
-    std::string out(text);
-    for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return out;
-}
 struct Command {
     std::string name, kind, words;
     std::function<void()> run;

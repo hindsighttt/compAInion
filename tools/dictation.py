@@ -4,15 +4,15 @@ The app writes the control files; only flags go back, and words the user correct
 The dictated text stays in this process and is never logged.
 """
 
-import os
 from pathlib import Path
 from queue import Queue
 import sys
 from threading import Event, Lock, Thread
-from time import monotonic, sleep
+from time import monotonic
 
 import numpy as np
 
+from common import replace_file
 from correction_watch import CorrectionWatch
 from dictation_words import DictationWords
 from live_transcript import latest_samples
@@ -156,18 +156,9 @@ class Dictation:
         return int(fields[0]) if len(fields) == 1 and fields[0].isdecimal() else None
 
     def _set_available(self, available):
-        path = self.directory / "dictation-available.txt"
-        staging = path.with_name(f"{path.stem}-{os.getpid()}.tmp")
         try:
-            staging.write_text(f"{int(available)}\n", encoding="ascii")
-            for attempt in range(10):
-                try:
-                    staging.replace(path)
-                    return
-                except PermissionError:  # The app is reading it.
-                    if attempt == 9:
-                        raise
-                    sleep(0.005)
+            # The app may be reading it.
+            replace_file(self.directory / "dictation-available.txt", f"{int(available)}\n", attempts=10)
         except OSError as error:
             print(f"Could not update the dictation menu: {error}", file=sys.stderr, flush=True)
 

@@ -4,9 +4,10 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
-import { delimiter, dirname, extname, join, isAbsolute } from "node:path";
+import { readFile } from "node:fs/promises";
+import { delimiter, extname, join, isAbsolute } from "node:path";
 import { createInterface } from "node:readline";
+import { writeAtomic } from "./shared_files.mjs";
 
 const protocolVersion = "2025-06-18";
 const startTimeoutMs = 45000;
@@ -254,18 +255,6 @@ export const mcpManagementTools = [
 ];
 
 // ---------- The manager ----------
-
-async function writeAtomic(path, content) {
-    await mkdir(dirname(path), { recursive: true });
-    const temporary = `${path}.${process.pid}.tmp`;
-    await writeFile(temporary, content, "utf8");
-    try {
-        await rename(temporary, path);
-    } catch (error) {
-        await unlink(temporary).catch(() => {});
-        throw error;
-    }
-}
 
 const clean = value => String(value ?? "").replace(/[\t\r\n]+/g, " ").slice(0, 160);
 

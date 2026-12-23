@@ -280,7 +280,7 @@ void StudioUi::look(TuningPanel& t, bool open) {
         gradientBall(p.list, cx, cy, radius, presets[i].colors);
         if (lit > 0) outline(p.list, {cx - radius, cy - radius, radius * 2, radius * 2}, theme.a.fade(lit), radius, 2, 3);
         textIn(p.list, {r.x - 10, r.y + 56, r.w + 20, 16}, presets[i].name, regular12, lerp(theme.dim, theme.fg, tween(id(key, "name"), on ? 1.0f : 0.0f, 0.18f, cssEase)), Align::Center);
-        press.end(1 - 0.05f * tween(id(key, "press"), h.held ? 1.0f : 0.0f, 0.18f), {r.cx(), r.cy()}, {}, 1);
+        press.end(pressScale(key, h.held), {r.cx(), r.cy()}, {}, 1);
         if (h.focused) focusRing(r, 12);
         if (i == 1 || i == 2) tip(h, key, r, lookPresetNames[i]);
         if (h.clicked) presets[i].apply();

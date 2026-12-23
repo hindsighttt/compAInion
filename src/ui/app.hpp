@@ -45,7 +45,6 @@ struct App {
     double startedAt = 0;
     bool uncovered = false, opened = false; // The opening animation: the cover started to open, and it's gone.
     float loading = -1; // A capture script can hold the loading picture here.
-    double loadedAt = 0;  // When she was ready.
     bool quit = false;      // The person confirmed it.
     std::string spotlight;  // A setting to point out, by its key.
     std::string spotlightGroup; // The card it is on, which opens for it.
@@ -72,6 +71,7 @@ struct App {
 extern App app;
 extern float forcedScale; // For pictures: the window's scale, whatever the monitor's is.
 
+void openWithWindows(const wchar_t* target); // Opens a file, folder or web page in its own app. Scripts open nothing.
 void toast(std::string text, Notice notice = Notice::Plain, std::function<void()> undo = {});
 std::vector<float> fingerprint(const waifu::RenderSettings& settings);
 bool lookChanged(const waifu::RenderSettings& settings);

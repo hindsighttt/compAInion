@@ -2,6 +2,7 @@
 
 #include "settings_rows.hpp"
 #include "capture.hpp"
+#include "files.hpp"
 
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
@@ -18,24 +19,16 @@ namespace studio {
 
 using namespace ui;
 using waifu::StudioUi;
+using waifu::lower;
 
 namespace {
-std::string lower(std::string_view text) {
-    std::string out(text);
-    std::ranges::transform(out, out.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return out;
-}
 constexpr Type help12{Face::Regular, 12, 19.5f};
 
-template<class Action>
-void attempt(waifu::TuningPanel& t, Action&& action) {
-    try {
-        action();
-    } catch (const std::exception& error) {
-        t.reportStatus(error.what());
-    }
-}
 } // namespace
+
+void openWithWindows(const wchar_t* target) {
+    if (!capturing()) ShellExecuteW(nullptr, L"open", target, nullptr, nullptr, SW_SHOWNORMAL);
+}
 
 // ----- The list ----------------------------------------------------------------------------------
 void Settings::section(std::string_view title, std::string_view help, bool* toggle, bool* toggled, bool startsOpen) {
@@ -188,9 +181,6 @@ bool confirmIcon(const std::string& name, float right, float cy, std::string_vie
 }
 
 std::string plural(int count, std::string_view word) { return std::to_string(count) + " " + std::string(word) + (count == 1 ? "" : "s"); }
-void openPath(const std::filesystem::path& path) {
-    if (!capturing()) ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-}
 } // namespace
 
 bool confirmDelete(const std::string& name, float right, float cy, std::string_view label, std::string_view word) {
@@ -440,7 +430,7 @@ void servers(Settings& s) {
                 const auto path = voice->mcpConfigPath();
                 std::filesystem::create_directories(path.parent_path());
                 if (!std::filesystem::exists(path)) std::ofstream(path) << "{\n  \"mcpServers\": {}\n}\n";
-                openPath(path);
+                openWithWindows(path.c_str());
             });
     });
 }

@@ -38,10 +38,6 @@ struct Rect {
     [[nodiscard]] Rect grow(float d) const { return {x - d, y - d, w + 2 * d, h + 2 * d}; }
     [[nodiscard]] Rect inset(float dx, float dy) const { return {x + dx, y + dy, w - 2 * dx, h - 2 * dy}; }
     [[nodiscard]] bool contains(ImVec2 p) const { return p.x >= x && p.x < x + w && p.y >= y && p.y < y + h; }
-    // Takes a strip off one side and returns it.
-    Rect left(float width, float gap = 0) { Rect s{x, y, width, h}; x += width + gap; w -= width + gap; return s; }
-    Rect right(float width, float gap = 0) { Rect s{x + w - width, y, width, h}; w -= width + gap; return s; }
-    Rect top(float height, float gap = 0) { Rect s{x, y, w, height}; y += height + gap; h -= height + gap; return s; }
     [[nodiscard]] Rect middle(float height) const { return {x, y + (h - height) * 0.5f, w, height}; }
 };
 
@@ -98,7 +94,6 @@ float paragraph(ImDrawList* list, float x, float y, float width, std::string_vie
                 Align align = Align::Left);
 void icon(ImDrawList* list, Icon icon, float cx, float cy, float size, Color color);
 ImFont* inputFont(float size); // For ImGui text fields: 13 or 14, and 0 for the relaxed multi-line one.
-std::string upper(std::string_view text);
 
 // ----- Shapes ------------------------------------------------------------------------------------
 void fill(ImDrawList* list, const Rect& r, Color color, float radius = 0, ImDrawFlags corners = 0);
@@ -151,7 +146,6 @@ struct Shown { bool draw, leaving; float amount; };
 Shown presence(Id id, bool on, float leaveSeconds = 0.2f, float stiffness = 260, float damping = 30, bool startShown = false);
 float motionNow(Id id);                       // Where it was in the last frame.
 void resetMotion(Id id);                      // The next call starts afresh.
-bool moving();                                // Something is still on its way.
 double now();
 float dt();
 extern bool still;                            // Pictures for comparison: everything is where it ends up.

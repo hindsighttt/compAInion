@@ -14,6 +14,8 @@ import zlib
 
 import numpy as np
 
+from common import replace_file
+
 user32 = ctypes.windll.user32
 gdi32 = ctypes.windll.gdi32
 kernel32 = ctypes.windll.kernel32
@@ -328,9 +330,7 @@ class ScreenTools:
         hide_id = time.time_ns()
 
         def send(identifier, mode):
-            staging = request.with_suffix(".tmp")
-            staging.write_text(f"{identifier} {mode}\n", encoding="ascii")
-            staging.replace(request)
+            replace_file(request, f"{identifier} {mode}\n")
 
         send(hide_id, "hide")
         try:

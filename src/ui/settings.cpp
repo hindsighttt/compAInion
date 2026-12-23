@@ -7,8 +7,12 @@
 #include "settings_rows.hpp"
 
 #include "avatar.hpp"
+#include "files.hpp"
 #include "render_settings.hpp"
 #include "renderer.hpp"
+#ifdef _WIN32
+#include "startup_entry.hpp"
+#endif
 
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
@@ -64,10 +68,6 @@ constexpr std::array<KeyInfo, 4> keyInfo{{
     {"Tavily", "tavily.key", "TAVILY_API_KEY", "Used for web search when set.", L"https://app.tavily.com/home", false},
     {"Brave Search", "brave.key", "BRAVE_SEARCH_API_KEY", "Used for web search when Tavily isn't set.", L"https://api-dashboard.search.brave.com/app/keys", false}}};
 
-void openExternal(const wchar_t* target) {
-    if (!capturing()) ShellExecuteW(nullptr, L"open", target, nullptr, nullptr, SW_SHOWNORMAL);
-}
-
 std::string readKeyFile(const std::filesystem::path& path) {
     std::ifstream in(path, std::ios::binary);
     std::string text{std::istreambuf_iterator<char>(in), {}};
@@ -75,37 +75,9 @@ std::string readKeyFile(const std::filesystem::path& path) {
     return trimmed(text);
 }
 
-// Keys are single tokens of visible ASCII. Anything else is a paste mistake, such as a whole sentence or two keys.
-bool plausibleKey(std::string_view key) {
-    return key.size() >= 8 && std::ranges::all_of(key, [](unsigned char ch) { return ch > ' ' && ch < 127; });
-}
-
 void writeSmallFile(const std::filesystem::path& path, std::string_view text) {
     std::filesystem::create_directories(path.parent_path());
-    auto staging = path;
-    staging += ".tmp";
-    try {
-        std::ofstream out(staging, std::ios::binary);
-        out << text << '\n';
-        out.close();
-        if (!out) throw std::runtime_error("Could not save " + path.filename().string());
-        std::filesystem::rename(staging, path);
-    } catch (...) {
-        std::error_code ignored;
-        std::filesystem::remove(staging, ignored);
-        throw;
-    }
-}
-
-template<class Action>
-bool attempt(TuningPanel& t, Action&& action) {
-    try {
-        action();
-        return true;
-    } catch (const std::exception& error) {
-        t.reportStatus(error.what());
-        return false;
-    }
+    replaceFile(path, ("Could not save " + path.filename().string()).c_str(), [&](auto& out) { out << text << '\n'; }, std::ios::binary);
 }
 
 // The fields of the desktop settings that this window edits. The rest belong to the Desktop workspace.
@@ -236,7 +208,7 @@ struct SettingsUi::Pages {
             fill(c.list, {mini.x + 6, mini.y + 38, 28, 12}, toColor(themes[i].accent), 6);
             outline(c.list, r, lerp(lerp(theme.line, theme.controlHover, tween(id(key, "h"), h.hovered ? 1.0f : 0.0f, 0.15f, swift)), theme.a, tween(id(key, "on"), on ? 1.0f : 0.0f, 0.15f, swift)), 16, 2, 0);
             text(c.list, r.x, r.b() + 8, themePresetNames[i], medium13, theme.fg);
-            press.end(1 - 0.05f * tween(id(key, "press"), h.held ? 1.0f : 0.0f, 0.18f), {r.cx(), r.cy()}, {}, 1);
+            press.end(pressScale(key, h.held), {r.cx(), r.cy()}, {}, 1);
             if (h.focused) focusRing(r.grow(2), 18);
             if (h.clicked && !on) {
                 t.theme_ = themes[i];
@@ -495,7 +467,7 @@ struct SettingsUi::Pages {
                 return std::pair{h.clicked, r.r()};
             };
             const auto [get, after] = link(c.x, "Get a key");
-            if (get) openExternal(info.url);
+            if (get) openWithWindows(info.url);
             if (link(after + 16, key.reveal ? "Hide what I typed" : "Show what I typed").first) key.reveal = !key.reveal;
             if (submit && !draft.empty()) {
                 if (!plausibleKey(draft)) {
@@ -607,7 +579,7 @@ struct SettingsUi::Pages {
         const Renderer& renderer = *t.frame_.renderer;
         s.section("compAInion");
         s.value("Version", std::string(WAIFU_VERSION) + " (new design)");
-        if (s.button("Project page", "Guides, releases and source.", "Open GitHub")) openExternal(L"https://github.com/hindsighttt/compAInion");
+        if (s.button("Project page", "Guides, releases and source.", "Open GitHub")) openWithWindows(L"https://github.com/hindsighttt/compAInion");
         s.section("Graphics");
         if (s.row("Frame time")) {
             Column& c = s.at();

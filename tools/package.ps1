@@ -42,7 +42,7 @@ function Find-Cmake {
 $built = [regex]::Match((Get-Content -Raw (Join-Path $project 'CMakeLists.txt')), 'project\([^)]*VERSION\s+([\d.]+)').Groups[1].Value
 if ($built -ne $Version) { throw "CMakeLists.txt says version $built, not $Version." }
 
-# Git ignores these, so a clean checkout lacks them, and without the sample a new install cannot start.
+# Without the sample a new install cannot start.
 foreach ($asset in 'assets/CesiumMan.glb', 'assets/fonts/InterVariable.ttf') {
     if (-not (Test-Path -LiteralPath (Join-Path $project $asset))) { throw "Missing $asset. Copy it in before packaging." }
 }
@@ -74,12 +74,12 @@ if ($LASTEXITCODE -ge 8) { throw 'Copying the build output failed.' }
 $tools = New-Item -ItemType Directory -Force (Join-Path $stage 'tools')
 # Only files in Git: the folder may also hold scripts for a character that is still being made.
 git -C $project ls-files -- 'tools/*' | Where-Object { $_ -notmatch '^tools/.*/' } | ForEach-Object { Get-Item -LiteralPath (Join-Path $project $_) } |
-    Where-Object { $_.Extension -in '.py', '.mjs', '.txt' -and $_.Name -notmatch '^(test_|setup_harness|apply_|import_|make_|patch_|merge-|zzz_)' } |
+    Where-Object { $_.Extension -in '.py', '.mjs', '.txt' -and $_.Name -notmatch '^(test_|run_tests|setup_harness|apply_|import_|make_|patch_|merge-|zzz_)' } |
     Copy-Item -Destination $tools
 # The phone bridge serves the stage and shader sources from the install folder.
 Copy-Item (Join-Path $project 'tools/remote_stage') $tools -Recurse
 Copy-Item (Join-Path $project 'shaders') $stage -Recurse
-# play_lipsync.mjs imports desktop_agent.mjs and mcp_client.mjs from its own folder (build\Release) as well.
+# play_lipsync.mjs imports desktop_agent.mjs, mcp_client.mjs and shared_files.mjs from its own folder (build\Release) as well.
 # voice_chat.py reads the prompts from the install root; the viewer's copies stay in build\Release.
 foreach ($file in 'cissia-system-prompt.txt', 'cissia-operating-prompt.txt') {
     Copy-Item (Join-Path $project $file) $stage

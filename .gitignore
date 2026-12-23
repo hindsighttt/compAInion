@@ -21,6 +21,9 @@ CMakeUserPresets.json
 !/assets/fonts/Geist-*.ttf
 !/assets/fonts/Icons.ttf
 !/assets/fonts/InstrumentSerif-Italic.ttf
+# The app needs these two, and their licenses allow sharing them.
+!/assets/fonts/InterVariable.ttf
+!/assets/CesiumMan.glb
 *.otf
 
 # A placeholder portrait of a character that isn't ours to share

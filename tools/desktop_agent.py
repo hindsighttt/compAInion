@@ -15,6 +15,7 @@ from threading import Event, Thread
 from time import time
 from uuid import uuid4
 
+from common import APPROVAL_TITLE, replace_file
 from coding_delegates import CodingDelegates
 from desktop_process import run_process
 from web_tools import WebTools
@@ -44,7 +45,7 @@ def windows_approval(summary, cancelled):
         # Yes/No, default No, foreground, topmost so it also works in Live mode.
         try:
             accepted = ctypes.windll.user32.MessageBoxW(
-                None, summary, "compAInion — Approve desktop action", 0x00040000 | 0x00010000 | 0x00000100 | 0x00000024
+                None, summary, APPROVAL_TITLE, 0x00040000 | 0x00010000 | 0x00000100 | 0x00000024
             ) == 6
         finally:
             ready.set()
@@ -528,9 +529,7 @@ try {{
         content = read_clipboard()
         png = content.pop("png", None)
         if png is not None:
-            staging = self.clipboard_file.with_suffix(".tmp")
-            staging.write_bytes(png)
-            staging.replace(self.clipboard_file)
+            replace_file(self.clipboard_file, png)
             content["image_file"] = str(self.clipboard_file)
         return content
 
@@ -543,9 +542,7 @@ try {{
         if self.cursor and not window and not self.cursor.excluded_from_capture:
             self.cursor.hide()
         png, details = self.screen.screenshot(window.strip() if window and window.strip() else None)
-        staging = self.screen_file.with_suffix(".tmp")
-        staging.write_bytes(png)
-        staging.replace(self.screen_file)
+        replace_file(self.screen_file, png)
         return {**details, "image_file": str(self.screen_file)}
 
     def clear_pointing_capture(self):

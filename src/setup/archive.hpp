@@ -42,7 +42,6 @@ void unpack(const Archive& archive, const std::filesystem::path& target, const s
 void pack(const std::filesystem::path& program, const std::filesystem::path& folder, const std::string& version, const std::filesystem::path& output);
 
 std::vector<unsigned char> sha256(const void* data, std::size_t size);
-std::wstring wide(std::string_view text);
 std::string utf8(std::wstring_view text);
 std::filesystem::path under(const std::filesystem::path& folder, std::string_view relative);
 

@@ -37,7 +37,6 @@ bool closeApp(const std::filesystem::path& folder); // False when something is s
 void launch(const std::filesystem::path& folder);
 
 struct Keys { std::string deepseek, fish; };
-bool plausibleKey(std::string_view key);
 bool hasKeys(const std::filesystem::path& folder);
 bool hasSpeechModel(const std::filesystem::path& folder);
 void saveKeys(const std::filesystem::path& folder, const Keys& keys);

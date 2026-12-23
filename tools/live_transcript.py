@@ -4,13 +4,13 @@ The recognizers decode a whole recording at once, so a worker thread decodes wha
 again and publishes the text. It is only a preview: the reply uses the normal transcription at the end.
 """
 
-import os
-from pathlib import Path
 import sys
 from threading import Condition, Thread
-from time import monotonic_ns, perf_counter, sleep
+from time import monotonic_ns, perf_counter
 
 import numpy as np
+
+from common import replace_file
 
 RATE = 16000
 INTERVAL = 0.6
@@ -40,20 +40,10 @@ def latest_samples(chunks, total, start):
 
 def transcript_file(path):
     """Returns publish(kind, text), which replaces the file the overlay reads. Kinds: live, final, notice, clear."""
-    path = Path(path)
-    staging = path.with_name(f"{path.stem}-{os.getpid()}.tmp")
-
     def publish(kind, text=""):
         try:
-            staging.write_text(f"{monotonic_ns()} {kind}\n{' '.join(text.split())}\n", encoding="utf-8")
-            for attempt in range(10):
-                try:
-                    staging.replace(path)
-                    return
-                except PermissionError:  # The overlay is reading it.
-                    if attempt == 9:
-                        raise
-                    sleep(0.005)
+            # The overlay may be reading it.
+            replace_file(path, f"{monotonic_ns()} {kind}\n{' '.join(text.split())}\n", attempts=10)
         except OSError as error:
             print(f"Could not publish the live transcript: {error}", file=sys.stderr)
 

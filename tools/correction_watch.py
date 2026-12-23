@@ -5,12 +5,12 @@ only added to the user's words when they say yes to the question the app shows.
 """
 
 import json
-import os
 from pathlib import Path
 import sys
 from threading import Condition, Thread
-from time import monotonic, monotonic_ns, sleep, time
+from time import monotonic, monotonic_ns, time
 
+from common import replace_file
 from dictation_words import find_corrections, pairs
 
 POLL_SECONDS = 0.25
@@ -200,18 +200,6 @@ class CorrectionWatch:
         if ask:
             del times[ask]  # Unanswered, it is asked again after it was corrected as often again.
         kept = [[*pair, when] for pair, when in times.items()][-MAX_REMEMBERED:]
-        self._replace(path, json.dumps(kept, ensure_ascii=False))
+        replace_file(path, json.dumps(kept, ensure_ascii=False), attempts=10)  # The app may be reading it.
         if ask:
-            self._replace(self.directory / "dictation-question.txt", f"{monotonic_ns()}\t{ask[0]}\t{ask[1]}\n")
-
-    def _replace(self, path, content):
-        staging = path.with_name(f"{path.stem}-{os.getpid()}.tmp")
-        staging.write_text(content, encoding="utf-8")
-        for attempt in range(10):
-            try:
-                staging.replace(path)
-                return
-            except PermissionError:  # The app is reading it.
-                if attempt == 9:
-                    raise
-                sleep(0.005)
+            replace_file(self.directory / "dictation-question.txt", f"{monotonic_ns()}\t{ask[0]}\t{ask[1]}\n", attempts=10)

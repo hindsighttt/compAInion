@@ -31,6 +31,8 @@ bool iconButton(Id id, float x, float y, Icon icon, std::string_view label, cons
 inline constexpr float switchWidth = 44, switchHeight = 24;
 bool toggle(Id id, float x, float y, bool& on, std::string_view label);
 
+float pressScale(Id id, bool held); // Pressing something makes it a little smaller.
+
 using Names = std::span<const std::string>;
 float segmentsWidth(Names options);
 bool segments(Id id, const Rect& r, Names options, int& value, bool grow, std::string_view label = {});
@@ -48,7 +50,6 @@ bool slider(Id id, const Rect& r, std::string_view label, int& value, int min, i
 std::string number(const char* format, double value);
 
 bool select(Id id, const Rect& r, Names options, int& value, std::string_view label);
-inline constexpr float colorWidth = 100;
 // The value is gamma encoded, as shown on screen.
 bool colorButton(Id id, float right, float y, Color& value, std::string_view label);
 

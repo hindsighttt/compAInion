@@ -11,6 +11,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include "wide_text.hpp"
 #include <objbase.h>
 #include <restartmanager.h>
 #include <shellapi.h>
@@ -231,7 +232,7 @@ void registerApp(const fs::path& folder, const Archive& archive) {
     wchar_t date[16];
     swprintf_s(date, L"%04u%02u%02u", today.wYear, today.wMonth, today.wDay);
     writeValue(entry, L"DisplayName", appName);
-    writeValue(entry, L"DisplayVersion", wide(archive.version));
+    writeValue(entry, L"DisplayVersion", waifu::wide(archive.version));
     writeValue(entry, L"Publisher", appName);
     writeValue(entry, L"DisplayIcon", programIn(folder).native());
     writeValue(entry, L"InstallLocation", folder.native() + L"\\");
@@ -436,9 +437,6 @@ void launch(const fs::path& folder) {
 }
 
 // ----- Keys ----------------------------------------------------------------------------------------
-bool plausibleKey(std::string_view key) { // The same rule as in Settings.
-    return key.size() >= 8 && std::ranges::all_of(key, [](unsigned char c) { return c > ' ' && c < 127; });
-}
 bool hasKeys(const fs::path& folder) {
     const auto keys = folder / L"build" / L"voice-chat";
     return isFile(keys / L"deepseek.key") || isFile(keys / L"fish.key");

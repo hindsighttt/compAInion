@@ -60,6 +60,10 @@ cmake -S . -B build
 cmake --build build --config Release --parallel
 ```
 
+The personality prompts and Cissia's look aren't in the repository. Without them everything still builds, and the build says what is missing.
+
+Run all tests with `python tools/run_tests.py`. Add a name to run only some, such as `python tools/run_tests.py dictation`, or `--setup` to test the installer too.
+
 | Command | What it does |
 | --- | --- |
 | `.\build\Release\compAInion.exe` | Opens the last-used character in Studio with voice chat |
@@ -461,16 +465,22 @@ The viewer supports skeletal and node animation, morph targets, vertex colors, 3
 
 | Path | Contents |
 | --- | --- |
-| `src/main.cpp` | Window, camera, input, playback clock, Studio/Live switching |
+| `src/main.cpp` | Window, input, playback clock, Studio/Live switching |
+| `src/launch.*`, `src/startup_entry.*` | Finding the folders, opening the voice session, and **Start with Windows** |
+| `src/scene.*` | Camera, and drawing her for Studio, Live, Corner Peek and her headshot |
+| `src/self_tests.*`, `tests/`, `tools/run_tests.py` | The checks behind `--smoke-test`, the physics tests, and one command for all tests |
 | `src/avatar.*`, `src/cloth_physics.*` | Model import, animation, hair and cloth simulation |
 | `src/renderer.*`, `shaders/` | OpenGL passes and live-editable GLSL |
 | `src/render_settings*` | Render settings, presets and the field list the UI is built from |
-| `src/tuning_panel.*` | Studio state, voice controls and input handling |
+| `src/tuning_panel.*` | Studio state and input handling |
+| `src/voice_controls.*` | Voice settings, talk shortcuts and status, exchanged with the voice scripts through small files |
 | `src/setup/` | The installer: the window (`window`, `mascot`, `main`), what it does to the PC (`engine`) and the packed files (`archive`, `pack`) |
 | `src/ui/` | The Studio interface: drawing and animation (`kit`), controls (`widgets`), the window around her (`shell`, `stage`), one file per workspace, and settings |
 | `src/background_load.*`, `src/window_frame.*` | Loading behind the opening animation, and the custom title bar |
 | `tools/make_ui_assets.py` | Builds the interface fonts, icons and backdrop |
-| `src/desktop_overlay.*` | Live overlay, Corner Peek, thought bubble, microphone overlay, live transcript |
+| `src/desktop_overlay.*`, `src/desktop_settings.cpp` | Live window, tray icon and shortcuts, and their settings file |
+| `src/overlay_drawing.*`, `src/voice_overlays.cpp` | Corner Peek, card and thought bubble; the microphone overlay, live transcript and dictation question |
+| `src/files.hpp`, `tools/common.py`, `tools/shared_files.mjs` | Helpers shared by the other files, such as replacing a file safely |
 | `src/character_profile.*` | Character save and load |
 | `tools/voice_chat.py`, `tools/speech_to_text.py` | Voice session and local recognizers |
 | `tools/dictation_words.py`, `tools/correction_watch.py` | Dictation words: replacing them, and learning them from corrections |

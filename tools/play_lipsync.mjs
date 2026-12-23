@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { open, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { open, readFile, unlink } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
@@ -11,6 +11,7 @@ import { Training } from "./headaudio/modules/training.mjs";
 import { RECORD_LEN } from "./headaudio/modules/parameters.mjs";
 import { actionToolNames, desktopTools, runDesktopTurn, schedulingToolNames } from "./desktop_agent.mjs";
 import { McpManager, defaultMcpConfigPath, mcpManagementTools } from "./mcp_client.mjs";
+import { writeAtomic } from "./shared_files.mjs";
 
 const fishSampleRate = 44100;
 // Indexes are saved in controls.cfg; keep this order in sync with tuning_panel.cpp and append new models.
@@ -533,9 +534,7 @@ function memoryStore(directory) {
             const memory = await read();
             if (name) memory.preferredName = name;
             else delete memory.preferredName;
-            const staging = `${file}.${process.pid}.tmp`;
-            await writeFile(staging, JSON.stringify(memory, null, 2) + "\n", "utf8");
-            await rename(staging, file);
+            await writeAtomic(file, JSON.stringify(memory, null, 2) + "\n");
             return name ? { saved: true, preferredName: name } : { forgotten: true };
         },
     };
@@ -667,9 +666,7 @@ async function requestAnimation(directory, animations, name) {
     const match = animations.find(animation => animation.name === name);
     if (!match) return { error: "Choose one of the listed animations" };
     const file = join(directory, "animation-request.txt");
-    const staging = `${file}.${process.pid}.tmp`;
-    await writeFile(staging, `${++animationRequestId} ${match.name}\n`, "utf8");
-    await rename(staging, file);
+    await writeAtomic(file, `${++animationRequestId} ${match.name}\n`);
     return { playing: animationLabel(match.name), kind: match.kind };
 }
 

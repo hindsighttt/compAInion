@@ -10,6 +10,7 @@ from threading import Event, RLock, Thread
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from common import replace_file
 from desktop_process import run_process
 
 
@@ -483,10 +484,7 @@ class CodingDelegates:
                   "ok": not error, "exit_code": result["exit_code"], "error": self.redact(str(error))[:4000] if error else None,
                   "report_truncated": result["truncated"] or len(report) > REPORT_LIMIT,
                   "report": report[:REPORT_LIMIT], "resumed_from": resume_run_id}
-        target = self.directory / (run_id + ".json")
-        staging = target.with_suffix(".tmp")
-        staging.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
-        staging.replace(target)
+        replace_file(self.directory / (run_id + ".json"), json.dumps(record, ensure_ascii=False))
         # Built from the record directly: the run is still marked running until the worker exits.
         contents = record["report"]
         chunk = contents[:12000]

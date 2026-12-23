@@ -1,4 +1,5 @@
 #include "avatar.hpp"
+#include "files.hpp"
 #include "cloth_physics.hpp"
 #include "render_settings.hpp"
 
@@ -194,11 +195,6 @@ struct Clip {
     std::vector<Channel> channels;
     bool exactRig = false;
 };
-
-std::string utf8(const std::filesystem::path& path) {
-    const auto text = path.u8string();
-    return {text.begin(), text.end()};
-}
 
 cgltf_result readFile(const cgltf_memory_options*, const cgltf_file_options*, const char* path,
                       cgltf_size* size, void** data) {
@@ -1244,11 +1240,7 @@ glm::vec3 Avatar::groundMotion() const {
     return (glm::vec3(impl_->world[*impl_->followRoot][3]) - impl_->restRootPosition) * glm::vec3(1.0f, 0.0f, 1.0f);
 }
 namespace {
-std::string lowerName(const cgltf_node& node) {
-    std::string name = node.name ? node.name : "";
-    std::ranges::transform(name, name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return name;
-}
+std::string lowerName(const cgltf_node& node) { return lower(node.name ? node.name : ""); }
 } // namespace
 
 std::optional<glm::vec3> Avatar::head() const {

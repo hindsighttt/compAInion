@@ -49,7 +49,7 @@ void StudioUi::character(TuningPanel& t, bool open) {
         }
         outline(p.list, r, theme.a.fade(tween(id(key, "on"), active ? 1.0f : 0.0f, 0.3f, swift)), 24, 2, 3);
         textIn(p.list, {r.x, r.b() + 8, 96, 19.5f}, name, regular13, active ? theme.fg : theme.dim, Align::Center);
-        press.end(1 - 0.05f * tween(id(key, "press"), h.held ? 1.0f : 0.0f, 0.18f), {r.cx(), r.y + 62}, {}, 1);
+        press.end(pressScale(key, h.held), {r.cx(), r.y + 62}, {}, 1);
         if (h.focused) focusRing({r.x - 3, r.y - 3, 102, 102}, 27);
         if (h.clicked && !unnamed) openCharacter(t, t.characters_[i].id);
     }
