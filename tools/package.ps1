@@ -6,7 +6,7 @@
 # Output: build\package\compAInion-Setup-<version>.exe (and the staged folder in build\package\stage).
 # Needs: Visual Studio C++ tools, Python 3 with Jinja2 and pip, internet access, and Inno Setup 6 (winget install JRSoftware.InnoSetup).
 param(
-    [string]$Version = '0.6.0',
+    [string]$Version = '0.7.0',
     [switch]$SkipBuild,        # Reuse build\package\cmake from an earlier run.
     [switch]$IncludeModels     # Also bundle the character models in models\. Only do this for models you may redistribute.
 )

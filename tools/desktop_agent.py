@@ -108,9 +108,7 @@ class DesktopTools:
         self.handlers.update({"schedule_task": self.schedule_task, "list_scheduled_tasks": self.list_scheduled_tasks,
                               "cancel_scheduled_task": self.cancel_scheduled_task,
                               "pause_scheduled_task": self.pause_scheduled_task})
-        # Background control of allowlisted apps: UI Automation and posted messages, never the real cursor.
-        # Off unless the user turns on "Let her use apps in the background"; the allowlist is the list of apps
-        # they picked (background-apps.txt, one program per line). Both are read on every call.
+        # Background input reads the enabled setting and app permissions on every call.
         self.background = None
         self.background_allowed = background_allowed or (lambda: False)
         self.background_apps_file = log.parent / "background-apps.txt"
@@ -164,14 +162,15 @@ class DesktopTools:
         return self.cursor
 
     def background_windows(self, _confirm, _cancel):
-        apps = self.background_input().allowed_apps()
-        if not apps:
+        background = self.background_input()
+        apps = background.allowed_apps()
+        if apps is not None and not apps:
             raise ValueError("No apps are allowed for background control. The user can add apps under "
-                             "\"Let her use apps in the background\" in settings.")
-        from screen_tools import top_windows, window_text, process_name
-        return {"allowed_apps": sorted(apps),
-                "windows": [{"title": window_text(hwnd)[:200], "app": process_name(hwnd)}
-                            for hwnd in top_windows() if process_name(hwnd).lower() in apps]}
+                             "\"Let her use apps in the background\" or enable \"Allow every app\".")
+        from screen_tools import window_text
+        return {"all_apps_allowed": apps is None, "allowed_apps": sorted(apps or ()),
+                "windows": [{"title": window_text(hwnd)[:200], "app": app}
+                            for hwnd, app in background.permitted_windows(apps)]}
 
     def background_look(self, _confirm, _cancel, window):
         return self.background_input().list_controls(window)

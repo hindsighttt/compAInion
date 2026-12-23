@@ -664,13 +664,17 @@ void SettingsUi::permissions(TuningPanel& t) {
         bui::settingToggle({"Files on the whole computer", "Off: only the workspace folder. Coding agents always stay there."}, &on))
         attempt(t.status_, [&] { voice->setFullDiskAccess(on); });
     if (bool on = voice->backgroundControl;
-        bui::settingToggle({"Use apps in the background", "She can read, click and type in the apps you allow, without taking your "
-                                                         "mouse or keyboard."}, &on))
+        bui::settingToggle({"Use apps in the background", "She can read, click and type in permitted app windows while you work."}, &on))
         attempt(t.status_, [&] { voice->setBackgroundControl(on); });
     if (voice->desktopPermissions == 1 && (voice->fullDiskAccess || voice->backgroundControl))
         bui::settingNote("Approvals are automatic, so she uses these without asking. Pages and documents can contain text meant "
                          "to steer her.", theme::warning, Icon::Warning);
     if (!voice->backgroundControl) return;
+
+    if (bool on = voice->backgroundAnyApp;
+        bui::settingToggle({"Allow every app", "She can use any supported app you open. Turn this off to use your saved app list."}, &on))
+        attempt(t.status_, [&] { voice->setBackgroundAnyApp(on); });
+    if (voice->backgroundAnyApp) return;
 
     bui::settingsSection("Allowed apps");
     voice->refreshRunningApps(ImGui::GetTime());

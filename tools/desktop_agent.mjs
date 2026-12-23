@@ -58,7 +58,7 @@ export const desktopTools = [
     tool("pause_scheduled_task", "Pause a scheduled task by ID, or resume it with paused=false.", {
         id: text, paused: { type: "boolean" },
     }, ["id"]),
-    // Background control: works on allowlisted apps only, without moving the user's mouse or taking focus.
+    // Background control uses the user's selected app scope and approval settings.
     tool("background_windows", "List the open windows of the apps the user allowed you to operate in the background. Use this first.", {}),
     tool("background_look", "Read the controls of an allowed window (buttons, text boxes, lists) as numbered items. Ids stay valid until the next background_look.", {
         window: text,

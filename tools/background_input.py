@@ -1,11 +1,10 @@
-"""Let Cissia operate allowlisted apps in the background, without touching the user's mouse or keyboard.
+"""Let Cissia operate permitted apps in the background.
 
 Two ways in, tried in this order:
 1. UI Automation (UIA): read an app's controls and invoke/set/toggle them directly. Needs no focus.
 2. Posted window messages (WM_LBUTTON*, WM_CHAR, WM_KEYDOWN) sent to one window handle only. Fallback.
 
-Nothing here calls SendInput, SetCursorPos or SetForegroundWindow, so the real cursor and the foreground
-window are never touched. Only windows owned by a process on the allowlist can be acted on.
+The user can permit specific apps or every app. Background control must be enabled in either case.
 """
 
 from contextlib import contextmanager
@@ -76,40 +75,54 @@ def guarded_focus(method):
 class BackgroundInput:
     def __init__(self, apps_file, cursor=None, enabled=None):
         self.apps_file = apps_file      # one allowed program per line, e.g. notepad.exe
+        self.any_app_file = apps_file.with_name("background-any-app.txt")
         self.enabled = enabled or (lambda: True)   # the Studio toggle; read on every call
         self.cursor = cursor            # optional AgentCursor; shows where she is acting
         self.snapshot = {}              # control number -> (UIA element, window handle)
 
     # ---- allowlist ----------------------------------------------------------------------------------
     def allowed_apps(self):
+        """Return the allowed process names, or None when every app is allowed."""
         if not self.enabled():
             raise ValueError("Background control is off. The user can turn on \"Let her use apps in the "
-                             "background\" in settings and choose which apps she may use.")
+                             "background\" in settings.")
+        try:
+            if self.any_app_file.read_bytes() in (b"on\n", b"on\r\n"):
+                return None
+        except OSError:
+            pass
         try:
             lines = self.apps_file.read_text(encoding="utf-8").splitlines()
         except OSError:
             return set()
         return {line.strip().lower() for line in lines if line.strip() and not line.startswith("#")}
 
+    @staticmethod
+    def permitted_windows(allowed):
+        for hwnd in top_windows():
+            app = process_name(hwnd)
+            if app and (allowed is None or app.lower() in allowed):
+                yield hwnd, app
+
     def find_window(self, query):
         if not isinstance(query, str) or not query.strip() or len(query) > 200:
             raise ValueError("Name the window by part of its title or app name")
         allowed = self.allowed_apps()
-        if not allowed:
+        if allowed is not None and not allowed:
             raise ValueError("No apps are allowed for background control. The user can add apps under "
-                             "\"Let her use apps in the background\" in settings.")
+                             "\"Let her use apps in the background\" or enable \"Allow every app\".")
         needle = query.strip().lower()
-        for hwnd in top_windows():
-            app = process_name(hwnd).lower()
-            if app in allowed and (needle in window_text(hwnd).lower() or needle in app):
+        for hwnd, app in self.permitted_windows(allowed):
+            if needle in window_text(hwnd).lower() or needle in app.lower():
                 return hwnd
-        raise ValueError(f"No open window of an allowed app matches \"{query.strip()}\". "
-                         f"Allowed apps: {', '.join(sorted(allowed))}.")
+        raise ValueError(f"No open window of a permitted app matches \"{query.strip()}\".")
 
     def require_allowed(self, hwnd):
         # Rechecked on every action: the window could have been replaced since the snapshot.
-        if not user32.IsWindow(hwnd) or process_name(hwnd).lower() not in self.allowed_apps():
-            raise ValueError("That window is gone or its app is not on the allowed list")
+        allowed = self.allowed_apps()
+        app = process_name(hwnd) if user32.IsWindow(hwnd) else ""
+        if not app or (allowed is not None and app.lower() not in allowed):
+            raise ValueError("That window is gone or its app is not permitted")
 
     @contextmanager
     def keep_focus(self):

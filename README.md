@@ -363,6 +363,7 @@ With tools enabled, she can work in her workspace folder:
 By default, file edits show a diff for approval, and commands and launches ask first, in Studio and in Live. Under **Desktop Actions**:
 - **Permissions:** **Ask Each Time** or **Approve Automatically**. This is remembered in `build/voice-chat/desktop-permissions.txt`.
 - **Let her use my whole computer:** lets her file tools accept paths anywhere on the computer, not just the workspace. Approvals still apply and coding agents stay in the workspace.
+- **Use apps in the background** lets her work in the app windows you’ve added under **Allowed apps**. Turn on **Allow every app** to include any supported app you open. Turn it off to use your saved list again. Your approval setting still applies.
 
 Credential files are excluded from her file tools. Every action is logged to `build/voice-chat/desktop-actions.jsonl`.
 

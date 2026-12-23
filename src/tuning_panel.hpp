@@ -103,14 +103,14 @@ struct VoiceControls : CharacterVoice {
     // Off unless turned on; saved to full-disk-access.txt and read by the tools on every call.
     bool fullDiskAccess = false;
     void setFullDiskAccess(bool enabled);
-    // Lets her click, type and scroll in the apps listed below without moving the user's mouse or taking focus.
-    // Off unless turned on; saved to background-control.txt, with the allowed programs (for example notepad.exe)
-    // one per line in background-apps.txt. The tools read both on every call.
+    // Background input is off by default. When enabled, it uses the saved app list or allows any app.
     bool backgroundControl = false;
+    bool backgroundAnyApp = false;
     std::vector<std::string> backgroundApps;
     // Programs that have a visible window right now, for the picker. Refreshed every few seconds.
     std::vector<std::string> runningApps;
     void setBackgroundControl(bool enabled);
+    void setBackgroundAnyApp(bool enabled);
     void setBackgroundApps(std::vector<std::string> apps);
     void refreshRunningApps(double now);
     bool microphoneOverlay = true;

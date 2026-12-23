@@ -1024,10 +1024,21 @@ bool dropdown(const char* id, const char* preview, float width, Icon icon, float
     drawIcon(list, Icon::ChevronDown, {bb.Max.x - px(10), bb.GetCenter().y}, px(10), color(theme::text, 0.8f));
     RenderNavCursor(bb, gid);
     if (!open) return false;
-    // Settings controls sit against the right edge of their window, so wide menus grow to the left.
-    if (settingsStyle) SetNextWindowPos(bb.GetBR() + ImVec2(0, px(2)), ImGuiCond_Always, {1, 0});
-    else SetNextWindowPos(bb.GetBL() + ImVec2(0, px(2)));
-    SetNextWindowSizeConstraints({width, 0}, {FLT_MAX, px(420)});
+    const ImRect extent = GetPopupAllowedExtentRect(GetCurrentWindow());
+    const float gap = px(2);
+    const float above = ImClamp(bb.Min.y - gap, extent.Min.y, extent.Max.y);
+    const float below = ImClamp(bb.Max.y + gap, extent.Min.y, extent.Max.y);
+    const bool opensUp = above - extent.Min.y > extent.Max.y - below;
+    const float availableHeight = opensUp ? above - extent.Min.y : extent.Max.y - below;
+
+    // Keep Settings menus right-aligned with their controls while leaving room for long labels.
+    const float minWidth = ImMin(width, extent.GetWidth());
+    const float x = settingsStyle ? ImClamp(bb.Max.x, extent.Min.x + minWidth, extent.Max.x)
+                                  : ImClamp(bb.Min.x, extent.Min.x, extent.Max.x - minWidth);
+    const float availableWidth = settingsStyle ? x - extent.Min.x : extent.Max.x - x;
+    SetNextWindowPos({x, opensUp ? above : below}, ImGuiCond_Always,
+                     {settingsStyle ? 1.0f : 0.0f, opensUp ? 1.0f : 0.0f});
+    SetNextWindowSizeConstraints({minWidth, 0}, {availableWidth, ImMin(px(420), availableHeight)});
     pushPopupStyle();
     const bool shown = BeginPopupEx(popup, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove |
         ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings);

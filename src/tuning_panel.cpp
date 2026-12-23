@@ -227,6 +227,10 @@ VoiceControls::VoiceControls(const std::filesystem::path& directory, std::filesy
     std::ifstream backgroundMode(directory / "background-control.txt");
     std::string backgroundText;
     backgroundControl = backgroundMode >> backgroundText && backgroundText == "on";
+    std::ifstream backgroundScope(directory / "background-any-app.txt");
+    std::string scopeText;
+    backgroundAnyApp = std::getline(backgroundScope, scopeText) && scopeText == "on" &&
+                       !backgroundScope.eof() && backgroundScope.peek() == std::char_traits<char>::eof();
     std::ifstream backgroundList(directory / "background-apps.txt");
     for (std::string line; std::getline(backgroundList, line);) {
         while (!line.empty() && std::isspace(static_cast<unsigned char>(line.back()))) line.pop_back();
@@ -523,6 +527,13 @@ void VoiceControls::setBackgroundControl(bool enabled) {
         out << (enabled ? "on" : "off") << '\n';
     });
     backgroundControl = enabled;
+}
+
+void VoiceControls::setBackgroundAnyApp(bool enabled) {
+    writeVoiceControl(settingsFile.parent_path() / "background-any-app.txt", [&](auto& out) {
+        out << (enabled ? "on" : "off") << '\n';
+    });
+    backgroundAnyApp = enabled;
 }
 
 void VoiceControls::setBackgroundApps(std::vector<std::string> apps) {

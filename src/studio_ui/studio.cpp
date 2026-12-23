@@ -538,37 +538,41 @@ struct StudioUi {
                 bui::propNote("Her file tools can read and edit files anywhere on this computer.", theme::warning);
             if (bool on = voice->backgroundControl; bui::propCheck("Let her use apps in the background", &on))
                 guarded(t, [&] { voice->setBackgroundControl(on); });
-            bui::hint("She can read, click, type and scroll in the apps listed below while you work in other windows. "
-                      "It never moves your mouse or takes your keyboard, and she can't touch apps not on the list. "
+            bui::hint("She can read, click, type and scroll in permitted app windows while you work. "
                       "Approvals follow Permissions. Takes effect immediately.");
-            if (voice->backgroundControl)
-                bui::propNote("She can operate the apps below. Pages and documents can contain text meant to steer "
-                              "her, so only add apps you are happy for her to use.", theme::warning);
-            const auto allowed = voice->backgroundApps;
-            for (std::size_t i = 0; i < allowed.size(); ++i) {
-                ImGui::PushID(static_cast<int>(i) + 5000);
-                bui::propInfo("Allowed app", allowed[i].c_str());
-                if (bui::propButtons("Remove")) {
+            if (voice->backgroundControl) {
+                if (bool on = voice->backgroundAnyApp; bui::propCheck("Allow every app", &on))
+                    guarded(t, [&] { voice->setBackgroundAnyApp(on); });
+                bui::hint("She can use any supported app you open. Turn this off to use your saved app list.");
+                bui::propNote("Pages and documents can contain text meant to steer her.", theme::warning);
+            }
+            if (voice->backgroundControl && !voice->backgroundAnyApp) {
+                const auto allowed = voice->backgroundApps;
+                for (std::size_t i = 0; i < allowed.size(); ++i) {
+                    ImGui::PushID(static_cast<int>(i) + 5000);
+                    bui::propInfo("Allowed app", allowed[i].c_str());
+                    if (bui::propButtons("Remove")) {
+                        guarded(t, [&] {
+                            auto apps = voice->backgroundApps;
+                            std::erase(apps, allowed[i]);
+                            voice->setBackgroundApps(std::move(apps));
+                        });
+                    }
+                    ImGui::PopID();
+                }
+                if (allowed.empty()) bui::propNote("No apps allowed yet. Open the app, then pick it below.");
+                voice->refreshRunningApps(ImGui::GetTime());
+                std::vector<const char*> choices{"Choose an open app..."};
+                for (const auto& app : voice->runningApps) choices.push_back(app.c_str());
+                int choice = 0;
+                if (bui::propEnum("Add app", &choice, choices.data(), static_cast<int>(choices.size())) && choice > 0) {
+                    const std::string picked = voice->runningApps[static_cast<std::size_t>(choice) - 1];
                     guarded(t, [&] {
                         auto apps = voice->backgroundApps;
-                        std::erase(apps, allowed[i]);
+                        apps.push_back(picked);
                         voice->setBackgroundApps(std::move(apps));
                     });
                 }
-                ImGui::PopID();
-            }
-            if (allowed.empty()) bui::propNote("No apps allowed yet. Open the app, then pick it below.");
-            voice->refreshRunningApps(ImGui::GetTime());
-            std::vector<const char*> choices{"Choose an open app..."};
-            for (const auto& app : voice->runningApps) choices.push_back(app.c_str());
-            int choice = 0;
-            if (bui::propEnum("Add app", &choice, choices.data(), static_cast<int>(choices.size())) && choice > 0) {
-                const std::string picked = voice->runningApps[static_cast<std::size_t>(choice) - 1];
-                guarded(t, [&] {
-                    auto apps = voice->backgroundApps;
-                    apps.push_back(picked);
-                    voice->setBackgroundApps(std::move(apps));
-                });
             }
         }
         bui::endPanel();
