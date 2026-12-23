@@ -17,7 +17,14 @@ CMakeUserPresets.json
 *.fbx
 *.vrm
 *.ttf
+# The interface fonts are small and built by tools/make_ui_assets.py from a private project.
+!/assets/fonts/Geist-*.ttf
+!/assets/fonts/Icons.ttf
+!/assets/fonts/InstrumentSerif-Italic.ttf
 *.otf
+
+# A placeholder portrait of a character that isn't ours to share
+/assets/art/cissia.png
 
 # Secrets / credentials
 *.key

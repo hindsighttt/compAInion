@@ -6,7 +6,7 @@
 # Output: build\package\compAInion-Setup-<version>.exe (and the staged folder in build\package\stage).
 # Needs: Visual Studio C++ tools, Python 3 with Jinja2 and pip, internet access, and Inno Setup 6 (winget install JRSoftware.InnoSetup).
 param(
-    [string]$Version = '0.7.0',
+    [string]$Version = '0.8.0',
     [switch]$SkipBuild,        # Reuse build\package\cmake from an earlier run.
     [switch]$IncludeModels     # Also bundle the character models in models\. Only do this for models you may redistribute.
 )
@@ -68,11 +68,13 @@ if (-not (Test-Path (Join-Path $release 'compAInion.exe'))) { throw "Missing $re
 Step 'Staging files'
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 $app = New-Item -ItemType Directory -Force (Join-Path $stage 'build/Release')
-robocopy $release $app /E /NFL /NDL /NJH /NJS /XF *.lib *.exp *.pdb *.ilk waifu_viewer*.exe *_previous_* /XD CMakeFiles | Out-Null
+# cissia.png is a local placeholder portrait that isn't ours to share.
+robocopy $release $app /E /NFL /NDL /NJH /NJS /XF *.lib *.exp *.pdb *.ilk waifu_viewer*.exe *_previous_* cissia.png /XD CMakeFiles | Out-Null
 if ($LASTEXITCODE -ge 8) { throw 'Copying the build output failed.' }
 $tools = New-Item -ItemType Directory -Force (Join-Path $stage 'tools')
-Get-ChildItem (Join-Path $project 'tools') -File |
-    Where-Object { $_.Extension -in '.py', '.mjs', '.txt' -and $_.Name -notmatch '^(test_|apply_|import_|patch_|merge-|zzz_)' } |
+# Only files in Git: the folder may also hold scripts for a character that is still being made.
+git -C $project ls-files -- 'tools/*' | Where-Object { $_ -notmatch '^tools/.*/' } | ForEach-Object { Get-Item -LiteralPath (Join-Path $project $_) } |
+    Where-Object { $_.Extension -in '.py', '.mjs', '.txt' -and $_.Name -notmatch '^(test_|apply_|import_|make_|patch_|merge-|zzz_)' } |
     Copy-Item -Destination $tools
 # The phone bridge serves the stage and shader sources from the install folder.
 Copy-Item (Join-Path $project 'tools/remote_stage') $tools -Recurse

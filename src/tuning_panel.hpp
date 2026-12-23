@@ -3,7 +3,7 @@
 #include "character_profile.hpp"
 #include "desktop_overlay.hpp"
 #include "dictation_shortcut.hpp"
-#include "studio_ui/bui.hpp"
+#include "ui/theme.hpp"
 
 #include <array>
 #include <cstddef>
@@ -164,8 +164,10 @@ struct VoiceControls : CharacterVoice {
     [[nodiscard]] std::optional<CaptureRequest> takeCaptureRequest() { return std::exchange(captureRequest_, std::nullopt); }
     // Tells the capture side the request was applied, so it can take the picture.
     void acknowledgeCapture(std::uint64_t id) const;
-    // Sends a typed message from Studio's viewport prompt box into the active voice chat session.
+    // Sends a message typed in Studio into the active voice chat session.
     void sendMessage(std::string_view text) const;
+    // Interrupts her reply, as pressing the talk key does.
+    void stopReply();
 
 private:
     void writeDictationWords(std::vector<DictationWord> words);
@@ -190,6 +192,7 @@ private:
     bool publishedCornerManual_ = false;
     bool publishedSystemAudio_ = false;
     bool talkStarted_ = false;
+    double stoppingUntil_ = 0.0;
     std::uint64_t animationRequestId_ = 0;
     std::optional<std::string> animationRequest_;
     std::uint64_t captureRequestId_ = 0;
@@ -231,7 +234,7 @@ void copyPeekControls(const CornerPeekSettings& from, CornerPeekSettings& to);
 enum class SettingsPageId { General, Appearance, Shortcuts, Microphone, Voice, ApiKeys, Behavior, Permissions, Connections,
                             Desktop, About, Count };
 
-// State of the Settings window (studio_ui/settings_panel.cpp).
+// State of the Settings window (ui/settings.cpp).
 struct SettingsWindow {
     bool open = false;
     SettingsPageId page = SettingsPageId::General;
@@ -272,36 +275,26 @@ struct AnimationRoles {
     std::optional<std::size_t> thinking;
 };
 
-struct StudioRect {
-    int x, y, width, height;
-
-    [[nodiscard]] bool contains(double px, double py) const {
-        return px >= x && px < x + width && py >= y && py < y + height;
-    }
-};
-
 class TuningPanel {
 public:
-    explicit TuningPanel(GLFWwindow* window, const std::filesystem::path& layoutFile = {});
+    // Studio's own options are kept in configDirectory. Without one nothing is saved.
+    explicit TuningPanel(GLFWwindow* window, const std::filesystem::path& configDirectory = {});
     ~TuningPanel();
     TuningPanel(const TuningPanel&) = delete;
     TuningPanel& operator=(const TuningPanel&) = delete;
 
-    void beginFrame(bool hasClips);
-    void draw(RenderSettings& settings, RenderView& view, Renderer& renderer, const Avatar& avatar,
-              std::size_t clip, VoiceControls* voice, const std::string& modelName, AnimationRoles* roles = nullptr);
-    void drawPerformanceOverlay();
+    void beginFrame();
+    // What the next drawInterface() shows and edits.
+    void setFrame(RenderSettings& settings, RenderView& view, Renderer& renderer, const Avatar& avatar,
+                  std::size_t clip, VoiceControls* voice, const std::string& modelName, AnimationRoles* roles = nullptr);
     void updateVoiceHotkeys(GLFWwindow* window, VoiceControls& voice, bool live,
                             std::optional<bool> cornerListening = std::nullopt);
-    bool drawPlayback(const Avatar& avatar, std::size_t& clip, float& time, bool& paused, bool& looping);
+    // Builds the whole interface. Returns true when it moved the playback position.
+    bool drawInterface(std::size_t& clip, float& time, bool& paused, bool& looping);
     void render();
-    [[nodiscard]] bool wantsMouse() const;
-    [[nodiscard]] bool wantsKeyboard() const;
     [[nodiscard]] bool shortcutInputBlocked() const;
     [[nodiscard]] bool recordingShortcut() const { return editingShortcut_; }
     bool captureShortcutKey(int key, int action, int modifiers);
-    [[nodiscard]] StudioRect viewport() const { return viewport_; }
-    bool takeFrameRequest() { return std::exchange(frameRequested_, false); }
 
     void setSettingsFile(std::filesystem::path path, bool optional);
     // The saved VSync choice, which isn't part of a character. Empty until it was saved once.
@@ -342,12 +335,11 @@ public:
     void togglePlayback() { playbackVisible_ = !playbackVisible_; }
 
 private:
-    friend struct StudioUi; // The Studio interface (studio_ui/studio.cpp) draws from this state.
-    friend struct SettingsUi; // So does the Settings window (studio_ui/settings_panel.cpp).
+    friend struct StudioUi; // The Studio interface (ui/) draws from this state.
+    friend struct SettingsUi; // So does the Settings window.
     enum class GpuMemoryQuery { Unavailable, Dedicated, TexturePool };
 
     std::string gpuMemoryLine();
-    void rescaleLayout(float ratio);
     void loadTheme();
     void saveTheme();
     // Which optional parts of Studio are shown, kept between launches.
@@ -377,12 +369,7 @@ private:
     bool startWithWindows_ = false;
     std::optional<CornerPreviewRequest> cornerPreviewRequest_;
     unsigned int cornerPreviewTexture_{};
-    unsigned int promptCardTexture_{};
-    int promptCardWidth_{};
-    int promptCardHeight_{};
     std::string cornerPreviewError_;
-    bool cornerPreviewCloseup_{};
-    bool cornerPreviewLight_{};
     // Dragging the thought bubble in the Corner Peek preview: where the drag started, in screen and overlay pixels.
     bool draggingThought_{};
     float thoughtGrabMouseX_{}, thoughtGrabMouseY_{};
@@ -390,7 +377,6 @@ private:
 #endif
     DesktopPresentation desktopPresentation_;
     GLFWwindow* window_;
-    Shortcut shortcutDraft_;
     std::optional<Shortcut> recordedShortcut_;
     std::optional<Shortcut> modifierCandidate_;
     int capturedKey_ = GLFW_KEY_UNKNOWN;
@@ -426,17 +412,10 @@ private:
     bool playbackVisible_ = true;
     std::array<char, 1024> promptDraft_{};
     bool liveRequested_ = false;
-    bool frameRequested_ = false;
-    bool timelineVisible_ = false;
-    StudioRect viewport_{};
-    std::string layoutFilename_;
     std::filesystem::path themeFile_;
-    bui::ThemeSettings theme_;
-    bui::ThemeSettings customTheme_; // Kept while another preset is selected.
+    ui::ThemeSettings theme_;
+    ui::ThemeSettings customTheme_; // Kept while another preset is selected.
     float uiScale_ = 0.0f;
-    int selectedSection_ = -1;
-    int activeSection_ = -1;
-    float sectionOpacity_ = 0.0f;
 
     // Studio interface state.
     struct UiFrame {
@@ -449,13 +428,7 @@ private:
         const std::string* modelName = nullptr;
         AnimationRoles* roles = nullptr;
     } frame_;
-    int workspace_ = 0;
-    int tab_ = 0;
-    bool resetLayout_ = false;
-    char propertySearch_[64]{};
-    char clipFilter_[64]{};
     int recordingId_ = -1;
-    bool shortcutRowClicked_ = false;
     SettingsWindow settingsWindow_;
     std::filesystem::path voiceDirectory_;
     std::filesystem::path viewOptionsFile_;
@@ -463,13 +436,6 @@ private:
     std::optional<bool> vsync_;
     bool desktopDraftActive_ = false;
     std::filesystem::path personalityLoadedFor_;
-    std::string lastStatus_;
-    double statusTime_ = -100.0;
-    std::array<float, 120> frameTimes_{};
-    int frameIndex_ = 0;
-    bool saveAsOpen_ = false;
-    std::optional<std::size_t> clipRequest_;
-    bool clipPlayRequest_ = false;
 };
 
 } // namespace waifu

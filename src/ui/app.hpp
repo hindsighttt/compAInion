@@ -1,0 +1,244 @@
+#pragma once
+
+// What the interface remembers besides the app's own settings, and the pieces its views share.
+
+#include "stage.hpp"
+#include "widgets.hpp"
+
+#include "avatar.hpp"
+#include "render_settings.hpp"
+#include "tuning_panel.hpp"
+
+#include <functional>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace studio {
+
+using ui::Color;
+using ui::Icon;
+using ui::Id;
+using ui::Rect;
+using ui::theme;
+using ui::Tone;
+
+enum class Workspace { Talk, Look, Motion, Character, Desktop };
+inline const std::array<std::string, 5> workspaceNames{"Talk", "Look", "Motion", "Character", "Desktop"};
+enum class Dialog { None, Palette, SaveAs, Quit };
+enum class Notice { Plain, Good, Warn };
+
+struct Toast {
+    int id = 0;
+    std::string text;
+    Notice notice = Notice::Plain;
+    std::function<void()> undo;
+    double until = 0;
+};
+
+struct App {
+    Workspace workspace = Workspace::Talk;
+    Dialog dialog = Dialog::None;
+    Backdrop backdrop = Backdrop::Plain;
+    bool reframe = true, reframeInstant = true; // Put the camera back where the workspace wants it.
+    bool started = false;
+    double startedAt = 0;
+    bool uncovered = false, opened = false; // The opening animation: the cover started to open, and it's gone.
+    float loading = -1; // A capture script can hold the loading picture here.
+    double loadedAt = 0;  // When she was ready.
+    bool quit = false;      // The person confirmed it.
+    std::string spotlight;  // A setting to point out, by its key.
+    std::string spotlightGroup; // The card it is on, which opens for it.
+    double spotlightAt = -100;
+    bool spotlightSeen = false;
+    std::optional<float> scrollTo; // Where it is, for the column to bring into view.
+    Toast toast;
+    bool focusSearch = false;
+    std::vector<float> savedLook; // What the look was when it was last saved or opened.
+    waifu::RenderSettings savedSettings;
+    // The clip being played, owned by main.cpp.
+    std::size_t* clip = nullptr;
+    float* time = nullptr;
+    bool* paused = nullptr;
+    bool* looping = nullptr;
+    bool seeked = false;
+    bool talking = false;      // The talk button is held.
+    std::string thought; // In the bubble over her head.
+    double bubbleAt = 0;
+    bool bubbleShown = false;
+    bool covered = false; // Something is open over the views, so their shortcuts wait.
+    std::optional<waifu::RenderSettings> reloadedFrom; // What a reload replaced, to undo it.
+};
+extern App app;
+extern float forcedScale; // For pictures: the window's scale, whatever the monitor's is.
+
+void toast(std::string text, Notice notice = Notice::Plain, std::function<void()> undo = {});
+std::vector<float> fingerprint(const waifu::RenderSettings& settings);
+bool lookChanged(const waifu::RenderSettings& settings);
+void lookSaved(const waifu::RenderSettings& settings);
+void loadOptions(const std::filesystem::path& file);
+void saveOptions();
+
+std::string settingsPageName(waifu::SettingsPageId page);
+std::string clipLabel(std::string_view name); // The model's clip names, made readable.
+inline const std::array<std::string, 3> lookPresetNames{"Custom", "Cissia Web Toon (01:58:26)", "Cissia Studio Toon (02:10:36)"};
+struct LookEntry { int tab; std::string group, label, key; };
+const std::vector<LookEntry>& lookEntries(); // Every rendering setting, for search.
+void showLookSetting(const LookEntry& entry);
+
+// ----- Rows --------------------------------------------------------------------------------------
+// A column of controls laid out from the top. Panels are compact: sliders carry their own label.
+struct Column {
+    ImDrawList* list;
+    float x, y, w;
+    bool compact = true;
+    Id id = 0;
+    [[nodiscard]] Id key(std::string_view name) const { return ui::id(id, name); }
+};
+
+// A box drawn before what is in it, whose height is only known afterwards.
+class Backing {
+public:
+    Backing(ImDrawList* list, float x, float y, float w, Color color, float radius);
+    void finish(float bottom);
+private:
+    ImDrawList* list_;
+    int first_, last_;
+    float top_;
+};
+
+// A card with a title that opens and closes, and a switch when the whole group can be turned off.
+struct Card {
+    Column inner;
+    bool visible = false;
+    std::optional<Backing> back;
+    ui::Fold fold{};
+};
+Card beginCard(Column& column, std::string_view name, bool startsOpen = true, bool* toggle = nullptr, bool* toggled = nullptr);
+void endCard(Column& column, Card& card);
+
+struct RowText {
+    std::string_view label;
+    std::string_view help = {};
+    std::string_view key = {}; // For search. The label when empty.
+};
+// Each returns true when the value changed.
+bool rowSlider(Column& c, const RowText& text, float& value, float min, float max, const ui::SliderOptions& options = {});
+bool rowSlider(Column& c, const RowText& text, int& value, int min, int max, const ui::SliderOptions& options = {});
+bool rowToggle(Column& c, const RowText& text, bool& value, std::string_view warning = {}, bool enabled = true);
+bool rowSegments(Column& c, const RowText& text, ui::Names names, int& value);
+bool rowSelect(Column& c, const RowText& text, ui::Names names, int& value, bool enabled = true);
+bool rowColor(Column& c, const RowText& text, std::array<float, 3>& gamma);
+ui::Color linearColor(const float* rgb); // As the renderer keeps it, for the screen.
+bool rowLinearColor(Column& c, const RowText& text, float* rgb);
+bool rowButton(Column& c, const RowText& text, std::string_view button, Tone tone = Tone::Quiet, bool enabled = true);
+void rowValue(Column& c, const RowText& text, std::string_view value, Color color = {-1, 0, 0});
+void rowNote(Column& c, std::string_view text, Color color = {-1, 0, 0});
+void rowWarning(Column& c, std::string_view text);
+bool rowField(Column& c, const RowText& text, char* buffer, std::size_t size, std::string_view placeholder, ImGuiInputTextFlags flags = 0);
+bool rowBall(Column& c, std::string_view key, glm::vec3& direction, Color light, const glm::vec3& standard);
+// The row's box with its label on the left. Put a control of this width at the right of it.
+Rect rowBox(Column& c, const RowText& text, float control, float height = 0);
+
+// ----- Panels ------------------------------------------------------------------------------------
+struct Panel {
+    bool draw = false;
+    Rect box;
+    ImDrawList* list = nullptr;
+    std::optional<ui::Group> motion;
+    ui::Shown shown{};
+    bool right = true;
+};
+Panel beginPanel(const char* name, bool open, bool right, float width);
+void endPanel(Panel& panel);
+// The title row, 64 high. Returns the box its extras go in, right aligned.
+Rect panelTitle(const Panel& panel, std::string_view title);
+
+// Ends a panel's column, bringing a setting that search opened into view first.
+void endColumn(const ui::Scroll& scroll, float contentEnd);
+
+// What is drawn while it exists comes in anew whenever the value changes.
+class Swap {
+public:
+    Swap(ImDrawList* list, Id id, int value);
+    ~Swap();
+    Swap(const Swap&) = delete;
+    Swap& operator=(const Swap&) = delete;
+private:
+    ui::Group group_;
+    float amount_;
+};
+
+// The cards of one tab of rendering settings: 0 light, 1 style, 2 render, 3 motion. Or only the named card.
+void renderSettingCards(Column& column, waifu::RenderSettings& settings, int tab, std::string_view only = {});
+
+} // namespace studio
+
+namespace waifu {
+
+struct StudioUi {
+    static void frame(TuningPanel& t);
+    static bool loader(TuningPanel& t, bool ready, float progress); // False once it's gone.
+    static void performance(TuningPanel& t);
+    static void aim(TuningPanel& t);
+    static void keys(TuningPanel& t);
+
+    static void topBar(TuningPanel& t);
+    static void bubble(TuningPanel& t);
+    static void talk(TuningPanel& t, bool open);
+    static void composer(TuningPanel& t, bool open);
+    static void look(TuningPanel& t, bool open);
+    static void motion(TuningPanel& t, bool open);
+    static void character(TuningPanel& t, bool open);
+    static void desktop(TuningPanel& t, bool open);
+    static void cornerPreview(TuningPanel& t);
+    static void dialogs(TuningPanel& t);
+    static void palette(TuningPanel& t);
+    static void saveAs(TuningPanel& t);
+    static void quit(TuningPanel& t);
+    static void toasts();
+
+    static void applyPreset(TuningPanel& t, int index); // One of lookPresetNames, from 1.
+    static void play(TuningPanel& t, std::size_t clip);
+    static void go(TuningPanel& t, studio::Workspace workspace);
+    static void goLive(TuningPanel& t);
+    static void saveLook(TuningPanel& t);
+    static void reloadLook(TuningPanel& t);
+    static void openCharacter(TuningPanel& t, const std::string& id);
+    static void openSaveAs(TuningPanel& t);
+    static void resetLayout(TuningPanel& t);
+    static void openFolder(TuningPanel& t);
+    static void saveVoice(TuningPanel& t);
+    static std::string characterName(const TuningPanel& t);
+    static int characterNumber(TuningPanel& t); // Their place in the list.
+    static std::string binding(const TuningPanel& t, StudioAction action);
+    static bool shortcutRow(TuningPanel& t, studio::Column& c, int id, const studio::RowText& text, Shortcut& binding,
+                            std::span<const Shortcut> conflicts, bool optional = false);
+    // The microphone level voice chat publishes while it records, smoothed for the meter.
+    static float microphoneLevel(TuningPanel& t, bool& live);
+    static void ensurePersonality(TuningPanel& t);
+    static void savePersonality(TuningPanel& t);
+    static bool personalityEdited(const TuningPanel& t);
+    static VoiceControls* voice(const TuningPanel& t) { return t.frame_.voice; }
+    static SettingsWindow& edits(TuningPanel& t) { return t.settingsWindow_; }
+    static const Avatar* avatar(const TuningPanel& t) { return t.frame_.avatar; }
+    static bool settingsOpen(const TuningPanel& t) { return t.settingsWindow_.open; }
+    // What the Desktop workspace shows: the changes being made, or the saved ones.
+    static const DesktopPresentation& studioDesktop(const TuningPanel& t) {
+        return t.desktopDraftActive_ ? t.desktopDraft_ : t.desktopPresentation_;
+    }
+    static bool panels(const TuningPanel& t) { return t.visible_; }
+};
+
+struct SettingsUi {
+    struct Pages; // Every page's list, in settings.cpp.
+    static void open(TuningPanel& t, std::optional<SettingsPageId> page = std::nullopt);
+    static void close(TuningPanel& t);
+    static void draw(TuningPanel& t);
+    static void loadKeys(TuningPanel& t);
+    static void commit(TuningPanel& t);
+    struct Entry { SettingsPageId page; std::string section, label; };
+    static const std::vector<Entry>& entries(TuningPanel& t); // Every setting, for search.
+};
+
+} // namespace waifu

@@ -10,6 +10,7 @@
 #include <GLFW/glfw3.h>
 #include <GLFW/glfw3native.h>
 
+#include <algorithm>
 #include <stdexcept>
 
 namespace waifu {
@@ -63,12 +64,14 @@ struct WindowFrame::Native {
         if (point.y < 0 || point.y >= layout.height || point.x < 0 || point.x >= client.right) return HTCLIENT;
         // Half the usual border, so the menus and buttons keep most of their height.
         if (!IsZoomed(window) && point.y < resizeBorder(window) / 2) return HTTOP;
-        const int fromRight = client.right - 1 - point.x;
-        if (layout.buttonWidth > 0 && fromRight < layout.buttonWidth * 3) {
-            constexpr LRESULT hits[]{HTCLOSE, HTMAXBUTTON, HTMINBUTTON};
-            return hits[fromRight / layout.buttonWidth];
-        }
-        return layout.menuOpen || point.x < layout.menusEnd ? HTCLIENT : HTCAPTION;
+        if (layout.covered) return HTCLIENT;
+        const auto inside = [&](const Box& box) {
+            return point.x >= box.left && point.x < box.right && point.y >= box.top && point.y < box.bottom;
+        };
+        constexpr LRESULT hits[]{HTMINBUTTON, HTMAXBUTTON, HTCLOSE};
+        for (std::size_t i = 0; i < layout.buttons.size(); ++i)
+            if (inside(layout.buttons[i])) return hits[i];
+        return std::ranges::any_of(layout.controls, inside) ? HTCLIENT : HTCAPTION;
     }
 
     static LRESULT CALLBACK proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {

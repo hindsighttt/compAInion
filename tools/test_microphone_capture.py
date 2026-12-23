@@ -719,7 +719,7 @@ class DictationLifetimeTest(unittest.TestCase):
             patch.object(voice_chat, "read_voice_settings", lambda: voice_chat.VoiceSettings(device=4)),
         ):
             voice_chat.converse(SimpleNamespace(text=None, engine="test"), [], {}, None, finished, {4: "Mic"},
-                                meter, None, None)
+                                meter, None, None, lambda event: None)
         self.assertEqual(statuses, ["Dictating", "Microphone muted"])
         self.assertIs(handed["dictation"], made[0])
 

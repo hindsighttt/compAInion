@@ -186,6 +186,24 @@ def set_voice_status(state):
         print(f"Could not publish voice status: {error}", file=sys.stderr)
 
 
+def conversation_log(path):
+    """Shares what is said with Studio's Talk view: one "<kind><tab><text>" line each, for this session only."""
+    path.write_text("", encoding="utf-8")
+
+    def add(event):
+        kind = "stopped" if event.get("interrupted") else event["type"]
+        if kind not in ("user", "reply", "notice", "error", "done", "stopped"):
+            return
+        text = " ".join(str(event.get("text") or event.get("message") or "").split())
+        try:
+            with path.open("a", encoding="utf-8", newline="\n") as file:
+                file.write(f"{kind}\t{text}\n")
+        except OSError as error:
+            print(f"Could not share the conversation with Studio: {error}", file=sys.stderr)
+
+    return add
+
+
 def microphone_meter(directory):
     path = directory / "mic-level.txt"
     staging = directory / f"mic-level-{os.getpid()}.tmp"
@@ -289,6 +307,8 @@ def run_session(args, session_directory):
     talk_state = VOICE_DIR / "talk.txt"
     talk_state.write_text("0\n", encoding="utf-8")
     clear_studio_messages(VOICE_DIR)
+    conversation = VOICE_DIR / "conversation.txt"
+    share = conversation_log(conversation)
     set_voice_status("Starting")
     settings = read_voice_settings()
     if args.engine is None:
@@ -364,15 +384,20 @@ def run_session(args, session_directory):
                                background_allowed=lambda: full_disk_access(VOICE_DIR / "background-control.txt"))
     try:
         return converse(args, command, environment, desktop, finished_agents, microphones, publish_meter,
-                        talk_state, bridge)
+                        talk_state, bridge, share)
     finally:
+        conversation.unlink(missing_ok=True)
         if bridge:
             STATUS_LISTENERS.remove(bridge.status)
             bridge.stop()
 
 
-def converse(args, command, environment, desktop, finished_agents, microphones, publish_meter, talk_state, bridge):
-    publish = bridge.publish if bridge else (lambda event: None)
+def converse(args, command, environment, desktop, finished_agents, microphones, publish_meter, talk_state, bridge, share):
+    def publish(event):
+        share(event)
+        if bridge:
+            bridge.publish(event)
+
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           encoding="utf-8", text=True, env=environment) as chat:
         def send(event):

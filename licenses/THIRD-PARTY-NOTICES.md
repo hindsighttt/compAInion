@@ -22,6 +22,8 @@ font licenses are next to those files in the install folder.
 | miniaudio | Public domain or MIT-0 | Linked into compAInion.exe |
 | HeadAudio (lip sync) | MIT | `build/Release/headaudio/LICENSE` |
 | Inter font | SIL Open Font License 1.1 | `build/Release/assets/fonts/Inter-LICENSE.txt` |
+| Geist and Instrument Serif fonts (converted, with fewer characters) | SIL Open Font License 1.1 | `build/Release/assets/fonts/Geist-LICENSE.txt`, `InstrumentSerif-LICENSE.txt` |
+| Lucide icons (as a font) | ISC, parts MIT | `build/Release/assets/fonts/Icons-LICENSE.txt` |
 | Cesium Man sample model | CC BY 4.0 (Cesium, from the Khronos glTF samples) | `build/Release/assets/CesiumMan-LICENSE.md` |
 
 ### FFmpeg (LGPL)

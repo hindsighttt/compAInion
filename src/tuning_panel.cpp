@@ -1,8 +1,8 @@
 #include "tuning_panel.hpp"
 
 #include "avatar.hpp"
-#include "studio_ui/bui.hpp"
-#include "studio_ui/settings_panel.hpp"
+#include "ui/app.hpp"
+#include "ui/capture.hpp"
 #include "render_settings.hpp"
 #include "render_settings_fields.hpp"
 #include "renderer.hpp"
@@ -21,7 +21,6 @@
 #include <glad/gl.h>
 #include <GLFW/glfw3.h>
 #include <imgui.h>
-#include <imgui_internal.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl3.h>
 #include <glm/gtc/type_ptr.hpp>
@@ -767,6 +766,8 @@ void VoiceControls::sendMessage(std::string_view text) const {
     writeVoiceControl(directory / name, [&](auto& out) { out << text << '\n'; });
 }
 
+void VoiceControls::stopReply() { stoppingUntil_ = glfwGetTime() + 0.25; }
+
 bool VoiceControls::thinking() const {
     return status_ == "Waiting for DeepSeek" || status_.starts_with("Working: ") ||
            status_ == "Generating audio" || status_ == "Waiting to speak";
@@ -823,7 +824,8 @@ void VoiceControls::updateHotkeys(GLFWwindow* window, bool typing, bool live, st
     else if (systemAudioMode == 0) systemAudioActive_ = systemAudioDown;
     else if (systemAudioDown && !systemAudioDown_) systemAudioActive_ = !systemAudioActive_;
     const bool cornerManual = !systemAudioActive_ && talkMode == 0 && cornerListening.has_value();
-    const bool recording = systemAudioActive_ || (!muteMicrophone && (talkActive_ || cornerListening.value_or(false)));
+    const bool stopping = glfwGetTime() < stoppingUntil_;
+    const bool recording = systemAudioActive_ || stopping || (!muteMicrophone && (talkActive_ || cornerListening.value_or(false)));
     if (recording != publishedTalk_ || cornerManual != publishedCornerManual_ || systemAudioActive_ != publishedSystemAudio_) {
         writeVoiceControl(settingsFile.parent_path() / "talk.txt", [&](auto& out) {
             out << recording;
@@ -850,7 +852,7 @@ void VoiceControls::updateHotkeys(GLFWwindow* window, bool typing, bool live, st
     }
 }
 
-TuningPanel::TuningPanel(GLFWwindow* window, const std::filesystem::path& layoutFile) : window_(window) {
+TuningPanel::TuningPanel(GLFWwindow* window, const std::filesystem::path& configDirectory) : window_(window) {
     if (const auto* renderer = glGetString(GL_RENDERER)) {
         gpuRenderer_ = reinterpret_cast<const char*>(renderer);
     }
@@ -862,24 +864,24 @@ TuningPanel::TuningPanel(GLFWwindow* window, const std::filesystem::path& layout
     }
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
-    if (!layoutFile.empty()) {
+    if (!configDirectory.empty()) {
         std::error_code error;
-        std::filesystem::create_directories(layoutFile.parent_path(), error);
-        const auto filename = layoutFile.u8string();
-        layoutFilename_.assign(filename.begin(), filename.end());
-        themeFile_ = layoutFile.parent_path() / "studio-theme.cfg";
-        viewOptionsFile_ = layoutFile.parent_path() / "studio-view.cfg";
+        std::filesystem::create_directories(configDirectory, error);
+        themeFile_ = configDirectory / "studio-theme.cfg";
+        viewOptionsFile_ = configDirectory / "studio-view.cfg";
+        studio::loadOptions(configDirectory / "studio-options.cfg");
     }
     auto& io = ImGui::GetIO();
-    io.IniFilename = layoutFilename_.empty() ? nullptr : layoutFilename_.c_str();
-    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_DockingEnable;
-    io.ConfigWindowsMoveFromTitleBarOnly = true;
-    bui::setup(1.0f);
+    io.IniFilename = nullptr; // Every layer is placed anew each frame.
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    ui::setup();
+    ui::applyTheme(ui::themePreset(0));
     loadTheme();
     loadViewOptions();
 #ifdef _WIN32
     // Keeps the sign-in entry pointing at this executable, and moves one saved under the old project name.
-    startWithWindows_ = startupRegistered(true);
+    // Tests leave it alone.
+    startWithWindows_ = startupRegistered(!configDirectory.empty() && !studio::capturing());
 #endif
     if (!ImGui_ImplGlfw_InitForOpenGL(window, true)) {
         ImGui::DestroyContext();
@@ -893,16 +895,13 @@ TuningPanel::TuningPanel(GLFWwindow* window, const std::filesystem::path& layout
 }
 
 TuningPanel::~TuningPanel() {
-#ifdef _WIN32
-    if (promptCardTexture_) glDeleteTextures(1, &promptCardTexture_);
-#endif
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplGlfw_Shutdown();
     ImGui::DestroyContext();
 }
 
 void TuningPanel::loadTheme() {
-    theme_ = bui::themePreset(0);
+    theme_ = ui::themePreset(0);
     if (themeFile_.empty()) return;
     std::ifstream in(themeFile_);
     std::string header;
@@ -929,8 +928,8 @@ void TuningPanel::loadTheme() {
         else if (key == "textDim") readRgb(line, theme_.textDim);
     }
     customTheme_ = theme_;
-    if (theme_.preset == 0 || theme_.preset == 1) theme_ = bui::themePreset(theme_.preset);
-    bui::applyTheme(theme_);
+    if (theme_.preset == 0 || theme_.preset == 1) theme_ = ui::themePreset(theme_.preset);
+    ui::applyTheme(theme_);
 }
 
 void TuningPanel::saveTheme() {
@@ -1000,7 +999,6 @@ std::string TuningPanel::bindingText(Shortcut binding) {
 bool TuningPanel::recordShortcut(int id, const char* label, Shortcut& binding, std::span<const Shortcut> conflicts,
                                  bool optional, bool clicked) {
     if (clicked) {
-        shortcutRowClicked_ = true;
         if (recordingId_ == id) {
             recordingId_ = -1;
             recordingShortcut_ = editingShortcut_ = false;
@@ -1052,7 +1050,7 @@ std::vector<Shortcut> TuningPanel::voiceConflicts(int which) const {
     return conflicts;
 }
 
-void TuningPanel::beginFrame(bool hasClips) {
+void TuningPanel::beginFrame() {
 #ifdef _WIN32
     cornerPreviewRequest_.reset();
 #endif
@@ -1064,19 +1062,26 @@ void TuningPanel::beginFrame(bool hasClips) {
     ImGui_ImplGlfw_NewFrame();
     const float scale = ImGui_ImplGlfw_GetContentScaleForWindow(window_);
     if (scale > 0.0f && scale != uiScale_) {
-        if (uiScale_ > 0.0f) {
-            const float ratio = scale / uiScale_;
-            rescaleLayout(ratio);
-            ImGui::ScaleWindowsInViewport(static_cast<ImGuiViewportP*>(ImGui::GetMainViewport()), ratio);
-        }
         uiScale_ = scale;
-        bui::setScale(scale);
+        ui::setScale(studio::forcedScale > 0 ? studio::forcedScale : scale);
     }
     ImGui::NewFrame();
+}
 
-    const auto size = ImGui::GetIO().DisplaySize;
-    viewport_ = {0, 0, static_cast<int>(size.x), static_cast<int>(size.y)};
-    timelineVisible_ = visible_ && playbackVisible_ && hasClips;
+void TuningPanel::setFrame(RenderSettings& settings, RenderView& view, Renderer& renderer, const Avatar& avatar, std::size_t clip,
+                           VoiceControls* voice, const std::string& modelName, AnimationRoles* roles) {
+    frame_ = {&settings, &view, &renderer, &avatar, clip, voice, &modelName, roles};
+}
+
+bool TuningPanel::drawInterface(std::size_t& clip, float& time, bool& paused, bool& looping) {
+    auto& app = studio::app;
+    app.clip = &clip;
+    app.time = &time;
+    app.paused = &paused;
+    app.looping = &looping;
+    app.seeked = false;
+    StudioUi::frame(*this);
+    return app.seeked;
 }
 
 bool TuningPanel::shortcutInputBlocked() const {
@@ -1281,9 +1286,6 @@ void TuningPanel::render() {
     ImGui::Render();
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 }
-
-bool TuningPanel::wantsMouse() const { return ImGui::GetIO().WantCaptureMouse; }
-bool TuningPanel::wantsKeyboard() const { return ImGui::GetIO().WantCaptureKeyboard; }
 
 void TuningPanel::setSettingsFile(std::filesystem::path path, bool optional) {
     settingsFile_ = std::move(path);

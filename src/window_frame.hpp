@@ -1,20 +1,25 @@
 #pragma once
 
+#include <array>
+#include <vector>
+
 struct GLFWwindow;
 
 namespace waifu {
 
 // Replaces the Windows title bar with one Studio draws itself. Windows still sees a normal window, so dragging,
 // snapping, the system menu, edge resizing and the maximize button's snap layouts keep working.
+// The app's own class, changed so the buttons and menus can sit anywhere on the bar.
 class WindowFrame {
 public:
     enum class Button { None, Minimize, Maximize, Close };
-    // In client pixels. The window buttons sit at the right end, in the order of Button.
+    struct Box { int left = 0, top = 0, right = 0, bottom = 0; };
+    // In client pixels.
     struct Layout {
         int height = 0;
-        int buttonWidth = 0;
-        int menusEnd = 0;      // Everything left of this belongs to the menus.
-        bool menuOpen = false; // Clicks on the bar then go to Studio, which closes the menu.
+        std::array<Box, 3> buttons{}; // In the order of Button.
+        std::vector<Box> controls;    // Parts of the bar that belong to Studio. The rest drags the window.
+        bool covered = false;         // Clicks on the bar then go to Studio.
     };
 
     explicit WindowFrame(GLFWwindow* window);
@@ -22,7 +27,7 @@ public:
     WindowFrame(const WindowFrame&) = delete;
     WindowFrame& operator=(const WindowFrame&) = delete;
 
-    void setLayout(const Layout& layout) { layout_ = layout; }
+    void setLayout(Layout layout) { layout_ = std::move(layout); }
     [[nodiscard]] Button hovered() const;
     [[nodiscard]] Button pressed() const; // The button held down with the pointer still on it.
     [[nodiscard]] bool maximized() const;

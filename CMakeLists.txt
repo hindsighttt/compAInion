@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(compAInion VERSION 0.7.0 LANGUAGES C CXX)
+project(compAInion VERSION 0.8.0 LANGUAGES C CXX)
 
 include(FetchContent)
 set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
@@ -26,9 +26,11 @@ target_include_directories(waifu_imgui SYSTEM PUBLIC "${imgui_SOURCE_DIR}" "${im
 target_link_libraries(waifu_imgui PRIVATE glfw ${CMAKE_DL_LIBS})
 
 add_executable(waifu_viewer
-    src/main.cpp src/character_profile.cpp src/avatar.cpp src/cloth_physics.cpp src/renderer.cpp src/render_settings.cpp src/tuning_panel.cpp src/studio_ui/studio.cpp
-    src/studio_ui/settings_panel.cpp src/studio_ui/bui.cpp)
-target_include_directories(waifu_viewer PRIVATE src src/studio_ui src/new_menu)
+    src/main.cpp src/character_profile.cpp src/avatar.cpp src/cloth_physics.cpp src/renderer.cpp src/render_settings.cpp src/tuning_panel.cpp
+    src/background_load.cpp src/ui/kit.cpp src/ui/theme.cpp src/ui/widgets.cpp src/ui/stage.cpp src/ui/rows.cpp src/ui/settings_rows.cpp
+    src/ui/shell.cpp src/ui/talk.cpp src/ui/look.cpp src/ui/motion.cpp src/ui/character.cpp src/ui/desktop.cpp src/ui/settings.cpp
+    src/ui/dialogs.cpp src/ui/capture.cpp)
+target_include_directories(waifu_viewer PRIVATE src)
 set(shader_directory "${CMAKE_CURRENT_SOURCE_DIR}/shaders")
 set(shader_entries "")
 foreach(shader IN ITEMS avatar.vert mesh_inputs.glsl shadow.frag normals.frag outline.frag lighting.frag
@@ -61,8 +63,8 @@ if(WIN32)
     target_compile_definitions(waifu_audio PUBLIC MA_NO_DECODING MA_NO_ENCODING MA_NO_ENGINE)
     target_include_directories(waifu_audio SYSTEM PUBLIC "${miniaudio_SOURCE_DIR}")
     target_sources(waifu_viewer PRIVATE src/speech_stream.cpp src/desktop_overlay.cpp src/gpu_preference.cpp src/app_ducking.cpp
-        src/remote_view.cpp src/studio_ui/window_frame.cpp src/app_icon.rc)
-    target_link_libraries(waifu_viewer PRIVATE waifu_audio user32 gdi32 shell32 winmm ole32 ws2_32)
+        src/remote_view.cpp src/window_frame.cpp src/app_icon.rc)
+    target_link_libraries(waifu_viewer PRIVATE waifu_audio user32 gdi32 shell32 winmm ole32 ws2_32 advapi32 opengl32)
     set(headaudio_modules processor.mjs parameters.mjs ringbuffer.mjs mfcc.mjs vadgate.mjs classifier.mjs training.mjs)
     list(TRANSFORM headaudio_modules PREPEND "${headaudio_SOURCE_DIR}/modules/")
     add_custom_target(waifu_speech_assets
@@ -82,14 +84,20 @@ if(WIN32)
     add_dependencies(waifu_viewer waifu_speech_assets)
 endif()
 if(MSVC)
-    target_compile_options(waifu_viewer PRIVATE /W4 /permissive- /utf-8)
+    target_compile_options(waifu_viewer PRIVATE /W4 /permissive- /utf-8 /MP)
 else()
     target_compile_options(waifu_viewer PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
+# Only what the app uses: the folder may hold other pictures while a character is being made.
+set(asset_directory "${CMAKE_CURRENT_SOURCE_DIR}/assets")
+file(GLOB sample_files "${asset_directory}/CesiumMan*")
 add_custom_command(TARGET waifu_viewer POST_BUILD
-    COMMAND "${CMAKE_COMMAND}" -E copy_directory
-        "${CMAKE_CURRENT_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:waifu_viewer>/assets")
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:waifu_viewer>/assets"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${sample_files} "$<TARGET_FILE_DIR:waifu_viewer>/assets"
+    COMMAND "${CMAKE_COMMAND}" -E copy_directory "${asset_directory}/fonts" "$<TARGET_FILE_DIR:waifu_viewer>/assets/fonts"
+    COMMAND "${CMAKE_COMMAND}" -E copy_directory "${asset_directory}/art" "$<TARGET_FILE_DIR:waifu_viewer>/assets/art"
+    VERBATIM)
 
 add_custom_target(waifu_presets
     COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:waifu_viewer>/presets"
