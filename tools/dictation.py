@@ -14,10 +14,15 @@ import numpy as np
 
 from live_transcript import latest_samples
 from paste_text import Outcome, Paster
+from speech_pauses import SpeechPauses
 from speech_to_text import RATE, close_stream, decode_long, shared_microphone_settings, stream_lock
 
 POLL_SECONDS = 0.02
-TAIL_SECONDS = 0.2  # The last word is often still being said when the key comes up.
+# The last word is often still being said when the key comes up, so recording goes on for this long: shorter when
+# the user had already stopped talking, longer while they still are.
+MIN_TAIL_SECONDS = 0.04
+TAIL_SECONDS = 0.2
+MAX_TAIL_SECONDS = 0.6
 # close() waits this long for a paste in progress, which may itself be waiting 2 s for modifier keys.
 CLOSE_SECONDS = 2.2
 COPIED = "Nothing to paste into. Your words are copied, press Ctrl+V."
@@ -45,10 +50,43 @@ class Recording:
         self.chunks = []
         self.counted = 0  # Chunks already measured and included in `samples`.
         self.samples = 0
-        self.stop_at = None
+        self.pauses = SpeechPauses()
+        self.queued = 0  # Samples handed over in parts while the user is still talking.
+        self.released_at = None
+        self.released_samples = 0
+        self.cancelled = False
+        self.texts = []  # Of the parts. Owned by the delivery thread, like `failed`.
+        self.failed = False
 
     def callback(self, audio, frames, timing, status):
         self.chunks.append(audio[:, 0].copy())
+
+    def release(self):
+        """The shortcut came up."""
+        self.released_at = monotonic()
+        self.released_samples = self.samples + sum(chunk.size for chunk in self.chunks[self.counted:])
+
+    def complete(self):
+        if self.released_at is None:
+            return False
+        waited = monotonic() - self.released_at
+        if waited >= TAIL_SECONDS:
+            return waited >= MAX_TAIL_SECONDS or not self.pauses.talking
+        return self.pauses.finished and self.samples - self.released_samples >= MIN_TAIL_SECONDS * RATE
+
+
+def silent(audio):
+    return audio.size < RATE // 8 or float(np.sqrt(np.mean(audio * audio))) < 0.001
+
+
+def join_parts(texts):
+    joined = ""
+    for text in filter(None, texts):
+        # The recognizer ends every part like a sentence, also when the user only stopped to think.
+        if text[0].islower() and joined.endswith(".") and not joined.endswith(".."):
+            joined = joined[:-1]
+        joined = f"{joined} {text}".strip()
+    return joined
 
 
 class Dictation:
@@ -152,8 +190,8 @@ class Dictation:
             # Another id means this recording's own stop was overwritten before it was read, so it is over.
             if command == "cancel" and ident == recording.ident:
                 self._discard()
-            elif recording.stop_at is None:
-                recording.stop_at = monotonic() + TAIL_SECONDS
+            elif recording.released_at is None:
+                recording.release()
                 if self._live:
                     self._live.hold()
         if self._recording:
@@ -181,17 +219,23 @@ class Dictation:
         self._recording = recording
 
     def _feed(self, recording):
-        """Meter and preview what has arrived, and close the microphone once the tail has passed."""
+        """Meter, preview and start transcribing what has arrived, and close the microphone once it is complete."""
         new = recording.chunks[recording.counted:]
         if new:
             recording.counted += len(new)
             recording.samples += sum(chunk.size for chunk in new)
             audio = np.concatenate(new)
             self.on_meter(float(np.sqrt(np.mean(audio * audio))))
-        if recording.stop_at is not None:
-            if monotonic() >= recording.stop_at:
-                self._finish()
-        elif self._live and self._live.due():
+            cut = recording.pauses.add(audio)
+            if cut is not None:
+                # Transcribed during the pause, so only the rest is left to do when the shortcut comes up.
+                part = latest_samples(recording.chunks[:recording.counted], recording.samples, recording.queued)
+                part = part[:cut - recording.queued]
+                recording.queued = cut
+                self._jobs.put((recording, part, None))
+        if recording.complete():
+            self._finish()
+        elif recording.released_at is None and self._live and self._live.due():
             chunks = recording.chunks[:recording.counted]
             self._live.offer(latest_samples(chunks, recording.samples, self._live.settled))
 
@@ -209,17 +253,23 @@ class Dictation:
         return recording
 
     def _discard(self):
-        if self._release() and self._live:
-            self._live.clear()
+        recording = self._release()
+        if recording:
+            recording.cancelled = True
+            if self._live:
+                self._live.clear()
 
     def _finish(self, replaced=False):
         recording = self._release(replaced)
         audio = np.concatenate(recording.chunks) if recording.chunks else np.zeros(0, dtype=np.float32)
-        silent = audio.size < RATE // 8 or float(np.sqrt(np.mean(audio * audio))) < 0.001
+        nothing = not recording.queued and silent(audio)
         if self._live:
-            self._live.clear() if silent else self._live.hold()
-        if not silent:
-            self._jobs.put(audio)
+            self._live.clear() if nothing else self._live.hold()
+        if not nothing:
+            part = audio[recording.queued:]
+            if recording.queued and not recording.pauses.spoken_since_cut and silent(part):
+                part = None  # A recognizer can hear words in silence.
+            self._jobs.put((recording, part, audio))
 
     def _deliver(self):
         while True:
@@ -230,7 +280,7 @@ class Dictation:
                 if job is COPY_LAST:
                     self._copy_last()
                 else:
-                    self._type(job)
+                    self._transcribe(*job)
             except Exception as error:  # The message could quote the words, so only its type is printed.
                 print(f"Dictation failed: {type(error).__name__}", file=sys.stderr, flush=True)
                 self._notice(COPY_FAILED if job is COPY_LAST else FAILED)
@@ -248,8 +298,24 @@ class Dictation:
                     print(f"Could not copy the last dictation: {error}", file=sys.stderr, flush=True)
                     self._notice(COPY_FAILED)
 
-    def _type(self, audio):
-        text = decode_long(self._decode, audio)
+    def _transcribe(self, recording, part, whole):
+        """`whole` is None until the last part, which is then typed together with the ones before it."""
+        if recording.cancelled:
+            return
+        if not recording.failed:
+            try:
+                if part is not None:
+                    recording.texts.append(decode_long(self._decode, part))
+            except Exception as error:
+                if not recording.queued:
+                    raise
+                recording.failed = True  # The whole recording is transcribed at the end instead.
+                print(f"Part of a dictation failed: {type(error).__name__}", file=sys.stderr, flush=True)
+        if whole is not None:
+            self._type(decode_long(self._decode, whole) if recording.failed
+                       else join_parts(recording.texts))
+
+    def _type(self, text):
         with self._pasting:
             if self._closed.is_set():
                 return

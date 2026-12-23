@@ -325,6 +325,8 @@ No shortcut is set at first, so dictation is off. Set **Dictation shortcut** und
 - **Hold:** talk while you hold the shortcut, and let go to paste. Presses shorter than 0.3 seconds are ignored.
 - **Toggle:** press once to start, again to paste.
 
+In a long dictation, each part is transcribed when you pause, so there is little left to wait for at the end. If you let go of the shortcut while you are still saying a word, recording goes on until you finish it, for at most 0.6 seconds.
+
 While you dictate, she doesn't hear you, whatever her listening mode, and it works with her microphone muted. She goes silent: a reply already under way carries on without sound.
 
 **Your clipboard.** Pasting puts your words on the clipboard and sends Ctrl+V. Half a second later, what you had copied before is put back, unless you copied something else in the meantime, or it held more than 64 MB or something that can't be saved. Pasted dictations are marked to stay out of Windows clipboard history and cloud sync.
@@ -480,7 +482,7 @@ The viewer supports skeletal and node animation, morph targets, vertex colors, 3
 | `src/desktop_overlay.*` | Live overlay, Corner Peek, thought bubble, microphone overlay, live transcript |
 | `src/character_profile.*` | Character save and load |
 | `tools/voice_chat.py`, `tools/speech_to_text.py` | Voice session and local recognizers |
-| `tools/dictation.py`, `tools/paste_text.py`, `src/dictation_shortcut.hpp` | Dictation: recording and delivery, clipboard and paste, shortcut rules |
+| `tools/dictation.py`, `tools/speech_pauses.py`, `tools/paste_text.py`, `src/dictation_shortcut.hpp` | Dictation: recording and delivery, finding pauses, clipboard and paste, shortcut rules |
 | `tools/play_lipsync.mjs` | DeepSeek chat, Fish Audio speech and lip-sync streaming |
 | `tools/desktop_agent.py`, `tools/mcp_client.mjs`, `tools/coding_delegates.py` | Desktop tools, MCP client, coding-agent delegation |
 | `assets/` | Cesium Man sample (CC BY 4.0, [source](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CesiumMan)) and font licenses |

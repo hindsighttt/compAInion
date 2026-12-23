@@ -29,6 +29,11 @@ def settle():
     sleep(0.1)
 
 
+def sound(seconds, loudness):
+    """A tone, since a constant level counts as silence."""
+    return (loudness * np.sin(np.arange(round(seconds * RATE)) * 0.3)).astype(np.float32)
+
+
 class FakeStream:
     def __init__(self, callback, level):
         self.callback, self.level = callback, level
@@ -130,7 +135,10 @@ class DictationTest(unittest.TestCase):
         self.write("dictation.txt", content)
 
     def available(self):
-        return (self.folder / "dictation-available.txt").read_text(encoding="utf-8").strip()
+        try:
+            return (self.folder / "dictation-available.txt").read_text(encoding="utf-8").strip()
+        except PermissionError:  # It is being replaced.
+            return None
 
     def begin(self, ident):
         count = len(self.streams)
@@ -169,6 +177,124 @@ class DictationTest(unittest.TestCase):
             self.streams[0].feed(0.5)
             wait_for(lambda: self.paster.pasted)
         self.assertEqual(np.count_nonzero(self.heard[0] == 0.5), RATE // 2)
+
+    def say(self, *sounds):
+        """Feed (seconds, loudness) pairs in the blocks a microphone delivers."""
+        audio = np.concatenate([sound(*pair) for pair in sounds])
+        for start in range(0, audio.size, 512):
+            block = audio[start:start + 512]
+            self.streams[-1].callback(block[:, None], block.size, None, SimpleNamespace())
+
+    def begin_quietly(self, ident):
+        self.level = 0.0
+        self.begin(ident)
+
+    def test_stops_early_when_the_user_had_finished(self):
+        self.start()
+        with patch.object(dictation, "TAIL_SECONDS", 5):
+            self.begin_quietly(1)
+            self.say((1, 0.1), (0.3, 0.0))
+            settle()
+            self.command("1 stop")
+            settle()
+            self.assertTrue(self.dictation.active)  # Nothing recorded after the release has arrived yet.
+            self.say((0.1, 0.0))
+            wait_for(lambda: self.paster.pasted)
+
+    def test_waits_for_the_user_to_finish_the_word(self):
+        self.start()
+        with patch.object(dictation, "MAX_TAIL_SECONDS", 5):
+            self.begin_quietly(1)
+            self.say((1, 0.1))
+            self.command("1 stop")
+            for _ in range(5):
+                settle()
+                self.say((0.1, 0.1))
+            self.assertTrue(self.dictation.active)
+            self.say((0.3, 0.0))
+            wait_for(lambda: self.paster.pasted)
+
+    def test_never_waits_longer_than_the_maximum(self):
+        self.start()
+        with patch.object(dictation, "MAX_TAIL_SECONDS", 0.3):
+            self.begin_quietly(1)
+            self.say((1, 0.1))
+            began = monotonic()
+            self.end(1)
+        self.assertGreater(monotonic() - began, 0.28)
+
+    def test_parts_are_decoded_while_the_user_talks(self):
+        answers = iter(["First part.", "Second part.", "The end."])
+        self.start(lambda samples: self.heard.append(samples) or next(answers))
+        self.begin_quietly(1)
+        self.say((5, 0.1), (0.8, 0.0))
+        wait_for(lambda: len(self.heard) == 1)
+        self.say((6, 0.1), (0.8, 0.0))
+        wait_for(lambda: len(self.heard) == 2)
+        self.assertEqual(self.paster.pasted, [])
+        self.say((1, 0.1))
+        self.end(1)
+        wait_for(lambda: self.paster.pasted == ["First part. Second part. The end."])
+        padding = 3 * RATE // 4
+        self.assertEqual(sum(samples.size for samples in self.heard) - padding,
+                         round(14.1 * RATE))  # Everything recorded, exactly once.
+
+    def test_a_pause_inside_a_sentence_does_not_end_it(self):
+        for parts, joined in (((["We went."], "We went."), (["We went.", "", "and left."], "We went and left."),
+                               (["We went.", "They left."], "We went. They left."),
+                               (["Well...", "and so"], "Well... and so"), (["Why?", "and how?"], "Why? and how?"),
+                               (["", ""], ""))):
+            self.assertEqual(dictation.join_parts(parts), joined)
+
+    def test_silence_after_the_last_part_is_not_decoded(self):
+        self.start()
+        self.begin_quietly(1)
+        self.say((6, 0.1), (3, 0.0))
+        wait_for(lambda: len(self.heard) == 1)
+        self.end(1)
+        wait_for(lambda: self.paster.pasted == ["hello"])
+        self.assertEqual(len(self.heard), 1)
+
+    def test_a_word_after_a_long_silence_is_kept(self):
+        self.start()
+        self.begin_quietly(1)
+        self.say((6, 0.1), (20, 0.0), (0.2, 0.004), (0.3, 0.0))
+        wait_for(lambda: len(self.heard) == 1)
+        self.end(1)
+        wait_for(lambda: self.paster.pasted == ["hello hello"])
+
+    def test_cancel_drops_the_parts(self):
+        self.start()
+        self.begin_quietly(1)
+        self.say((6, 0.1), (0.8, 0.0))
+        wait_for(lambda: len(self.heard) == 1)
+        self.end(1, "cancel")
+        self.level = 0.1
+        self.text = "next"
+        self.dictate(2)
+        wait_for(lambda: self.paster.pasted)
+        self.assertEqual(self.paster.pasted, ["next"])
+
+    def test_a_failed_part_decodes_the_whole_recording(self):
+        answers = iter([RuntimeError("secret words"), "everything"])
+
+        def decode(samples):
+            self.heard.append(samples)
+            answer = next(answers)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        self.start(decode)
+        self.begin_quietly(1)
+        self.say((6, 0.1), (0.8, 0.0))
+        wait_for(lambda: len(self.heard) == 1)
+        self.say((1, 0.1))
+        self.end(1)
+        wait_for(lambda: self.paster.pasted == ["everything"])
+        self.assertGreater(self.heard[1].size, 7.8 * RATE)
+        self.assertEqual(self.notices(), [])
+        self.assertNotIn("secret words", self.errors.getvalue())
 
     def test_cancel_discards(self):
         self.start()
