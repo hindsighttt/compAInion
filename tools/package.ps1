@@ -6,7 +6,7 @@
 # Output: build\package\compAInion-Setup-<version>.exe (and the staged folder in build\package\stage).
 # Needs: Visual Studio C++ tools, Python 3 with Jinja2 and pip, and internet access.
 param(
-    [string]$Version = '0.9.0',
+    [string]$Version = '0.9.1',
     [switch]$SkipBuild,        # Reuse build\package\cmake from an earlier run.
     [switch]$IncludeModels     # Also bundle the character models in models\. Only do this for models you may redistribute.
 )
