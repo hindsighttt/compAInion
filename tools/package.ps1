@@ -58,6 +58,9 @@ if (-not $SkipBuild) {
     # Keep the packaged viewer independent of a machine-wide Visual C++ redistributable.
     & $cmake -S $project -B $out '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded$<$<CONFIG:Debug>:Debug>'
     if ($LASTEXITCODE) { throw 'CMake configure failed.' }
+    # The build only adds files here, so anything an earlier version copied would be packaged too.
+    $assets = Join-Path $out 'Release/assets'
+    if (Test-Path -LiteralPath $assets) { Remove-Item -Recurse -Force -LiteralPath $assets }
     & $cmake --build $out --config Release --parallel --target waifu_viewer
     if ($LASTEXITCODE) { throw 'Build failed.' }
 }
@@ -90,6 +93,10 @@ if ($IncludeModels) {
     Write-Host 'Not bundling models\ (use -IncludeModels only for models you are allowed to redistribute).' -ForegroundColor Yellow
 }
 Copy-Item (Join-Path $project 'README.md') $stage
+
+# Nothing but the sample may lie next to the art and fonts, such as pictures of an unfinished character.
+$extra = Get-ChildItem (Join-Path $app 'assets') -File | Where-Object { $_.Name -notlike 'CesiumMan*' }
+if ($extra) { throw "Unexpected files in the staged assets: $($extra.Name -join ', ')" }
 
 # 3. Python: the embeddable distribution plus the pinned packages.
 Step "Bundling Python $pythonVersion"

@@ -128,7 +128,7 @@ void SettingsUi::open(TuningPanel& t, std::optional<SettingsPageId> page) {
     w.search.fill('\0');
     if (page) w.page = *page;
     w.scrollToTop = true;
-    t.startWithWindows_ = startupRegistered(true);
+    t.startWithWindows_ = startupRegistered(!studio::capturing()); // Tests leave the entry alone.
     w.phoneAccess = readKeyFile(t.voiceDirectory_ / "remote-access.txt") == "on";
     w.phonePaired = readKeyFile(t.voiceDirectory_ / "remote.key").size() >= 16;
 }
@@ -196,7 +196,7 @@ struct SettingsUi::Pages {
     void general() {
         s.section("Startup");
         if (bool startup = t.startWithWindows_; s.toggle("Start with Windows", "Opens her on your desktop when you sign in.", startup))
-            if (attempt(t, [&] { setStartupRegistered(startup); })) t.startWithWindows_ = startup;
+            if (studio::capturing() || attempt(t, [&] { setStartupRegistered(startup); })) t.startWithWindows_ = startup;
         s.section("Studio");
         s.toggle("Message box", "Type to her from the bottom of the window.", t.promptBoxVisible_);
         s.toggle("Timeline", "The playback bar in Motion.", t.playbackVisible_);
