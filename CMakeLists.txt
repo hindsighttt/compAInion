@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(compAInion VERSION 0.8.0 LANGUAGES C CXX)
+project(compAInion VERSION 0.9.0 LANGUAGES C CXX)
 
 include(FetchContent)
 set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
@@ -27,7 +27,7 @@ target_link_libraries(waifu_imgui PRIVATE glfw ${CMAKE_DL_LIBS})
 
 add_executable(waifu_viewer
     src/main.cpp src/character_profile.cpp src/avatar.cpp src/cloth_physics.cpp src/renderer.cpp src/render_settings.cpp src/tuning_panel.cpp
-    src/background_load.cpp src/ui/kit.cpp src/ui/theme.cpp src/ui/widgets.cpp src/ui/stage.cpp src/ui/rows.cpp src/ui/settings_rows.cpp
+    src/background_load.cpp src/ui/kit.cpp src/ui/art.cpp src/ui/theme.cpp src/ui/widgets.cpp src/ui/stage.cpp src/ui/rows.cpp src/ui/settings_rows.cpp
     src/ui/shell.cpp src/ui/talk.cpp src/ui/look.cpp src/ui/motion.cpp src/ui/character.cpp src/ui/desktop.cpp src/ui/settings.cpp
     src/ui/dialogs.cpp src/ui/capture.cpp)
 target_include_directories(waifu_viewer PRIVATE src)
@@ -64,7 +64,7 @@ if(WIN32)
     target_include_directories(waifu_audio SYSTEM PUBLIC "${miniaudio_SOURCE_DIR}")
     target_sources(waifu_viewer PRIVATE src/speech_stream.cpp src/desktop_overlay.cpp src/gpu_preference.cpp src/app_ducking.cpp
         src/remote_view.cpp src/window_frame.cpp src/app_icon.rc)
-    target_link_libraries(waifu_viewer PRIVATE waifu_audio user32 gdi32 shell32 winmm ole32 ws2_32 advapi32 opengl32)
+    target_link_libraries(waifu_viewer PRIVATE waifu_audio user32 gdi32 dwmapi shell32 winmm ole32 ws2_32 advapi32 opengl32)
     set(headaudio_modules processor.mjs parameters.mjs ringbuffer.mjs mfcc.mjs vadgate.mjs classifier.mjs training.mjs)
     list(TRANSFORM headaudio_modules PREPEND "${headaudio_SOURCE_DIR}/modules/")
     add_custom_target(waifu_speech_assets
@@ -106,3 +106,32 @@ add_custom_target(waifu_presets
         "${CMAKE_CURRENT_SOURCE_DIR}/models/cissia-studio-render.cfg"
         "$<TARGET_FILE_DIR:waifu_viewer>/presets")
 add_dependencies(waifu_viewer waifu_presets)
+
+# compAInion Setup: `cmake --build build --config Release --target waifu_setup`. tools/package.ps1 puts the app's files behind it.
+# It shares Studio's drawing kit, but draws with Windows' software Direct3D and brings its own C++ runtime, so it runs on any PC.
+if(MSVC)
+    configure_file(src/setup/setup.rc.in generated/setup.rc @ONLY)
+    set(setup_sources
+        src/setup/main.cpp src/setup/engine.cpp src/setup/archive.cpp src/setup/window.cpp src/setup/mascot.cpp src/setup/bundled.cpp
+        src/ui/kit.cpp src/ui/theme.cpp src/ui/widgets.cpp
+        "${imgui_SOURCE_DIR}/imgui.cpp" "${imgui_SOURCE_DIR}/imgui_draw.cpp" "${imgui_SOURCE_DIR}/imgui_tables.cpp" "${imgui_SOURCE_DIR}/imgui_widgets.cpp"
+        "${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp" "${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp"
+        "${CMAKE_CURRENT_BINARY_DIR}/generated/setup.rc")
+    add_executable(waifu_setup WIN32 EXCLUDE_FROM_ALL ${setup_sources})
+    add_executable(waifu_setup_test WIN32 EXCLUDE_FROM_ALL ${setup_sources}) # Keeps to a sandbox. For tools/test_setup.py.
+    target_compile_definitions(waifu_setup_test PRIVATE SETUP_TESTING)
+    add_executable(waifu_setup_pack EXCLUDE_FROM_ALL src/setup/pack.cpp src/setup/archive.cpp src/setup/engine.cpp)
+    foreach(target waifu_setup waifu_setup_test waifu_setup_pack)
+        target_compile_features(${target} PRIVATE cxx_std_20)
+        set_target_properties(${target} PROPERTIES CXX_EXTENSIONS OFF MSVC_RUNTIME_LIBRARY MultiThreaded
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/setup/$<CONFIG>") # Apart from the app, which is packaged as a folder.
+        target_include_directories(${target} PRIVATE src src/setup)
+        target_include_directories(${target} SYSTEM PRIVATE "${imgui_SOURCE_DIR}" "${imgui_SOURCE_DIR}/backends")
+        target_compile_definitions(${target} PRIVATE UNICODE _UNICODE WAIFU_VERSION="${PROJECT_VERSION}")
+        target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8 /MP)
+        target_link_libraries(${target} PRIVATE cabinet bcrypt rstrtmgr shell32 ole32 advapi32 user32 gdi32 d3d11 dwmapi uuid)
+        # Setup is opened from the Downloads folder. Only Windows' own DLLs may be loaded, never one that lies next to it.
+        target_link_options(${target} PRIVATE /DEPENDENTLOADFLAG:0x800 /MANIFEST:NO)
+    endforeach()
+    set_target_properties(waifu_setup PROPERTIES OUTPUT_NAME compAInion-setup)
+endif()

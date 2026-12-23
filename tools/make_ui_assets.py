@@ -80,8 +80,9 @@ eclipse layers pause play repeat scan-face step-back step-forward sun-medium plu
 key-round palette plug shield-check smile audio-lines eye eye-off maximize-2 skip-forward""".split()
 FILLED = ["play", "pause", "square", "skip-forward"]
 script = "Promise.all(process.argv.slice(1).map(async n=>[n,(await import(`file:///%s/node_modules/lucide-react/dist/esm/icons/${n}.js`)).__iconNode])).then(r=>console.log(JSON.stringify(r)))" % web.as_posix().replace(" ", "%20")
-nodes = json.loads(subprocess.run(["node", "--input-type=module", "-e", script, "--", *ICONS], capture_output=True, text=True, check=True).stdout)
-assert len(nodes) == len(ICONS)
+LATER = ["arrow-left", "clipboard-paste"] # At the end, so the others keep their code points.
+nodes = json.loads(subprocess.run(["node", "--input-type=module", "-e", script, "--", *ICONS, *LATER], capture_output=True, text=True, check=True).stdout)
+assert len(nodes) == len(ICONS) + len(LATER)
 
 def shape(tag, a):
     path = pathops.Path(); pen = path.getPen()
@@ -131,12 +132,13 @@ def add(name, path, box=24.0):
     glyph = "i" + re.sub(r"\W", "_", name)
     glyphs[glyph] = pen.glyph(); order.append(glyph); cmap[0xE000 + len(names)] = glyph; names.append(name)
 
-for name, parts in nodes: add(name, outlined(parts))
+for name, parts in nodes[:len(ICONS)]: add(name, outlined(parts))
 for name in FILLED: add(name + "-fill", outlined(dict(nodes)[name], True))
 eye = {"y": 8.6, "width": 2.5, "height": 6, "rx": 1.25}
 add("logo", solid("M12 1.5a10.5 10.5 0 1 1-4.7 19.9L2 22.5l1.2-5A10.5 10.5 0 0 1 12 1.5Z", [{"x": 7.6, **eye}, {"x": 13.9, **eye}]))
 add("folder-back", solid("M4 13a5 5 0 015-5h10c4 0 4 5 8 5h16a5 5 0 015 5v21a5 5 0 01-5 5H9a5 5 0 01-5-5Z"), 52)
 add("folder-front", solid("M3 25a4 4 0 014-4h13c4 0 4-3 8-3h17a4 4 0 014 4l-1.6 17a6 6 0 01-6 5H10.6a6 6 0 01-6-5Z"), 52)
+for name, parts in nodes[len(ICONS):]: add(name, outlined(parts))
 glyphs[".notdef"] = TTGlyphPen(None).glyph()
 fb = FontBuilder(1000, isTTF=True)
 fb.setupGlyphOrder(order); fb.setupCharacterMap(cmap); fb.setupGlyf(glyphs)
@@ -145,7 +147,7 @@ fb.setupHorizontalHeader(ascent=1000, descent=0); fb.setupNameTable({"familyName
 fb.setupOS2(sTypoAscender=1000, sTypoDescender=0, usWinAscent=1000, usWinDescent=0); fb.setupPost()
 fb.save(out / "fonts" / "Icons.ttf")
 enum = lambda n: "".join(p.capitalize() for p in n.split("-"))
-header = "// Written by tools/make_assets.py from the website's icons (Lucide, ISC license).\n#pragma once\n\nnamespace ui {\n\nenum class Icon : unsigned short {\n    None = 0,\n"
+header = "// Written by tools/make_ui_assets.py from the website's icons (Lucide, ISC license).\n#pragma once\n\nnamespace ui {\n\nenum class Icon : unsigned short {\n    None = 0,\n"
 header += "".join(f"    {enum(n)} = 0x{0xE000 + i:X},\n" for i, n in enumerate(names)) + "};\n\n} // namespace ui\n"
 (out.parent / "src" / "ui" / "icons.hpp").write_text(header)
 

@@ -1,12 +1,12 @@
-# Builds the compAInion installer: a per-user Windows setup program that carries its own Python, Node.js and
+# Builds the compAInion installer (src/setup): one per-user setup program that carries its own Python, Node.js and
 # FFmpeg, so the person installing it needs nothing else. The speech model is downloaded on first run.
 #
 #   .\tools\package.ps1 -Version 1.0.0
 #
 # Output: build\package\compAInion-Setup-<version>.exe (and the staged folder in build\package\stage).
-# Needs: Visual Studio C++ tools, Python 3 with Jinja2 and pip, internet access, and Inno Setup 6 (winget install JRSoftware.InnoSetup).
+# Needs: Visual Studio C++ tools, Python 3 with Jinja2 and pip, and internet access.
 param(
-    [string]$Version = '0.8.0',
+    [string]$Version = '0.9.0',
     [switch]$SkipBuild,        # Reuse build\package\cmake from an earlier run.
     [switch]$IncludeModels     # Also bundle the character models in models\. Only do this for models you may redistribute.
 )
@@ -37,13 +37,10 @@ function Find-Cmake {
     if ($vs) { return $vs.FullName }
     return (Get-Command cmake -ErrorAction Stop).Source
 }
-function Find-Inno {
-    foreach ($candidate in @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "${env:ProgramFiles}\Inno Setup 6\ISCC.exe",
-                             "${env:LOCALAPPDATA}\Programs\Inno Setup 6\ISCC.exe")) {
-        if (Test-Path -LiteralPath $candidate) { return $candidate }
-    }
-    return $null
-}
+
+# Setup compares versions to tell an update from a repair, so the program and its installer have to agree.
+$built = [regex]::Match((Get-Content -Raw (Join-Path $project 'CMakeLists.txt')), 'project\([^)]*VERSION\s+([\d.]+)').Groups[1].Value
+if ($built -ne $Version) { throw "CMakeLists.txt says version $built, not $Version." }
 
 # Git ignores these, so a clean checkout lacks them, and without the sample a new install cannot start.
 foreach ($asset in 'assets/CesiumMan.glb', 'assets/fonts/InterVariable.ttf') {
@@ -61,7 +58,7 @@ if (-not $SkipBuild) {
     # The build only adds files here, so anything an earlier version copied would be packaged too.
     $assets = Join-Path $out 'Release/assets'
     if (Test-Path -LiteralPath $assets) { Remove-Item -Recurse -Force -LiteralPath $assets }
-    & $cmake --build $out --config Release --parallel --target waifu_viewer
+    & $cmake --build $out --config Release --parallel --target waifu_viewer waifu_setup waifu_setup_pack
     if ($LASTEXITCODE) { throw 'Build failed.' }
 }
 $release = Join-Path $out 'Release'
@@ -77,7 +74,7 @@ if ($LASTEXITCODE -ge 8) { throw 'Copying the build output failed.' }
 $tools = New-Item -ItemType Directory -Force (Join-Path $stage 'tools')
 # Only files in Git: the folder may also hold scripts for a character that is still being made.
 git -C $project ls-files -- 'tools/*' | Where-Object { $_ -notmatch '^tools/.*/' } | ForEach-Object { Get-Item -LiteralPath (Join-Path $project $_) } |
-    Where-Object { $_.Extension -in '.py', '.mjs', '.txt' -and $_.Name -notmatch '^(test_|apply_|import_|make_|patch_|merge-|zzz_)' } |
+    Where-Object { $_.Extension -in '.py', '.mjs', '.txt' -and $_.Name -notmatch '^(test_|setup_harness|apply_|import_|make_|patch_|merge-|zzz_)' } |
     Copy-Item -Destination $tools
 # The phone bridge serves the stage and shader sources from the install folder.
 Copy-Item (Join-Path $project 'tools/remote_stage') $tools -Recurse
@@ -158,15 +155,11 @@ Get-ChildItem $packages -Directory -Filter '*.dist-info' | ForEach-Object {
     if (-not $found) { Write-Host "No license file in $name; check its metadata." -ForegroundColor Yellow }
 }
 
-# 7. The installer.
-Step 'Compiling the installer'
-$inno = Find-Inno
-if (-not $inno) {
-    Write-Host "Inno Setup 6 was not found. Install it (winget install JRSoftware.InnoSetup) and run again with -SkipBuild." -ForegroundColor Yellow
-    Write-Host "The staged folder is ready at $stage"
-    exit 2
-}
-& $inno "/DAppVersion=$Version" "/DStageDir=$stage" "/DOutputDir=$work" (Join-Path $PSScriptRoot 'installer.iss')
-if ($LASTEXITCODE) { throw 'Inno Setup failed.' }
+# 7. The installer: the setup program with the staged files packed behind it.
+Step 'Packing the installer'
+$setup = Join-Path $out 'setup/Release'
+$installer = Join-Path $work "compAInion-Setup-$Version.exe"
+& (Join-Path $setup 'waifu_setup_pack.exe') (Join-Path $setup 'compAInion-setup.exe') $stage $Version $installer
+if ($LASTEXITCODE) { throw 'Packing the installer failed.' }
 Write-Host ''
-Write-Host "Installer: $(Join-Path $work "compAInion-Setup-$Version.exe")" -ForegroundColor Green
+Write-Host "Installer: $installer" -ForegroundColor Green

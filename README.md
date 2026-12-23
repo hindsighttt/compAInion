@@ -26,12 +26,16 @@ compAInion is a real-time desktop companion. A toon-shaded 3D character renders 
 You need Windows 10 or 11 (64-bit) with an OpenGL 3.3 graphics driver, a microphone, and an internet connection for the first launch.
 
 1. Download `compAInion-Setup-<version>.exe` from the release and run it. It installs for your user only (no administrator prompt) and includes its own Python, Node.js and FFmpeg, so there is nothing else to install.
-2. The installer asks for your DeepSeek and Fish Audio API keys and saves them only on this PC. You can skip this and add them later (see [API keys](#api-keys)).
+2. Click **Install**, or **Options** first to pick the folder, a desktop shortcut and starting with Windows. It then asks for your DeepSeek and Fish Audio API keys and saves them only on this PC. You can skip this and add them later (see [API keys](#api-keys)).
 3. Start compAInion from the Start menu. On the first launch it downloads the Parakeet speech model (about 650 MB) and shows the progress in Studio; after that it starts offline-ready and listening.
+
+To update, run the newer installer: your characters, settings, keys and own files stay as they are, and if anything goes wrong the old version is put back. Running the same version again offers a repair. Uninstall from Windows' **Settings → Apps**, where you can also choose to delete your data.
+
+For scripts, `compAInion-Setup-<version>.exe --silent` installs or updates without a window. Add `--folder <path>`, `--desktop-shortcut`, `--start-with-windows` or `--close-app` as needed. It exits with 0 when done, 1 on an error, 2 when compAInion is open, 3 without enough space, 4 when the download is damaged and 5 when it can't be installed there. `Uninstall.exe --silent` in the install folder removes it again, with `--delete-data` also your data.
 
 Licenses for everything bundled are in the `licenses` folder of the install and in `licenses/THIRD-PARTY-NOTICES.md`.
 
-Running from a source checkout instead? Install [Python 3.10+](https://www.python.org/downloads/windows/) (tick **Add python.exe to PATH**) and [Node.js 20+ LTS](https://nodejs.org), double-click **Setup.cmd** once (it installs speech-to-text, asks for the keys and offers a shortcut), then run `build\Release\compAInion.exe`. To build the installer yourself, run `.\tools\package.ps1 -Version 1.0.0` (needs Visual Studio C++ tools, Python with Jinja2, and Inno Setup 6). It does not bundle `models\` unless you pass `-IncludeModels`, so only do that for models you are allowed to redistribute.
+Running from a source checkout instead? Install [Python 3.10+](https://www.python.org/downloads/windows/) (tick **Add python.exe to PATH**) and [Node.js 20+ LTS](https://nodejs.org), double-click **Setup.cmd** once (it installs speech-to-text, asks for the keys and offers a shortcut), then run `build\Release\compAInion.exe`. To build the installer yourself, run `.\tools\package.ps1 -Version <the version in CMakeLists.txt>` (needs Visual Studio C++ tools and Python with Jinja2). The installer itself is in `src/setup`, and `python tools/test_setup.py` tests it in a sandbox. It does not bundle `models\` unless you pass `-IncludeModels`, so only do that for models you are allowed to redistribute.
 
 No console window appears. Talk to her with your push-to-talk key (**V** by default, set under **Settings → Shortcuts**), or set **Settings → Microphone → When to listen** to **Always**. Click **Go Live** in the top bar to put her on your desktop, and press **Ctrl+Shift+F4** to come back.
 
@@ -462,6 +466,7 @@ The viewer supports skeletal and node animation, morph targets, vertex colors, 3
 | `src/renderer.*`, `shaders/` | OpenGL passes and live-editable GLSL |
 | `src/render_settings*` | Render settings, presets and the field list the UI is built from |
 | `src/tuning_panel.*` | Studio state, voice controls and input handling |
+| `src/setup/` | The installer: the window (`window`, `mascot`, `main`), what it does to the PC (`engine`) and the packed files (`archive`, `pack`) |
 | `src/ui/` | The Studio interface: drawing and animation (`kit`), controls (`widgets`), the window around her (`shell`, `stage`), one file per workspace, and settings |
 | `src/background_load.*`, `src/window_frame.*` | Loading behind the opening animation, and the custom title bar |
 | `tools/make_ui_assets.py` | Builds the interface fonts, icons and backdrop |

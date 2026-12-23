@@ -15,8 +15,8 @@ float buttonWidth(std::string_view label, bool icon = false, float padding = 16)
 bool button(Id id, const Rect& r, std::string_view label, Tone tone = Tone::Quiet, Icon icon = Icon::None, bool enabled = true,
             const Type& type = medium13);
 bool ghostButton(Id id, const Rect& r, std::string_view label); // No background until the pointer is on it.
-float splitWidth(std::string_view label);
-bool splitButton(Id id, const Rect& r, std::string_view label);
+float splitWidth(std::string_view label, const Type& type = medium13, float padding = 16);
+bool splitButton(Id id, const Rect& r, std::string_view label, const Type& type = medium13, float padding = 16, bool enabled = true);
 
 struct IconOptions {
     float size = 36, glyph = 16, radius = 12;

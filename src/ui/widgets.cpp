@@ -91,18 +91,20 @@ bool ghostButton(Id key, const Rect& r, std::string_view label) {
     return h.clicked;
 }
 
-float splitWidth(std::string_view label) { return textWidth(label, medium13) + 32 + 36; }
+float splitWidth(std::string_view label, const Type& type, float padding) { return textWidth(label, type) + padding * 2 + 36; }
 
-bool splitButton(Id key, const Rect& r, std::string_view label) {
-    const Hit h = hit(key, r, label);
+bool splitButton(Id key, const Rect& r, std::string_view label, const Type& type, float padding, bool enabled) {
+    const Hit h = hit(key, r, label, enabled);
+    // Its parts overlap, so a disabled one is mixed with what is behind it instead of being see-through.
+    const auto shade = [&](Color c) { return enabled ? c : lerp(theme.surface, c, 0.4f); };
     const Press press(key, r, h.held);
     auto* list = ImGui::GetWindowDrawList();
     const float t = tween(id(key, "h"), h.hovered ? 1.0f : 0.0f, 0.3f, swift);
     const Rect grown{r.x - 4 * t, r.y, r.w + 4 * t, r.h}; // Its neighbors make room.
-    fill(list, grown, theme.a, 12);
-    fill(list, {grown.x, r.y, grown.w - 36, r.h}, theme.fg, 12);
-    textIn(list, {grown.x + 16, r.y, r.w - 52, r.h}, label, medium13, theme.bg);
-    icon(list, Icon::ArrowUpRight, r.r() - 18 + 2 * t, r.cy() - 2 * t, 16, theme.onA);
+    fill(list, grown, shade(theme.a), 12);
+    fill(list, {grown.x, r.y, grown.w - 36, r.h}, shade(theme.fg), 12);
+    textIn(list, {grown.x + padding, r.y, r.w - 36 - padding, r.h}, label, type, shade(theme.bg));
+    icon(list, Icon::ArrowUpRight, r.r() - 18 + 2 * t, r.cy() - 2 * t, 16, shade(theme.onA));
     if (h.focused) focusRing(r, 12);
     return h.clicked;
 }

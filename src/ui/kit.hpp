@@ -23,6 +23,8 @@ struct ImGuiWindow;
 namespace ui {
 
 inline std::filesystem::path assets = "assets"; // Set before setup().
+inline std::vector<char> (*bundled)(const char* file) = nullptr; // Or where the fonts are read from instead.
+inline ImVec2 smallest{1240, 700}; // In a smaller window everything is drawn smaller.
 
 // ----- Geometry ----------------------------------------------------------------------------------
 struct Rect {

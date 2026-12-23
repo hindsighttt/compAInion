@@ -16,7 +16,7 @@ font licenses are next to those files in the install folder.
 | ONNX Runtime (inside the sherpa-onnx wheel, and the onnxruntime-directml wheel) | MIT, (c) Microsoft | https://github.com/microsoft/onnxruntime |
 | DirectML (DirectML.dll, inside the onnxruntime-directml wheel) | Microsoft Software License Terms for DirectML | https://www.nuget.org/packages/Microsoft.AI.DirectML |
 | GLFW | zlib | Linked into compAInion.exe |
-| Dear ImGui | MIT | Linked into compAInion.exe |
+| Dear ImGui | MIT | Linked into compAInion.exe and the installer |
 | glad, glm, cgltf | MIT | Linked into compAInion.exe |
 | stb (stb_image and friends) | Public domain or MIT | Linked into compAInion.exe |
 | miniaudio | Public domain or MIT-0 | Linked into compAInion.exe |

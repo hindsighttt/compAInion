@@ -1,0 +1,37 @@
+#include <windows.h>
+
+SETUP_ICON ICON "@CMAKE_CURRENT_SOURCE_DIR@/src/app_icon.ico"
+1 RT_MANIFEST "@CMAKE_CURRENT_SOURCE_DIR@/src/setup/setup.manifest"
+
+100 RCDATA "@CMAKE_CURRENT_SOURCE_DIR@/assets/fonts/Geist-Regular.ttf"
+101 RCDATA "@CMAKE_CURRENT_SOURCE_DIR@/assets/fonts/Geist-Regular-Ext.ttf"
+102 RCDATA "@CMAKE_CURRENT_SOURCE_DIR@/assets/fonts/Geist-Medium.ttf"
+103 RCDATA "@CMAKE_CURRENT_SOURCE_DIR@/assets/fonts/Geist-Medium-Ext.ttf"
+104 RCDATA "@CMAKE_CURRENT_SOURCE_DIR@/assets/fonts/Geist-SemiBold.ttf"
+105 RCDATA "@CMAKE_CURRENT_SOURCE_DIR@/assets/fonts/Geist-SemiBold-Ext.ttf"
+106 RCDATA "@CMAKE_CURRENT_SOURCE_DIR@/assets/fonts/InstrumentSerif-Italic.ttf"
+107 RCDATA "@CMAKE_CURRENT_SOURCE_DIR@/assets/fonts/Icons.ttf"
+108 RCDATA "@CMAKE_CURRENT_SOURCE_DIR@/assets/fonts/kerning.bin"
+
+1 VERSIONINFO
+FILEVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+PRODUCTVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "compAInion"
+            VALUE "FileDescription", "compAInion Setup"
+            VALUE "FileVersion", "@PROJECT_VERSION@"
+            VALUE "ProductName", "compAInion"
+            VALUE "ProductVersion", "@PROJECT_VERSION@"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
