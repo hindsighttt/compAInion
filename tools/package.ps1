@@ -103,6 +103,10 @@ python -m pip install --disable-pip-version-check --no-compile --only-binary=:al
     --python-version $shortDotted --implementation cp --target $packages `
     -r (Join-Path $PSScriptRoot 'requirements-runtime.txt')
 if ($LASTEXITCODE) { throw 'Installing the Python packages failed.' }
+# Runs Fluid Speech Pro on the graphics card. It needs only numpy; its listed dependencies would add 70 MB.
+python -m pip install --disable-pip-version-check --no-compile --only-binary=:all: --platform win_amd64 `
+    --python-version $shortDotted --implementation cp --target $packages --no-deps 'onnxruntime-directml==1.24.4'
+if ($LASTEXITCODE) { throw 'Installing the graphics card support failed.' }
 
 # 4. Node.js (latest 22.x LTS).
 Step 'Bundling Node.js'

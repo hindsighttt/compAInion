@@ -50,6 +50,9 @@ struct VoiceControls : CharacterVoice {
     // Shows the user's words on screen while they talk. Saved in its own file, which the voice process reads too.
     void setShowTranscript(bool enabled);
     bool showTranscript = false;
+    // Runs Fluid Speech Pro on the graphics card. The voice process reads its file when it starts.
+    void setSpeechOnGpu(bool enabled);
+    bool speechOnGpu = false;
     // A gesture picked while she speaks loops until she finishes talking. Saved in its own file.
     void setHoldGestures(bool enabled);
     bool holdGestures = false;
@@ -237,6 +240,7 @@ struct SettingsWindow {
     double nextLevelRead = 0.0;
     // What voice chat started with, to show when a change needs a restart.
     std::optional<int> speechModelAtStart;
+    bool speechOnGpuAtStart = false;
     bool phoneAccessAtStart = false;
     bool phoneAccess = false;
     bool phonePaired = false;

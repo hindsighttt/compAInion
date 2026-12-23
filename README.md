@@ -278,7 +278,7 @@ Run the viewer with no arguments, or start the launcher directly:
 ```
 
 The pipeline:
-1. She transcribes speech locally. Parakeet v3 is the default. To use Fluid Speech Pro, select it under **Properties → Microphone → Speech Model** and restart compAInion. The first launch with Pro downloads about 800 MB. No microphone audio leaves your computer. [Fluid Speech Pro model card](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx)
+1. She transcribes speech locally. Parakeet v3 is the default. To use Fluid Speech Pro, select it under **Properties → Microphone → Speech Model** and restart compAInion. The first launch with Pro downloads about 800 MB. With Pro, **Settings → Microphone → Use graphics card** makes her understand you, and Dictation paste your words, much sooner. It is off by default, needs a restart and about 1.3 GB of graphics memory, and works with DirectX 12 cards. If the card can't be used, the processor takes over and a message says so. No microphone audio leaves your computer. [Fluid Speech Pro model card](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx)
 2. DeepSeek receives the transcript and recent turns.
 3. Fish Audio speaks the reply while lip sync animates her mouth.
 
@@ -304,7 +304,7 @@ The microphone pauses while she talks. Close the viewer or press Ctrl+C to end t
 
 **Microphone tab**
 - Input device, mute, and an optional on-screen microphone level overlay.
-- **Show what I'm saying** puts your words on screen while you talk. It is off by default and applies at once. The words are a preview and may change; she answers the final transcription. With Fluid Speech Pro, Parakeet makes the preview and is downloaded if missing.
+- **Show what I'm saying** puts your words on screen while you talk. It is off by default and applies at once. The words are a preview and may change; she answers the final transcription. With Fluid Speech Pro, Parakeet makes the preview and is downloaded if missing, unless **Use graphics card** is on: then Pro makes it too.
 - **Mic Mode:** **Always** listens after each pause. **Hold** records while you hold the push-to-talk key. **Toggle** starts and stops recording with each press. Hold and Toggle also let you interrupt her mid-sentence.
 - Recordings have no length limit. Long speech is decoded in pieces at its quietest moments, and in Always mode it is sent only once you actually pause.
 

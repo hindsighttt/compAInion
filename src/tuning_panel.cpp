@@ -248,6 +248,9 @@ VoiceControls::VoiceControls(const std::filesystem::path& directory, std::filesy
     std::ifstream transcript(directory / "show-transcript.txt");
     std::string transcriptMode;
     showTranscript = transcript >> transcriptMode && transcriptMode == "on";
+    std::ifstream speechGpu(directory / "speech-gpu.txt");
+    std::string speechGpuMode;
+    speechOnGpu = speechGpu >> speechGpuMode && speechGpuMode == "on";
     std::ifstream thinkingPose(directory / "thinking-pose.txt");
     std::string thinkingMode;
     if (thinkingPose >> thinkingMode) animateReplies = thinkingMode != "off";
@@ -506,6 +509,13 @@ void VoiceControls::setShowTranscript(bool enabled) {
         out << (enabled ? "on" : "off") << '\n';
     });
     showTranscript = enabled;
+}
+
+void VoiceControls::setSpeechOnGpu(bool enabled) {
+    writeVoiceControl(settingsFile.parent_path() / "speech-gpu.txt", [&](auto& out) {
+        out << (enabled ? "on" : "off") << '\n';
+    });
+    speechOnGpu = enabled;
 }
 
 void VoiceControls::setDesktopPermissions(int mode) {

@@ -423,7 +423,7 @@ void SettingsUi::microphone(TuningPanel& t) {
 #ifdef _WIN32
     w.voiceEdited |= bui::settingToggle({"Level meter on the desktop", "A small overlay while she listens."}, &voice->microphoneOverlay);
     if (bool on = voice->showTranscript;
-        bui::settingToggle({"Show what I'm saying", voice->speechModel == 1
+        bui::settingToggle({"Show what I'm saying", voice->speechModel == 1 && !voice->speechOnGpu
                                 ? "Your words appear on screen as you talk. Uses Parakeet for this (about 650 MB)."
                                 : "Your words appear on screen as you talk."}, &on))
         attempt(t.status_, [&] { voice->setShowTranscript(on); });
@@ -445,6 +445,12 @@ void SettingsUi::microphone(TuningPanel& t) {
                                            : "Turns what you say into text, on this computer.",
                                        voice->speechModel != w.speechModelAtStart ? restartBadge : nullptr},
                                       &voice->speechModel, speechModels, 2);
+#ifdef _WIN32
+    if (bool on = voice->speechOnGpu; voice->speechModel == 1 &&
+        bui::settingToggle({"Use graphics card", "Understands you faster. Uses about 1.3 GB of graphics memory while voice chat runs.",
+                            on != w.speechOnGpuAtStart ? restartBadge : nullptr}, &on))
+        attempt(t.status_, [&] { voice->setSpeechOnGpu(on); });
+#endif
 #ifdef _WIN32
     bui::settingsSection("Dictation", "Types what you say into the app you're using. She doesn't hear it.");
     w.voiceEdited |= shortcutSetting(t, 43, "Dictation shortcut", nullptr, voice->dictationShortcut, t.voiceConflicts(3), true);
@@ -878,7 +884,10 @@ void SettingsUi::pages(TuningPanel& t, SettingsPageId page) {
 void SettingsUi::draw(TuningPanel& t) {
     auto& w = t.settingsWindow_;
     auto& io = ImGui::GetIO();
-    if (!w.speechModelAtStart && t.frame_.voice) w.speechModelAtStart = t.frame_.voice->speechModel;
+    if (!w.speechModelAtStart && t.frame_.voice) {
+        w.speechModelAtStart = t.frame_.voice->speechModel;
+        w.speechOnGpuAtStart = t.frame_.voice->speechOnGpu;
+    }
     const bool idle = t.recordingId_ < 0 && t.capturedKey_ == GLFW_KEY_UNKNOWN;
     // The empty search field takes the cursor when the window opens, which shouldn't cost an extra Esc to close.
     const bool typing = ImGui::GetCurrentContext()->ActiveId != 0 && !w.emptySearchFocused;

@@ -768,7 +768,7 @@ struct StudioUi {
             bui::hint("A small level meter on the desktop while she listens.");
             if (bool value = voice->showTranscript; bui::propCheck("Show what I'm saying", &value))
                 guarded(t, [&] { voice->setShowTranscript(value); });
-            bui::hint(voice->speechModel == 1
+            bui::hint(voice->speechModel == 1 && !voice->speechOnGpu
                           ? "Your words appear on screen as you talk. Uses Parakeet for this (about 650 MB)."
                           : "Your words appear on screen as you talk.");
 #endif
@@ -778,7 +778,13 @@ struct StudioUi {
             static constexpr const char* speechModels[]{"Parakeet v3", "Fluid Speech Pro"};
             changed |= bui::propEnum("Speech Model", &voice->speechModel, speechModels, 2);
             bui::hint("Changes apply when you restart compAInion.");
-            if (voice->speechModel == 1) bui::hint("Fluid Speech Pro downloads about 800 MB on first use.");
+            if (voice->speechModel == 1) {
+                bui::hint("Fluid Speech Pro downloads about 800 MB on first use.");
+#ifdef _WIN32
+                if (bool value = voice->speechOnGpu; bui::propCheck("Use graphics card", &value))
+                    guarded(t, [&] { voice->setSpeechOnGpu(value); });
+#endif
+            }
         }
         bui::endPanel();
         if (bui::beginPanel("Talking", true)) {

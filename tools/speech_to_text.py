@@ -65,7 +65,45 @@ def model_file(folder, name):
     return str(path)
 
 
+def load_gpu_engine(args):
+    """Fluid Speech Pro on the graphics card, or on the processor when the card can't be used or stops working."""
+    import gpu_speech
+
+    def give_up(error):
+        print(f"The graphics card can't transcribe, so the processor does: {error}", file=sys.stderr, flush=True)
+        if notify := getattr(args, "on_gpu_failed", None):
+            notify()
+        return load_engine(FLUID_SPEECH_PRO, argparse.Namespace(**{**vars(args), "gpu": False}))[0]
+
+    try:
+        recognize = gpu_speech.load(args.models)
+    except FileNotFoundError:
+        raise
+    except Exception as error:
+        return give_up(error)
+    fallback = None
+    switching = Lock()
+
+    def decode(samples):
+        nonlocal fallback
+        if fallback is None:
+            try:
+                if samples.size > gpu_speech.MAX_SAMPLES:
+                    return decode_long(recognize, samples)
+                return recognize(samples)
+            except Exception as error:  # For example, the driver restarted or a game took all its memory.
+                with switching:
+                    if fallback is None:
+                        fallback = give_up(error)
+        return fallback(samples)
+
+    return decode
+
+
 def load_engine(name, args):
+    if name == FLUID_SPEECH_PRO and getattr(args, "gpu", False):
+        return load_gpu_engine(args), None
+
     if name in ("whisper", "whisper-base"):
         from faster_whisper import WhisperModel
 
@@ -718,6 +756,7 @@ def main():
     parser.add_argument("--threads", type=int, default=min(6, os.cpu_count() or 1))
     parser.add_argument("--language", help="Whisper language code, e.g. en, fr or nl. Default is auto.")
     parser.add_argument("--whisper-device", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument("--gpu", action="store_true", help="Run Fluid Speech Pro on the graphics card")
     parser.add_argument("--device", type=int, help="Input device index from --devices")
     parser.add_argument("--json", action="store_true", help="Emit JSON lines for a caller to consume")
     args = parser.parse_args()

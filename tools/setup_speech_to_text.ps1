@@ -44,6 +44,10 @@ if (-not (Test-Path -LiteralPath $runtime)) {
 }
 & $runtime -m pip install --disable-pip-version-check 'faster-whisper==1.2.1' 'sherpa-onnx>=1.12,<2' 'sounddevice>=0.5,<1' 'comtypes>=1.4,<2'
 if ($LASTEXITCODE -ne 0) { throw 'Could not install the speech-to-text dependencies.' }
+# The DirectML build replaces the plain ONNX Runtime that faster-whisper installs; both use the same folder.
+& $runtime -m pip uninstall --yes --quiet onnxruntime
+& $runtime -m pip install --disable-pip-version-check --no-deps --force-reinstall 'onnxruntime-directml==1.24.4'
+if ($LASTEXITCODE -ne 0) { throw 'Could not install the graphics card support.' }
 
 if ($Engine -in 'parakeet', 'whisper', 'whisper-base', 'all') {
     $vad = Join-Path $models 'silero_vad.onnx'

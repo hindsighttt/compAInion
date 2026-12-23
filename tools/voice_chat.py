@@ -17,6 +17,7 @@ from typing import NamedTuple
 from coding_delegates import AGENTS, command_prefix
 from desktop_agent import DesktopTools, windows_approval
 from dictation import Dictation
+import gpu_speech
 from live_transcript import LiveTranscript, transcript_file
 from model_setup import FLUID_SPEECH_PRO, ensure_speech_models, missing_models
 from remote_bridge import RemoteBridge, remote_enabled, remote_token
@@ -254,9 +255,17 @@ def full_disk_access(path):
         return False
 
 
+GPU_FAILED = "Graphics card unavailable for speech. Using the processor."
+
+
 def live_transcript(args, cancelled):
     """The preview of what the user is saying, switched by "Show what I'm saying" in the settings."""
     def load():
+        if args.gpu:
+            try:
+                return gpu_speech.load(args.models)  # The same one that writes the final text, and fast enough.
+            except Exception:  # Already reported by the main recognizer.
+                pass
         # The other recognizers are too slow to repeat while the user talks, so Parakeet makes their preview.
         ensure_speech_models(args.models, lambda state: print(f"Live transcript: {state}", file=sys.stderr, flush=True),
                              cancelled, engine="parakeet")
@@ -284,6 +293,7 @@ def run_session(args, session_directory):
     settings = read_voice_settings()
     if args.engine is None:
         args.engine = FLUID_SPEECH_PRO if settings.speech_model == 1 else "parakeet"
+    args.gpu = args.engine == FLUID_SPEECH_PRO and full_disk_access(VOICE_DIR / "speech-gpu.txt")
     if args.device is not None:
         if args.device not in microphones:
             raise RuntimeError("The requested microphone is unavailable for shared 16 kHz mono capture.")
@@ -520,7 +530,7 @@ def converse(args, command, environment, desktop, finished_agents, microphones, 
             if args.engine in ("parakeet", FLUID_SPEECH_PRO):
                 # First run: fetch the speech model now that Studio is open to show the progress.
                 ensure_speech_models(args.models, set_voice_status, lambda: chat.poll() is not None, engine=args.engine)
-                if args.engine != "parakeet" and full_disk_access(VOICE_DIR / "show-transcript.txt"):
+                if args.engine != "parakeet" and not args.gpu and full_disk_access(VOICE_DIR / "show-transcript.txt"):
                     try:
                         ensure_speech_models(args.models, set_voice_status, lambda: chat.poll() is not None,
                                              engine="parakeet")
@@ -537,9 +547,11 @@ def converse(args, command, environment, desktop, finished_agents, microphones, 
                     return device, False, mode, active, True
                 return device, bool(settings.mute_mic), mode, active and not settings.mute_mic, False
 
+            live = live_transcript(args, lambda: chat.poll() is not None)
+            args.on_gpu_failed = lambda: live.notice(GPU_FAILED)
             listen(args, on_final=turn, should_stop=lambda: chat.poll() is not None,
                    input_controls=input_controls, on_status=listen_status, on_meter=publish_meter,
-                   on_idle=next_report, live=live_transcript(args, lambda: chat.poll() is not None),
+                   on_idle=next_report, live=live,
                    dictation=dictation)
             return chat.poll() or 0
         finally:

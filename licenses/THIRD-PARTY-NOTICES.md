@@ -13,7 +13,8 @@ font licenses are next to those files in the install folder.
 | FFmpeg (LGPL build, unmodified, from BtbN/FFmpeg-Builds) | LGPL 3 (built with --enable-version3, no GPL or nonfree parts) | See below |
 | numpy, sounddevice, comtypes, cffi and their dependencies | BSD, MIT | `licenses/python-packages/` |
 | sherpa-onnx (including its sherpa-onnx-core wheel) | Apache 2.0, (c) the k2-fsa authors, https://github.com/k2-fsa/sherpa-onnx | The core wheel ships no license file of its own; this entry is its notice |
-| ONNX Runtime (inside the sherpa-onnx wheel) | MIT, (c) Microsoft | https://github.com/microsoft/onnxruntime |
+| ONNX Runtime (inside the sherpa-onnx wheel, and the onnxruntime-directml wheel) | MIT, (c) Microsoft | https://github.com/microsoft/onnxruntime |
+| DirectML (DirectML.dll, inside the onnxruntime-directml wheel) | Microsoft Software License Terms for DirectML | https://www.nuget.org/packages/Microsoft.AI.DirectML |
 | GLFW | zlib | Linked into compAInion.exe |
 | Dear ImGui | MIT | Linked into compAInion.exe |
 | glad, glm, cgltf | MIT | Linked into compAInion.exe |
