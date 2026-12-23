@@ -695,7 +695,11 @@ struct Avatar::Impl {
         int width{}, height{}, channels{};
         const std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels(
             stbi_load_from_memory(bytes, static_cast<int>(length), &width, &height, &channels, 4), stbi_image_free);
-        if (!pixels) throw std::runtime_error("Cannot decode material texture as PNG or JPEG");
+        if (!pixels) {
+            const std::string reason = stbi_failure_reason() ? stbi_failure_reason() : "";
+            if (reason == "outofmem") throw std::runtime_error("Not enough memory to load the character. Close some programs and try again.");
+            throw std::runtime_error("Cannot decode material texture as PNG or JPEG (" + reason + ")");
+        }
         GLint textureLimit{};
         glGetIntegerv(GL_MAX_TEXTURE_SIZE, &textureLimit);
         if (width > textureLimit || height > textureLimit) {
@@ -804,6 +808,10 @@ struct Avatar::Impl {
         const auto jointData = unpack(attribute(source, cgltf_attribute_type_joints));
         const auto weightData = unpack(attribute(source, cgltf_attribute_type_weights));
         const auto* colors = attribute(source, cgltf_attribute_type_color);
+        // The second set names each part of the eye: its red value picks the part's tint and opacity in the palette.
+        if (primitive.toonData == 4) {
+            if (const auto* parts = attribute(source, cgltf_attribute_type_color, 1)) colors = parts;
+        }
         const auto colorData = unpack(colors);
         const auto colorWidth = colors ? cgltf_num_components(colors->type) : 0;
         const auto count = positions->count;
@@ -1136,7 +1144,7 @@ void Avatar::Impl::draw(const MeshUniforms& uniforms, const glm::mat4& view, Mes
         glUniform1i(uniforms.skinOffset, offset);
         glUniform4fv(uniforms.baseColor, 1, glm::value_ptr(primitive.color));
         // alphaOverride 1 cuts out everything under half opacity; it is how the depth pre-pass below tells
-        // the opaque part of a layer from its soft edge.
+        // the opaque part of a layer from its soft edge. 2 blends a primitive its material calls opaque.
         glUniform1i(uniforms.alphaMode, alphaOverride >= 0 ? alphaOverride : primitive.alpha);
         glUniform1f(uniforms.alphaCutoff, alphaOverride >= 0 ? 0.5f : primitive.cutoff);
         glUniform1i(uniforms.unlit, primitive.unlit ? 1 : 0);
@@ -1165,9 +1173,11 @@ void Avatar::Impl::draw(const MeshUniforms& uniforms, const glm::mat4& view, Mes
         else glDrawArrays(GL_TRIANGLES, 0, primitive.count);
     };
 
-    std::vector<const Primitive*> transparent;
+    std::vector<const Primitive*> transparent, eyes;
     for (const auto& primitive : primitives) {
-        if (primitive.alpha != cgltf_alpha_mode_blend || (pass == MeshPass::Shadow && blendedCasters)) {
+        if (pass == MeshPass::Color && primitive.toonData == 4) {
+            eyes.push_back(&primitive);
+        } else if (primitive.alpha != cgltf_alpha_mode_blend || (pass == MeshPass::Shadow && blendedCasters)) {
             render(primitive);
         } else if (pass == MeshPass::Color) {
             transparent.push_back(&primitive);
@@ -1202,6 +1212,25 @@ void Avatar::Impl::draw(const MeshUniforms& uniforms, const glm::mat4& view, Mes
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
     }
+    if (!eyes.empty()) {
+        // Painted over the white of the eye, which belongs to the lash layer above: the iris, the shadow the
+        // lashes cast on it, then the highlight.
+        glEnable(GL_BLEND);
+        glDepthMask(GL_FALSE);
+        glDepthFunc(GL_LEQUAL);
+        for (const auto* primitive : eyes) {
+            for (int layer = 1; layer <= 3; ++layer) {
+                glUniform1i(uniforms.eyeLayer, layer);
+                if (layer == 2) glBlendFuncSeparate(GL_DST_COLOR, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+                else glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+                render(*primitive, 2);
+            }
+        }
+        glUniform1i(uniforms.eyeLayer, 0);
+        glDepthFunc(GL_LESS);
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+    }
     if (outline) glCullFace(GL_BACK);
     glFrontFace(GL_CCW);
     glBindVertexArray(0);
@@ -1213,6 +1242,39 @@ Bounds Avatar::bounds() const { return impl_->bounds; }
 glm::vec3 Avatar::groundMotion() const {
     if (!impl_->followRoot) return glm::vec3(0.0f);
     return (glm::vec3(impl_->world[*impl_->followRoot][3]) - impl_->restRootPosition) * glm::vec3(1.0f, 0.0f, 1.0f);
+}
+namespace {
+std::string lowerName(const cgltf_node& node) {
+    std::string name = node.name ? node.name : "";
+    std::ranges::transform(name, name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return name;
+}
+} // namespace
+
+std::optional<glm::vec3> Avatar::head() const {
+    const auto& impl = *impl_;
+    for (const auto i : impl.nodeOrder) {
+        const auto name = lowerName(impl.data->nodes[i]);
+        // Such as "Bip001 Head", "J_Bip_C_Head" and "mixamorig:Head".
+        if (name.ends_with("head") && !name.ends_with("forehead")) return glm::vec3(impl.world[i][3]);
+    }
+    return std::nullopt;
+}
+bool Avatar::facesBack() const {
+    const auto& impl = *impl_;
+    // How far forward the bones named after a part are from their parent, on average.
+    const auto forward = [&](std::string_view part) {
+        float sum = 0.0f;
+        for (const auto i : impl.nodeOrder) {
+            const auto& node = impl.data->nodes[i];
+            const auto name = lowerName(node);
+            if (node.mesh || !node.parent || name.find(part) == std::string::npos || name.find("brow") != std::string::npos) continue;
+            sum += impl.world[i][3].z - impl.world[impl.nodeIndex(node.parent)][3].z;
+        }
+        return sum;
+    };
+    const float eyes = forward("eye");
+    return (eyes != 0.0f ? eyes : forward("toe")) < 0.0f;
 }
 std::size_t Avatar::triangleCount() const { return impl_->triangles; }
 std::size_t Avatar::clipCount() const { return impl_->clips.size(); }

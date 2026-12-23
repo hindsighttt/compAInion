@@ -202,6 +202,10 @@ int StudioUi::characterNumber(TuningPanel& t) {
     const auto active = std::ranges::find(t.characters_, t.activeCharacter_, &CharacterEntry::id);
     return active != t.characters_.end() ? static_cast<int>(active - t.characters_.begin()) : 0;
 }
+std::filesystem::path StudioUi::characterPicture(const TuningPanel& t) {
+    const auto active = std::ranges::find(t.characters_, t.activeCharacter_, &CharacterEntry::id);
+    return active != t.characters_.end() ? active->headshot : std::filesystem::path{};
+}
 std::string StudioUi::binding(const TuningPanel& t, StudioAction action) {
     return shortcutName(t.desktopPresentation_.studio[static_cast<std::size_t>(action)]);
 }
@@ -378,7 +382,7 @@ void StudioUi::topBar(TuningPanel& t) {
         {
             const Group press(list);
             fill(list, person, theme.controlRest.fade(tween(id(people, "h"), ph.hovered ? 1.0f : 0.0f, 0.18f, cssEase)), 12);
-            portrait(list, person.x + 6, person.y + 6, 24, name, characterNumber(t));
+            portrait(list, person.x + 6, person.y + 6, 24, name, characterNumber(t), characterPicture(t));
             textIn(list, {person.x + 40, person.y, nameWidth + 1, 36}, name, medium13, theme.fg);
             if (changed) circle(list, person.x + 40 + nameWidth + 13, person.cy(), 3, theme.a);
             icon(list, Icon::ChevronDown, person.r() - 16, person.cy(), 16, theme.dim);
@@ -392,7 +396,7 @@ void StudioUi::topBar(TuningPanel& t) {
                 TuningPanel* p = &t;
                 std::vector<MenuItem> items;
                 for (int number = 0; const auto& entry : t.characters_)
-                    items.push_back({entry.name, Icon::None, "", entry.id == t.activeCharacter_, false, false, ++number, [p, id = entry.id] { openCharacter(*p, id); }});
+                    items.push_back({entry.name, Icon::None, "", entry.id == t.activeCharacter_, false, false, ++number, [p, id = entry.id] { openCharacter(*p, id); }, entry.headshot});
                 if (!items.empty()) items.push_back(MenuItem::line());
                 items.push_back({"Save as new character...", Icon::Copy, "", -1, false, false, 0, [p] { openSaveAs(*p); }});
                 openMenu(people, person, 250, std::move(items));

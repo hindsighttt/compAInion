@@ -166,7 +166,7 @@ struct GeometryProgram {
                shader.location("alphaMode"), shader.location("alphaCutoff"), shader.location("unlit"),
                shader.location("metallicRoughness"), shader.location("isFloor"), shader.location("normalScale"),
                shader.location("occlusionStrength"), shader.location("toonData"), shader.location("hasPalette"),
-               shader.location("faceBasis"), shader.location("paletteOffset")} {
+               shader.location("faceBasis"), shader.location("paletteOffset"), shader.location("eyeLayer")} {
         shader.use();
         shader.set("baseTexture", 0);
         shader.set("jointMatrices", 1);

@@ -213,7 +213,7 @@ void StudioUi::talk(TuningPanel& t, bool open) {
     Panel p = beginPanel("Conversation", open, true, 372);
     if (!p.draw) return;
     const Rect box = p.box;
-    portrait(p.list, box.x + 20, box.y + 16, 40, characterName(t), characterNumber(t));
+    portrait(p.list, box.x + 20, box.y + 16, 40, characterName(t), characterNumber(t), characterPicture(t));
     text(p.list, box.x + 72, box.y + 16.75f, characterName(t), {Face::Medium, 15, 22.5f}, theme.fg);
     const bool ready = c.voice == Voice::Ready;
     const float pulse = ready || still ? 1 : 0.75f + 0.25f * static_cast<float>(std::cos(now() * IM_PI));

@@ -28,7 +28,7 @@ std::vector<char> bundledFile(const char* name) {
 } // namespace setup
 
 namespace ui { // Setup shows no pictures and fades nothing as a whole, so it needs no OpenGL.
-unsigned artTexture(int, ImVec2*, float) { return 0; }
+unsigned pictureTexture(const std::filesystem::path&, float) { return 0; }
 unsigned gradientTexture(const std::array<Color, 3>&, float) { return 0; }
 void wholeReset() {}
 void wholeBegin(const ImDrawList*, const ImDrawCmd*) {}

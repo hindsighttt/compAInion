@@ -654,7 +654,9 @@
         }
       }
       const colors = new Float32Array(count * 4).fill(1);
-      const colorData = unpack(model, attributes.COLOR_0);
+      // The second set names each part of the eye: its red value picks the part's tint and opacity in the palette.
+      const eyeParts = info.toonData === 4 && attributes.COLOR_1 !== undefined;
+      const colorData = unpack(model, eyeParts ? attributes.COLOR_1 : attributes.COLOR_0);
       if (colorData) {
         for (let i = 0; i < count; ++i) {
           for (let c = 0; c < colorData.width; ++c) colors[i * 4 + c] = colorData.data[i * colorData.width + c];
@@ -912,9 +914,10 @@
       else gl.drawArrays(gl.TRIANGLES, 0, primitive.count);
     };
 
-    const transparent = [];
+    const transparent = [], eyes = [];
     for (const primitive of avatar.primitives) {
-      if (primitive.alpha !== 2 || (pass === 'shadow' && blendedCasters)) render(primitive);
+      if (pass === 'color' && primitive.toonData === 4) eyes.push(primitive);
+      else if (primitive.alpha !== 2 || (pass === 'shadow' && blendedCasters)) render(primitive);
       else if (pass === 'color') transparent.push(primitive);
     }
     if (transparent.length) {
@@ -938,6 +941,25 @@
           render(primitive);
         }
       }
+      gl.depthMask(true);
+      gl.disable(gl.BLEND);
+    }
+    if (eyes.length) {
+      // Painted over the white of the eye, which belongs to the lash layer above: the iris, the shadow the
+      // lashes cast on it, then the highlight.
+      gl.enable(gl.BLEND);
+      gl.depthMask(false);
+      gl.depthFunc(gl.LEQUAL);
+      for (const primitive of eyes) {
+        for (let layer = 1; layer <= 3; ++layer) {
+          program.i('eyeLayer', layer);
+          if (layer === 2) gl.blendFuncSeparate(gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
+          else gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+          render(primitive, 2);
+        }
+      }
+      program.i('eyeLayer', 0);
+      gl.depthFunc(gl.LESS);
       gl.depthMask(true);
       gl.disable(gl.BLEND);
     }

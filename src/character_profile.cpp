@@ -84,6 +84,10 @@ CharacterVoice readVoice(std::istream& in) {
     return voice;
 }
 
+bool isHeadshot(const fs::path& file) {
+    return file.extension() == ".png" && pathText(file.filename()).starts_with("headshot-");
+}
+
 } // namespace
 
 std::optional<std::string> readPersonality(const fs::path& path) {
@@ -134,7 +138,11 @@ std::vector<CharacterEntry> CharacterLibrary::entries() const {
         if (in) {
             try {
                 std::string version;
-                result.push_back(readEntry(in, id, version));
+                auto entry = readEntry(in, id, version);
+                std::error_code ignored;
+                for (const auto& file : fs::directory_iterator(item.path(), ignored))
+                    if (isHeadshot(file.path())) entry.headshot = file.path();
+                result.push_back(std::move(entry));
             } catch (const std::runtime_error&) {
                 // Ignore directories without a readable preset header.
             }
@@ -245,6 +253,34 @@ void CharacterLibrary::save(const CharacterProfile& profile) const {
 #ifdef _WIN32
     if (profile.cornerPeek) profile.cornerPeek->save(cornerPeekPath(profile.entry.id));
 #endif
+}
+
+fs::path CharacterLibrary::headshotPath(const CharacterProfile& profile) const {
+    if (!validId(profile.entry.id)) throw std::runtime_error("Invalid character preset ID.");
+    std::error_code ignored;
+    std::ostringstream shape;
+    shape.imbue(std::locale::classic());
+    // The first number counts changes to how headshots are drawn.
+    shape << "1\n" << pathText(profile.model) << '\n' << fs::file_size(profile.model, ignored) << '\n'
+          << fs::last_write_time(profile.model, ignored).time_since_epoch().count() << '\n' << profile.idle << '\n';
+    auto look = profile.rendering;
+    look.vsync = true; // Shared by everyone and invisible.
+    writeRenderSettings(shape, look);
+    std::uint64_t hash = 14695981039346656037ull; // FNV-1a
+    for (const char c : shape.str()) hash = (hash ^ static_cast<unsigned char>(c)) * 1099511628211ull;
+    std::ostringstream name;
+    name << "headshot-" << std::hex << std::setw(16) << std::setfill('0') << hash << ".png";
+    return directory_ / profile.entry.id / name.str();
+}
+
+void CharacterLibrary::saveHeadshot(const CharacterProfile& profile, std::string_view png) const {
+    const auto path = headshotPath(profile);
+    writeFile(path, [&](auto& out) { out.write(png.data(), static_cast<std::streamsize>(png.size())); });
+    std::vector<fs::path> older;
+    std::error_code ignored;
+    for (const auto& file : fs::directory_iterator(path.parent_path(), ignored))
+        if (isHeadshot(file.path()) && file.path().filename() != path.filename()) older.push_back(file.path());
+    for (const auto& file : older) fs::remove(file, ignored);
 }
 
 void CharacterLibrary::select(std::string_view id) const {

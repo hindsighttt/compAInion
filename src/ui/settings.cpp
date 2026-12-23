@@ -220,7 +220,7 @@ struct SettingsUi::Pages {
         const std::array themes{themePreset(0), themePreset(1), t.theme_.preset == 2 ? t.theme_ : t.customTheme_};
         const float width = (c.w - 36) / 4;
         ImVec2 size;
-        const ImTextureID hills = artTexture(0, &size);
+        const ImTextureID hills = hillsTexture(&size);
         for (std::size_t i = 0; i < themes.size(); ++i) {
             const Rect r{c.x + (width + 12) * static_cast<float>(i), c.y + 16, width, 96};
             const Id key = c.key(themePresetNames[i]);

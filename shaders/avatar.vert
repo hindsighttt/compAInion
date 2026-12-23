@@ -18,6 +18,7 @@ uniform vec2 outlineViewport;
 uniform int toonData;
 uniform sampler2D occlusionMap;
 uniform bool studioToon;
+uniform int eyeLayer; // 0 draws everything, 1 the iris and its details, 2 the lash shadow, 3 the highlight.
 
 out vec3 worldPosition;
 out vec3 worldNormal;
@@ -50,20 +51,25 @@ void main() {
     texCoord = uv;
     tint = vertexColor;
     eyeTint = vec4(1.0);
+    int layer = 0;
     if (toonData == 4) {
         float red = clamp(vertexColor.r, 0.0, 1.0);
         float srgb = red <= 0.0031308 ? red * 12.92 : 1.055 * pow(red, 1.0 / 2.4) - 0.055;
         int index = int(round(srgb * 255.0));
         ivec2 last = textureSize(occlusionMap, 0) - 1;
+        layer = index == 0 ? 3 : (index <= 2 ? 2 : 1);
         int column = index % 16 + (studioToon && last.x >= 31 ? 16 : 0);
         eyeTint = texelFetch(occlusionMap, min(ivec2(column, index / 16), last), 0)
             * vec4(2.0, 2.0, 2.0, 1.0);
+        // The vertex color is only an index here. Without the face shading, the part keeps its opacity.
+        tint = vec4(1.0, 1.0, 1.0, eyeTint.a);
     }
     materialTexCoord = materialUv;
     normalTexCoord = normalUv;
     occlusionTexCoord = occlusionUv;
     floorCoord = position.xz;
     gl_Position = viewProjection * world;
+    if (eyeLayer != 0 && layer != eyeLayer) gl_Position = vec4(2.0, 2.0, 2.0, 1.0); // Outside the picture.
     if (outlinePixels > 0.0 && gl_Position.w > 0.0 && dot(worldNormal, worldNormal) > 0.0) {
         // Convert the derivative of the perspective projection to a screen-pixel direction.
         vec4 projectedNormal = viewProjection * vec4(normalize(worldNormal), 0.0);

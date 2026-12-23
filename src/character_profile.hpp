@@ -42,6 +42,7 @@ struct CharacterVoice {
 struct CharacterEntry {
     std::string id;
     std::string name;
+    std::filesystem::path headshot; // Empty until there is one.
 };
 
 struct CharacterProfile {
@@ -87,6 +88,10 @@ public:
     [[nodiscard]] std::filesystem::path cornerPeekPath(std::string_view id) const;
 #endif
     [[nodiscard]] std::string lastSelected() const;
+    // The headshot file is named after everything that shapes the picture, so a changed model or look needs a new one.
+    [[nodiscard]] std::filesystem::path headshotPath(const CharacterProfile& profile) const;
+    // Replaces the character's older headshots.
+    void saveHeadshot(const CharacterProfile& profile, std::string_view png) const;
     CharacterEntry create(CharacterProfile profile, std::string name, std::string_view personality);
     void save(const CharacterProfile& profile) const;
     void select(std::string_view id) const;

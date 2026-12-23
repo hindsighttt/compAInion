@@ -10,6 +10,7 @@ uniform vec2 metallicRoughness;
 uniform float normalScale;
 uniform float occlusionStrength;
 uniform int toonData;
+uniform int eyeLayer;
 uniform int paletteOffset;
 uniform mat3 faceBasis;
 uniform bool studioToon;
@@ -180,6 +181,12 @@ vec4 toonFace(vec3 geometry, vec3 v) {
 
 void main() {
     vec4 surface = surfaceColor();
+    if (eyeLayer == 2) {
+        // Multiplied with what is under it, so it is premultiplied and takes no light of its own.
+        vec4 shade = texture(baseTexture, texCoord, -1.0) * baseColor * eyeTint;
+        color = vec4(min(shade.rgb, vec3(1.0)) * shade.a, shade.a);
+        return;
+    }
     if (!isFloor && lightingEnabled && toonEnabled && faceMapEnabled && (toonData == 3 || toonData == 4)) {
         vec4 face = toonFace(geometricNormal(), normalize(camera - worldPosition));
         color = vec4(face.rgb, alphaMode == 2 ? face.a : 1.0);

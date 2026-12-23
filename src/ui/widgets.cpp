@@ -725,20 +725,17 @@ void tintFill(ImDrawList* list, const Rect& r, int character, float radius) {
     image(list, gradientTexture({rgb(tint.top), rgb(tint.middle), rgb(tint.bottom)}, tint.at), r, {0, 0}, {1, 1}, radius);
 }
 
-bool hasPicture(std::string_view name) { return name == "Cissia" && artTexture(1, nullptr); }
 void initial(ImDrawList* list, const Rect& r, std::string_view name) {
     std::size_t length = name.empty() ? 0 : 1; // One letter can be several bytes.
     while (length < name.size() && (static_cast<unsigned char>(name[length]) & 0xC0) == 0x80) ++length;
     textIn(list, r, name.substr(0, length), {Face::SemiBold, r.h * 0.45f, r.h * 0.6f}, rgb(0x2a1a22), Align::Center);
 }
 
-void portrait(ImDrawList* list, float x, float y, float size, std::string_view name, int character) {
-    tintFill(list, {x, y, size, size}, character, size * 0.5f);
-    if (!hasPicture(name)) return initial(list, {x, y, size, size}, name);
-    const auto texture = artTexture(1, nullptr, size * 1.75f);
-    // The picture is 175% wide, centered, and starts 4% down.
-    const float w = 1 / 1.75f, u0 = (1 - w) * 0.5f, v0 = -0.04f / 1.75f;
-    list->AddImageRounded(texture, {x, y}, {x + size, y + size}, {u0, v0}, {u0 + w, v0 + w}, Color{1, 1, 1, 1}.u32(), size * 0.5f);
+void portrait(ImDrawList* list, float x, float y, float size, std::string_view name, int character, const std::filesystem::path& picture) {
+    const Rect r{x, y, size, size};
+    tintFill(list, r, character, size * 0.5f);
+    if (const auto texture = pictureTexture(picture, size)) image(list, texture, r, {0, 0}, {1, 1}, size * 0.5f);
+    else initial(list, r, name);
 }
 
 void openMenu(Id owner, const Rect& anchor, float width, std::vector<MenuItem> items, bool alignEnd) {
@@ -760,7 +757,7 @@ void openMenu(Id owner, const Rect& anchor, float width, std::vector<MenuItem> i
             if (h.hovered || h.focused) fill(list, row, theme.controlRest, 12);
             float x = row.x + 12, right = row.r() - 12;
             if (item.portrait) {
-                portrait(list, x, row.cy() - 12, 24, item.label, item.portrait - 1);
+                portrait(list, x, row.cy() - 12, 24, item.label, item.portrait - 1, item.picture);
                 x += 34;
             } else if (item.icon != Icon::None) {
                 icon(list, item.icon, x + 8, row.cy(), 16, item.danger ? dangerText : theme.dim);

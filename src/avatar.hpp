@@ -23,7 +23,7 @@ struct Bounds {
 struct MeshUniforms {
     int model, skinOffset, baseColor, alphaMode, alphaCutoff, unlit, metallicRoughness, floor;
     int normalScale, occlusionStrength, toonData, hasPalette;
-    int faceBasis, paletteOffset;
+    int faceBasis, paletteOffset, eyeLayer;
 };
 
 enum class MeshPass { Opaque, Shadow, Outline, Color };
@@ -36,6 +36,10 @@ public:
 
     [[nodiscard]] Bounds bounds() const;
     [[nodiscard]] glm::vec3 groundMotion() const;
+    // Where the neck meets the head in the current pose, for rigs that name their head bone.
+    [[nodiscard]] std::optional<glm::vec3> head() const;
+    // Some formats, such as VRM 0, look along -Z instead of +Z. Read from the eye bones, or else the toes.
+    [[nodiscard]] bool facesBack() const;
     [[nodiscard]] std::size_t triangleCount() const;
     [[nodiscard]] std::size_t clipCount() const;
     [[nodiscard]] std::string_view clipName(std::size_t clip) const;

@@ -11,6 +11,7 @@
 #endif
 #ifdef _WIN32
 #include "desktop_overlay.hpp"
+#include "microphone_meter.hpp"
 #include "dictation_shortcut.hpp"
 #include "speech_stream.hpp"
 #include "remote_view.hpp"
@@ -23,6 +24,10 @@
 #include <glad/gl.h>
 #include <GLFW/glfw3.h>
 #include <imgui.h>
+#pragma warning(push, 0)
+#define STBI_WRITE_NO_STDIO // As in remote_view.cpp, which has the implementation.
+#include <stb_image_write.h>
+#pragma warning(pop)
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
@@ -40,6 +45,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -287,6 +293,89 @@ void drawLiveFrame(waifu::Renderer& renderer, const waifu::Avatar& avatar, const
     renderer.drawOverlay(avatar, trackingCamera.scene(width, height), width, height, settings, pixels);
 }
 
+// Head and shoulders on a transparent background, as a PNG.
+std::string drawHeadshot(waifu::Renderer& renderer, const waifu::Avatar& avatar, const waifu::RenderSettings& settings) {
+    constexpr int size = 512;
+    const auto bounds = avatar.bounds();
+    const float height = bounds.max.y - bounds.min.y;
+    Camera camera;
+    camera.frame(bounds);
+    camera.pitch = 0.04f;
+    if (avatar.facesBack()) camera.yaw += glm::pi<float>();
+    std::vector<std::uint8_t> pixels(static_cast<std::size_t>(size) * size * 4);
+    const auto draw = [&](float shown) {
+        camera.distance = shown * 0.5f / camera.verticalHalfFovTangent(1.0f);
+        renderer.drawOverlay(avatar, camera.scene(size, size), size, size, settings, pixels.data());
+    };
+    // The first and last solid pixel of a row, counted from the top.
+    const auto extent = [&](int row, int from, int to) {
+        std::pair<int, int> result{size, -1};
+        for (int x = from; x < to; ++x) {
+            if (pixels[static_cast<std::size_t>((size - 1 - row) * size + x) * 4 + 3] < 128) continue;
+            result.first = std::min(result.first, x);
+            result.second = x;
+        }
+        return result;
+    };
+    glm::vec3 neck{};
+    float head = 0.0f;
+    if (const auto bone = avatar.head()) {
+        neck = *bone;
+        head = std::clamp(bounds.max.y - neck.y, height * 0.1f, height * 0.2f);
+    } else {
+        // No bone says where her head is, so read it from her outline: it ends where she is narrowest.
+        const float shown = height * 1.3f;
+        draw(shown);
+        int top = 0;
+        while (top < size && extent(top, 0, size).second < 0) ++top;
+        const int tall = static_cast<int>(static_cast<float>(size) / 1.3f);
+        int end = std::min(top + tall * 14 / 100, size - 1), narrowest = size;
+        for (int row = top + tall * 8 / 100; row < std::min(top + tall * 32 / 100, size); ++row) {
+            const auto [left, right] = extent(row, 0, size);
+            if (right - left < narrowest) {
+                narrowest = right - left;
+                end = row;
+            }
+        }
+        int left = size, right = 0;
+        for (int row = top; row < end; ++row) {
+            const auto edges = extent(row, 0, size);
+            left = std::min(left, edges.first);
+            right = std::max(right, edges.second);
+        }
+        const float unit = shown / size, aside = (static_cast<float>(left + right) * 0.5f - size * 0.5f) * unit;
+        neck = camera.target + glm::vec3(std::cos(camera.yaw) * aside, shown * 0.5f - static_cast<float>(end) * unit, -std::sin(camera.yaw) * aside);
+        head = static_cast<float>(end - top) * unit;
+    }
+    const float shown = head * 1.9f;
+    // Look with room to spare first, to find where the hair really ends above the face.
+    const float ceiling = neck.y + head * 1.5f;
+    camera.target = {neck.x, ceiling - shown * 0.5f, neck.z};
+    draw(shown);
+    int empty = 0;
+    while (empty < size && extent(empty, size / 3, size * 2 / 3).second < 0) ++empty;
+    const float top = std::clamp(ceiling - shown * static_cast<float>(empty) / size, neck.y + head * 0.7f, neck.y + head * 1.3f);
+    camera.target.y = top + shown * 0.05f - shown * 0.5f;
+    draw(shown);
+    // From premultiplied BGRA, bottom row first.
+    std::vector<std::uint8_t> picture(pixels.size());
+    for (std::size_t y = 0; y < size; ++y) {
+        for (std::size_t x = 0; x < size; ++x) {
+            const auto* from = &pixels[((size - 1 - y) * size + x) * 4];
+            auto* to = &picture[(y * size + x) * 4];
+            const int alpha = from[3];
+            for (int c = 0; c < 3; ++c)
+                to[c] = static_cast<std::uint8_t>(alpha ? std::min(255, (from[2 - c] * 255 + alpha / 2) / alpha) : 0);
+            to[3] = static_cast<std::uint8_t>(alpha);
+        }
+    }
+    std::string png;
+    stbi_write_png_to_func([](void* to, void* data, int bytes) { static_cast<std::string*>(to)->append(static_cast<const char*>(data), static_cast<std::size_t>(bytes)); },
+                           &png, size, size, 4, picture.data(), size * 4);
+    if (png.empty()) throw std::runtime_error("Could not write the headshot");
+    return png;
+}
+
 #ifdef _WIN32
 void drawCornerPeekFrame(waifu::Renderer& renderer, const waifu::Avatar& avatar, const Camera& camera,
                          const waifu::RenderSettings& settings, waifu::DesktopOverlay::Surface surface,
@@ -517,6 +606,45 @@ void verifyThoughtBubble(GLFWwindow* window) {
         fail("an extreme offset placed the bubble outside the overlay");
     std::cout << "Thought bubble moved by " << moved.offsetX << ", " << moved.offsetY
               << " px and stayed inside the overlay\n";
+}
+
+// Checks that quiet and loud microphones fill the meter alike, noise does not, and the wave moves evenly.
+void verifyMicrophoneMeter() {
+    using waifu::MicrophoneMeter;
+    auto check = [](bool passed, const char* message) {
+        if (!passed) throw std::runtime_error(std::string("Microphone meter check: ") + message);
+    };
+    // Four seconds of syllables with pauses over constant noise, then the tallest column of the last second.
+    const auto tallest = [](float speech, float noise) {
+        MicrophoneMeter meter;
+        float tallest = 0.0f;
+        for (int block = 0; block < 125; ++block) {
+            meter.add(noise + (block % 10 < 6 ? speech : 0.0f));
+            for (int frame = 0; frame < 2; ++frame) meter.advance(0.016f);
+            if (block > 94) tallest = std::max(tallest, meter.level(MicrophoneMeter::columns / 2));
+        }
+        return tallest;
+    };
+    const float quiet = tallest(0.006f, 0.0004f), loud = tallest(0.12f, 0.002f), noise = tallest(0.0f, 0.001f);
+    check(quiet > 0.7f && loud > 0.7f, "speech does not fill the meter");
+    check(std::abs(quiet - loud) < 0.15f, "a quiet microphone looks different from a loud one");
+    check(noise < 0.1f, "room noise is shown as speech");
+    // One peak crossing the meter: no column may jump between two frames of a 144 Hz display.
+    MicrophoneMeter meter;
+    std::array<float, MicrophoneMeter::columns> before{};
+    float largest = 0.0f;
+    for (int frame = 0; frame < 200; ++frame) {
+        if (frame == 0) meter.add(0.1f);
+        if (frame == 14) meter.silence();
+        meter.advance(1.0f / 144.0f);
+        for (int column = 0; column < MicrophoneMeter::columns; ++column) {
+            const float level = meter.level(column);
+            largest = std::max(largest, std::abs(level - std::exchange(before[column], level)));
+        }
+    }
+    check(largest > 0.0f && largest < 0.15f, "the wave jumps between frames");
+    std::cout << "Microphone meter: quiet " << quiet << ", loud " << loud << ", noise " << noise
+              << ", largest step " << largest << '\n';
 }
 
 // Checks that the live captions wrap, keep their size limit, and draw letters outside ASCII.
@@ -791,6 +919,7 @@ void verifyRendering(GLFWwindow* window, waifu::Renderer& renderer, waifu::Avata
             std::cout << "Card rendered " << solid << " opaque pixels\n";
         }
         verifyThoughtBubble(window);
+        verifyMicrophoneMeter();
         verifyTranscript();
         verifyDictation();
         verifyDictationWords(window);
@@ -1192,6 +1321,42 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
 #endif
         markCharacterActive(std::move(profile));
     };
+    // Characters whose headshot is missing or shows an earlier look. Each is drawn once, from a copy of the model
+    // that rests in its idle pose, so it never catches her mid-word or blinking.
+    std::vector<std::string> headshotsDue;
+    const auto findHeadshotsDue = [&] {
+        headshotsDue.clear();
+        for (const auto& entry : characters.entries()) {
+            try {
+                const auto profile = characters.load(entry.id);
+                if (fs::is_regular_file(profile.model) && !fs::exists(characters.headshotPath(profile)))
+                    headshotsDue.push_back(entry.id);
+            } catch (const std::exception&) {
+                // Opening the character reports what is wrong with it.
+            }
+        }
+    };
+    const auto drawNextHeadshot = [&] {
+        const auto id = std::move(headshotsDue.back());
+        headshotsDue.pop_back();
+        try {
+            const auto profile = characters.load(id);
+            const auto model = readModel(profile.model);
+            if (model->clipCount()) {
+                std::optional<std::size_t> rest;
+                for (std::size_t i = 0; i < model->clipCount(); ++i)
+                    if (model->clipName(i) == profile.idle) rest = i;
+                if (!rest) rest = companionClips(*model).roles.idle;
+                model->pose(rest.value_or(0), 0.0f);
+            }
+            characters.saveHeadshot(profile, drawHeadshot(renderer, *model, profile.rendering));
+        } catch (const std::exception& error) {
+            // The interface shows her initial instead, and the next start tries again.
+            std::cerr << "Could not draw a headshot: " << error.what() << '\n';
+            while (glGetError() != GL_NO_ERROR) {}
+        }
+        refreshCharacters();
+    };
     setPersonality(systemPromptPath);
     try {
         bool opened = false;
@@ -1218,6 +1383,8 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
             }
         }
         refreshCharacters();
+        findHeadshotsDue();
+        while (!startLive && !headshotsDue.empty()) drawNextHeadshot();
     } catch (const std::exception& error) {
         tuning.reportStatus(error.what());
     }
@@ -1416,7 +1583,6 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         if (microphoneOverlay) {
             try {
                 microphoneOverlay->update(
-                    clock(),
                     voice->microphoneOverlay &&
                         (!voice->muteMicrophone || voice->systemAudioActive() || voice->dictating()),
                     handle);
@@ -1573,6 +1739,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
                         characters.save(profile);
                         activeCharacter = std::move(profile);
                         studio::lookSaved(settings);
+                        findHeadshotsDue();
                         tuning.reportStatus("Saved " + activeCharacter->entry.name);
                     } else {
                         auto profile = snapshot();
@@ -1586,6 +1753,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
                         markCharacterActive(std::move(profile));
                         studio::lookSaved(settings);
                         tuning.finishCharacterCreation();
+                        findHeadshotsDue();
                         tuning.reportStatus("Saved " + activeCharacter->entry.name);
                     }
                 } catch (const std::exception& error) {
@@ -1593,6 +1761,15 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
                     else tuning.reportStatus(error.what());
                     while (glGetError() != GL_NO_ERROR) {}
                 }
+            }
+            // Takes a moment, so not while she is talking.
+            bool talking = false;
+#ifdef _WIN32
+            talking = speech && speech->playing();
+#endif
+            if (!headshotsDue.empty() && !talking) {
+                drawNextHeadshot();
+                previous = clock();
             }
             if (voice) tuning.updateVoiceHotkeys(handle, *voice, false, studio::app.talking ? std::optional(true) : std::nullopt);
             if (settings.vsync != appliedVsync) {

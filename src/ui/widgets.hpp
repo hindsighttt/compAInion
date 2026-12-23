@@ -85,15 +85,14 @@ struct MenuItem {
     bool danger = false, disabled = false;
     int portrait = 0; // The character's number plus one, or 0 for none.
     std::function<void()> run;
+    std::filesystem::path picture; // The character's headshot.
     static MenuItem line() { return {}; }
 };
 void openMenu(Id owner, const Rect& anchor, float width, std::vector<MenuItem> items, bool alignEnd = false);
-// A character's own backdrop, by their place in the list, and their picture on it.
+// A character's own backdrop, by their place in the list, and their headshot on it, or else their initial.
 void tintFill(ImDrawList* list, const Rect& r, int character, float radius);
-// A character shows their picture from assets/art, or else their initial.
-bool hasPicture(std::string_view name);
 void initial(ImDrawList* list, const Rect& r, std::string_view name);
-void portrait(ImDrawList* list, float x, float y, float size, std::string_view name, int character);
+void portrait(ImDrawList* list, float x, float y, float size, std::string_view name, int character, const std::filesystem::path& picture);
 
 Color toColor(const std::array<float, 3>& c);
 std::string hexOf(Color c);

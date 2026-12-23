@@ -20,8 +20,6 @@ void StudioUi::character(TuningPanel& t, bool open) {
     if (button(id("Save as new"), {title.r() - copy, box.y + 14, copy, 36}, "Save as new")) openSaveAs(t);
 
     // Everyone, side by side.
-    ImVec2 size;
-    artTexture(1, &size);
     const Rect people{box.x + 1, box.y + 64, box.w - 2, 4 + 96 + 8 + 19.5f + 20};
     ImGui::PushClipRect({people.x, people.y - 2}, people.max(), true); // The ring around the chosen one reaches out.
     const std::size_t count = std::max<std::size_t>(1, t.characters_.size());
@@ -43,12 +41,9 @@ void StudioUi::character(TuningPanel& t, bool open) {
         const float over = tween(id(key, "h"), h.hovered ? 1.0f : 0.0f, 0.5f, swift);
         const Group press(p.list);
         tintFill(p.list, r, static_cast<int>(i), 24);
-        if (hasPicture(name)) {
-            // The picture is wider than its tile. Only the part inside is drawn.
-            const float w = 144 * (1 + 0.05f * over), tall = w * size.y / size.x;
-            const float x = r.cx() - w * 0.5f, y = r.y + 8 - (tall - tall / (1 + 0.05f * over)) * 0.5f;
-            const float top = std::max(y, r.y), bottom = std::min(y + tall, r.b());
-            ui::image(p.list, artTexture(1, nullptr, w), {r.x, top, r.w, bottom - top}, {(r.x - x) / w, (top - y) / tall}, {(r.r() - x) / w, (bottom - y) / tall}, 24);
+        if (const auto picture = pictureTexture(unnamed ? std::filesystem::path{} : t.characters_[i].headshot, r.w)) {
+            const float edge = 0.5f - 0.5f / (1 + 0.05f * over); // Comes closer under the pointer.
+            ui::image(p.list, picture, r, {edge, edge}, {1 - edge, 1 - edge}, 24);
         } else {
             initial(p.list, r, name);
         }

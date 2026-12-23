@@ -6,18 +6,28 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <stdexcept>
 
 // Studio's pictures and gradients, as OpenGL textures.
 namespace ui {
 
 namespace {
-struct Art { std::vector<std::pair<float, unsigned>> sizes; ImVec2 size; };
-std::array<Art, 2> art;
-
 std::vector<char> readFile(const std::filesystem::path& path) {
     std::ifstream in(path, std::ios::binary);
     return {std::istreambuf_iterator<char>(in), {}};
+}
+
+struct Pixels {
+    std::unique_ptr<unsigned char, decltype(&stbi_image_free)> data{nullptr, stbi_image_free};
+    int w = 0, h = 0;
+};
+Pixels decode(const std::vector<char>& file) {
+    Pixels picture;
+    int channels = 0;
+    if (!file.empty())
+        picture.data.reset(stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(file.data()), static_cast<int>(file.size()), &picture.w, &picture.h, &channels, 4));
+    return picture;
 }
 
 unsigned uploadTexture(const unsigned char* pixels, int w, int h) {
@@ -37,25 +47,32 @@ unsigned uploadTexture(const unsigned char* pixels, int w, int h) {
 }
 } // namespace
 
-unsigned artTexture(int index, ImVec2* size, float shownWidth) {
-    Art& a = art[static_cast<std::size_t>(index)];
-    static bool missing = false; // Her picture is optional.
-    if (index == 1 && missing) return 0;
-    if (a.sizes.empty()) {
-        const auto bytes = readFile(assets / "art" / (index == 0 ? "hills.png" : "cissia.png"));
-        if (index == 1 && bytes.empty()) {
-            missing = true;
-            return 0;
-        }
-        int w = 0, h = 0, channels = 0;
-        auto* pixels = stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(bytes.data()), static_cast<int>(bytes.size()), &w, &h, &channels, 4);
-        if (!pixels) throw std::runtime_error("Could not read the interface art");
-        a.size = {static_cast<float>(w), static_cast<float>(h)};
-        std::vector<unsigned char> now(pixels, pixels + static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4);
-        stbi_image_free(pixels);
-        a.sizes.push_back({static_cast<float>(w), uploadTexture(now.data(), w, h)});
-        // ImGui reads only the full picture, so small versions of the portrait are pictures of their own.
-        while (index == 1 && w > 64) {
+unsigned hillsTexture(ImVec2* size) {
+    static unsigned texture = 0;
+    static ImVec2 shape;
+    if (!texture) {
+        const Pixels picture = decode(readFile(assets / "art" / "hills.png"));
+        if (!picture.data) throw std::runtime_error("Could not read the interface art");
+        shape = {static_cast<float>(picture.w), static_cast<float>(picture.h)};
+        texture = uploadTexture(picture.data.get(), picture.w, picture.h);
+    }
+    *size = shape;
+    return texture;
+}
+
+unsigned pictureTexture(const std::filesystem::path& file, float shownWidth) {
+    static std::map<std::filesystem::path, std::vector<std::pair<float, unsigned>>> pictures;
+    if (file.empty()) return 0;
+    const auto [it, fresh] = pictures.try_emplace(file);
+    auto& sizes = it->second; // Stays empty for a file that can't be read.
+    if (fresh) {
+        const Pixels picture = decode(readFile(file));
+        if (!picture.data) return 0;
+        int w = picture.w, h = picture.h;
+        std::vector<unsigned char> now(picture.data.get(), picture.data.get() + static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4);
+        sizes.push_back({static_cast<float>(w), uploadTexture(now.data(), w, h)});
+        // ImGui reads only the full picture, so small versions are pictures of their own.
+        while (w > 32) {
             const int half = w / 2, tall = std::max(1, h / 2);
             std::vector<unsigned char> less(static_cast<std::size_t>(half) * static_cast<std::size_t>(tall) * 4);
             for (int y = 0; y < tall; ++y)
@@ -73,14 +90,12 @@ unsigned artTexture(int index, ImVec2* size, float shownWidth) {
             now = std::move(less);
             w = half;
             h = tall;
-            a.sizes.push_back({static_cast<float>(w), uploadTexture(now.data(), w, h)});
+            sizes.push_back({static_cast<float>(w), uploadTexture(now.data(), w, h)});
         }
     }
-    if (size) *size = a.size;
-    unsigned best = a.sizes.front().second;
-    if (shownWidth > 0)
-        for (const auto& [width, texture] : a.sizes)
-            if (width >= shownWidth * scale()) best = texture;
+    unsigned best = sizes.empty() ? 0 : sizes.front().second;
+    for (const auto& [width, texture] : sizes)
+        if (width >= shownWidth * scale()) best = texture;
     return best;
 }
 

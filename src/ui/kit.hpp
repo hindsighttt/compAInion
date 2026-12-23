@@ -161,7 +161,8 @@ void setup();                                 // Fonts and hooks, once after the
 void setScale(float scale);
 float scale();
 ImVec2 screen();                              // Window size in design pixels.
-unsigned artTexture(int index, ImVec2* size, float shownWidth = 0); // 0 hills, 1 her portrait, or 0 without one.
+unsigned hillsTexture(ImVec2* size);
+unsigned pictureTexture(const std::filesystem::path& file, float shownWidth); // A square picture, or 0 without one.
 unsigned gradientTexture(const std::array<Color, 3>& colors, float middle); // From top to bottom.
 
 // A borderless ImGui window over exactly this box. Later layers are on top.

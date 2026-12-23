@@ -197,11 +197,13 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
+// The level meter shown while she listens or the user dictates. It draws on a thread of its own; update only
+// says whether it may show, and throws if drawing failed.
 class MicrophoneOverlay {
 public:
     explicit MicrophoneOverlay(std::filesystem::path levelFile);
     ~MicrophoneOverlay();
-    void update(double now, bool enabled, GLFWwindow* studioWindow);
+    void update(bool enabled, GLFWwindow* studioWindow);
 
 private:
     struct Impl;

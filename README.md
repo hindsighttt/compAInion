@@ -245,7 +245,7 @@ A character stores the model path, the clip selections, the render settings, her
 
 1. Drop a GLB or glTF into Studio and adjust its look, animations and voice.
 2. Choose **Save as new character** from the character switcher and enter a name. She starts with the personality on screen.
-3. Use **Save look** to update it later. Switch characters from the top bar or the **Character** workspace.
+3. Use **Save look** to update it later. Switch characters from the top bar or the **Character** workspace. Studio draws each character's picture from her model and look, and redraws it when either changes.
 
 Edit the personality in **Character → Personality**. It can be up to 16 KiB and takes effect on her next reply. **Discard** drops unsaved edits. Use `--system-prompt path\to\prompt.txt` to override it for one session.
 

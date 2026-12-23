@@ -261,7 +261,7 @@ void Stage::drawHills(int width, int height, float alpha) {
     Painter& p = painter();
     const float boxHeight = std::round(static_cast<float>(height) * 1.18f), boxWidth = static_cast<float>(width);
     ImVec2 picture;
-    const GLuint photo = ui::artTexture(0, &picture);
+    const GLuint photo = ui::hillsTexture(&picture);
 
     static double introStart = -1;
     if (introStart < 0) introStart = ui::now();
@@ -388,7 +388,7 @@ void Stage::draw(const Scene& scene, int width, int height) {
     }
     if (desktop > 0) {
         ImVec2 picture;
-        glBindTexture(GL_TEXTURE_2D, ui::artTexture(0, &picture));
+        glBindTexture(GL_TEXTURE_2D, ui::hillsTexture(&picture));
         const float boxAspect = static_cast<float>(width) / static_cast<float>(height), photoAspect = picture.x / picture.y;
         p.cover.use();
         p.cover.set("cover", boxAspect > photoAspect ? 1 : boxAspect / photoAspect, boxAspect > photoAspect ? photoAspect / boxAspect : 1);

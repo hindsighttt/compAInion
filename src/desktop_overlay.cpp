@@ -1,4 +1,5 @@
 #include "desktop_overlay.hpp"
+#include "microphone_meter.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -6,6 +7,7 @@
 #define UNICODE
 #endif
 #include <windows.h>
+#include <dwmapi.h>
 #include <shellapi.h>
 #include <timeapi.h>
 #include <windowsx.h>
@@ -17,14 +19,21 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
+#include <exception>
 #include <fstream>
 #include <iomanip>
 #include <limits>
 #include <locale>
+#include <mutex>
+#include <sstream>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
+#include <thread>
 #include <utility>
 
 namespace waifu {
@@ -1371,120 +1380,199 @@ void ReservedHotkey::update(Shortcut shortcut) {
     if (shortcut.key != GLFW_KEY_UNKNOWN) registered_ = registerShortcut(nullptr, dictationHotkeyId, shortcut, layout);
 }
 
+// Draws on its own thread, in step with the display, so rendering the character does not make the wave stutter.
 struct MicrophoneOverlay::Impl {
-    static constexpr int columns = 32;
+    using Clock = std::chrono::steady_clock;
+    static constexpr int columns = MicrophoneMeter::columns;
     static constexpr float width = 166.0f, height = 42.0f;
 
     std::filesystem::path levelFile;
+
+    // Shared with the thread that calls update.
+    std::mutex mutex;
+    std::condition_variable_any wake;
+    bool enabled = false;
+    HWND studio{};
+    std::exception_ptr error;
+
+    // The drawing thread's own.
     HWND window{};
     HMONITOR monitor{};
     LayeredBitmap bitmap;
-    std::array<float, columns> levels{};
+    std::vector<OverlayPixel> shell;
+    MicrophoneMeter meter;
     std::uint64_t lastSample{};
-    double nextFrame{}, lastLevelAt{};
+    Clock::time_point lastLevelAt{}, nextRead{};
     float dpiScale = 1.0f;
     float opacity = 0.0f;
-    float latestLevel = 0.0f;
     bool capturing = false;
 
-    explicit Impl(std::filesystem::path file) : levelFile(std::move(file)) {}
+    std::jthread thread; // Last, so it stops before anything it uses is gone.
 
-    ~Impl() {
-        if (window) DestroyWindow(window);
+    explicit Impl(std::filesystem::path file) : levelFile(std::move(file)) {
+        thread = std::jthread([this](std::stop_token stop) {
+            try {
+                run(stop);
+            } catch (...) {
+                const std::lock_guard lock(mutex);
+                error = std::current_exception();
+            }
+            if (window) DestroyWindow(window); // Only the thread that made a window can destroy it.
+        });
+    }
+
+    void resize() {
+        const LONG columnsWide = std::lround(width * dpiScale), rows = std::lround(height * dpiScale);
+        if (bitmap.size.cx == columnsWide && bitmap.size.cy == rows) return;
+        bitmap.resize(columnsWide, rows);
+        shell.assign(static_cast<std::size_t>(columnsWide) * rows, {});
+        for (LONG y = 0; y < rows; ++y) {
+            const float dy = (static_cast<float>(y) + 0.5f) / dpiScale - height * 0.5f - 1.0f;
+            for (LONG x = 0; x < columnsWide; ++x) {
+                const float px = (static_cast<float>(x) + 0.5f) / dpiScale;
+                const float dx = std::max(0.0f, std::abs(px - width * 0.5f) - 62.0f);
+                paintGraphiteShell(shell[y * columnsWide + x], std::hypot(dx, dy) - 16.0f, dy, dpiScale);
+            }
+        }
     }
 
     void paint() {
         auto* pixels = static_cast<OverlayPixel*>(bitmap.pixels);
+        std::copy(shell.begin(), shell.end(), pixels);
         const float scale = dpiScale;
         constexpr float spacing = 4.0f, rowSpacing = 3.6f;
         constexpr float first = (width - spacing * (columns - 1)) * 0.5f;
-        std::array<float, columns> taper{};
         for (int column = 0; column < columns; ++column) {
-            const auto edge = std::min(column, columns - 1 - column);
-            const float progress = std::min(1.0f, static_cast<float>(edge) / 7.0f);
-            taper[column] = progress * progress * (3.0f - 2.0f * progress);
-        }
-        for (LONG y = 0; y < bitmap.size.cy; ++y) {
-            const float py = (static_cast<float>(y) + 0.5f) / scale;
-            for (LONG x = 0; x < bitmap.size.cx; ++x) {
-                const float px = (static_cast<float>(x) + 0.5f) / scale;
-                auto& pixel = pixels[y * bitmap.size.cx + x];
-                pixel = {};
-                const float dx = std::max(0.0f, std::abs(px - width * 0.5f) - 62.0f);
-                const float dy = py - height * 0.5f - 1.0f;
-                const float body = std::hypot(dx, dy) - 16.0f;
-                paintGraphiteShell(pixel, body, dy, scale);
-
-                if (body > -1.0f) continue;
-                const int column = static_cast<int>(std::lround((px - first) / spacing));
-                const int row = static_cast<int>(std::lround(dy / rowSpacing));
-                if (column < 0 || column >= columns || std::abs(row) > 3) continue;
-                const float edge = taper[column];
-                const float reach = 0.16f + 3.18f * levels[column] * edge;
+            const float progress = std::min(1.0f, static_cast<float>(std::min(column, columns - 1 - column)) / 7.0f);
+            const float edge = progress * progress * (3.0f - 2.0f * progress);
+            if (edge == 0.0f) continue;
+            const float reach = 0.16f + 3.18f * meter.level(column) * edge;
+            const float centerX = first + spacing * column;
+            for (int row = -3; row <= 3; ++row) {
+                const float centerY = height * 0.5f + 1.0f + rowSpacing * row;
                 const float light = std::clamp(reach - static_cast<float>(std::abs(row)), 0.0f, 1.0f);
-                const float distance = std::hypot(px - first - spacing * column, dy - rowSpacing * row);
                 const float shade = 152.0f + 96.0f * light;
                 const float alpha = edge * (0.17f + 0.83f * light);
-                composite(pixel, shade, shade, shade,
-                          alpha * coverage(distance - (0.87f + 0.44f * light), scale));
+                const float radius = 0.87f + 0.44f * light;
+                const float extent = radius + 0.5f / scale;
+                const LONG left = std::max(0L, static_cast<LONG>((centerX - extent) * scale));
+                const LONG right = std::min(bitmap.size.cx - 1, static_cast<LONG>((centerX + extent) * scale));
+                const LONG low = std::max(0L, static_cast<LONG>((centerY - extent) * scale));
+                const LONG high = std::min(bitmap.size.cy - 1, static_cast<LONG>((centerY + extent) * scale));
+                for (LONG y = low; y <= high; ++y) {
+                    for (LONG x = left; x <= right; ++x) {
+                        const float distance = std::hypot((static_cast<float>(x) + 0.5f) / scale - centerX,
+                                                          (static_cast<float>(y) + 0.5f) / scale - centerY);
+                        composite(pixels[y * bitmap.size.cx + x], shade, shade, shade,
+                                  alpha * coverage(distance - radius, scale));
+                    }
+                }
             }
         }
     }
 
-    void update(double now, bool enabled, GLFWwindow* studio) {
-        if (now < nextFrame) return;
-        nextFrame = now + 1.0 / 30.0;
-        if (enabled) {
-            std::ifstream input(levelFile);
-            std::uint64_t sequence{};
-            float sample{};
-            if (input >> sequence >> sample && sequence != lastSample && std::isfinite(sample)) {
-                lastSample = sequence;
-                lastLevelAt = now;
-                capturing = sample >= 0.0f;
-                latestLevel = std::sqrt(std::clamp(sample / 0.13f, 0.0f, 1.0f));
+    // Sharing deletion lets the voice process replace the file while it is being read.
+    void readLevel(Clock::time_point now) {
+        if (now < nextRead) return;
+        nextRead = now + std::chrono::milliseconds(10);
+        const auto file = CreateFileW(levelFile.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                      nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) return;
+        char text[64]{};
+        DWORD length{};
+        const bool read = ReadFile(file, text, sizeof(text), &length, nullptr) != FALSE;
+        CloseHandle(file);
+        if (!read) return;
+        std::istringstream input(std::string(text, length));
+        std::uint64_t sequence{};
+        float sample{};
+        if (!(input >> sequence >> sample) || sequence == lastSample || !std::isfinite(sample)) return;
+        lastSample = sequence;
+        lastLevelAt = now;
+        capturing = sample >= 0.0f;
+        if (capturing) meter.add(sample);
+    }
+
+    void run(std::stop_token stop) {
+        auto previous = Clock::now();
+        while (!stop.stop_requested()) {
+            bool wanted{};
+            HWND studioWindow{};
+            {
+                std::unique_lock lock(mutex);
+                // Nothing on screen: sleep until turned on, then look for sound at a relaxed pace.
+                if (opacity == 0.0f) {
+                    if (!wake.wait(lock, stop, [&] { return enabled; })) break;
+                    wake.wait_for(lock, stop, std::chrono::milliseconds(20), [] { return false; });
+                    if (stop.stop_requested()) break;
+                }
+                wanted = enabled;
+                studioWindow = studio;
+            }
+            MSG message;
+            while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
+            const auto now = Clock::now();
+            const float elapsed = std::min(std::chrono::duration<float>(now - previous).count(), 0.1f);
+            previous = now;
+            if (!frame(now, elapsed, wanted, studioWindow)) continue;
+            // Wait for the desktop's next frame. If that does not wait, sleep so this never spins.
+            if (FAILED(DwmFlush()) || Clock::now() - now < std::chrono::milliseconds(2)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(4));
             }
         }
-        const bool visible = enabled && capturing && now - lastLevelAt < 0.28;
+    }
+
+    // Returns whether the overlay is on screen.
+    bool frame(Clock::time_point now, float elapsed, bool wanted, HWND studioWindow) {
+        if (wanted) readLevel(now);
+        const bool visible = wanted && capturing && now - lastLevelAt < std::chrono::milliseconds(280);
         if (visible && opacity == 0.0f) {
             auto target = GetForegroundWindow();
-            if (!target) target = glfwGetWin32Window(studio);
+            if (!target) target = studioWindow;
             monitor = MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST);
             dpiScale = std::clamp(static_cast<float>(GetDpiForWindow(target)) / 96.0f, 1.0f, 3.0f);
-            levels.fill(0.0f);
+            meter.clear();
+            elapsed = 1.0f / 60.0f;
         }
-        opacity = std::clamp(opacity + (visible ? 0.38f : -0.26f), 0.0f, 1.0f);
+        opacity = std::clamp(opacity + elapsed * (visible ? 11.4f : -7.8f), 0.0f, 1.0f);
         if (opacity == 0.0f) {
             if (window && IsWindowVisible(window)) ShowWindow(window, SW_HIDE);
-            return;
+            return false;
         }
         MONITORINFO info{};
         info.cbSize = sizeof(info);
         if (!GetMonitorInfoW(monitor, &info)) {
-            monitor = MonitorFromWindow(glfwGetWin32Window(studio), MONITOR_DEFAULTTOPRIMARY);
-            if (!GetMonitorInfoW(monitor, &info)) return;
+            monitor = MonitorFromWindow(studioWindow, MONITOR_DEFAULTTOPRIMARY);
+            if (!GetMonitorInfoW(monitor, &info)) return true;
         }
         if (!window) {
             window = CreateWindowExW(overlayStyles, L"STATIC", L"compAInion Microphone", WS_POPUP,
                                      0, 0, 0, 0, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
             if (!window) fail("Could not create the microphone overlay");
         }
-        const float level = std::lerp(levels.back(), visible ? latestLevel : 0.0f, 0.58f);
-        std::move(levels.begin() + 1, levels.end(), levels.begin());
-        levels.back() = level;
-        bitmap.resize(std::lround(width * dpiScale), std::lround(height * dpiScale));
+        if (!visible) meter.silence();
+        meter.advance(elapsed);
+        resize();
         paint();
         const auto& area = info.rcWork;
         const POINT position{area.left + (area.right - area.left - bitmap.size.cx) / 2,
                              area.bottom - bitmap.size.cy - std::lround(20.0f * dpiScale)};
         bitmap.present(window, position, static_cast<BYTE>(std::lround(opacity * 255.0f)));
+        return true;
+    }
+
+    void update(bool enable, HWND studioWindow) {
+        const std::lock_guard lock(mutex);
+        if (error) std::rethrow_exception(std::exchange(error, nullptr));
+        studio = studioWindow;
+        if (std::exchange(enabled, enable) != enable) wake.notify_all();
     }
 };
 
 MicrophoneOverlay::MicrophoneOverlay(std::filesystem::path file) : impl_(std::make_unique<Impl>(std::move(file))) {}
 MicrophoneOverlay::~MicrophoneOverlay() = default;
-void MicrophoneOverlay::update(double now, bool enabled, GLFWwindow* studioWindow) {
-    impl_->update(now, enabled, studioWindow);
+void MicrophoneOverlay::update(bool enabled, GLFWwindow* studioWindow) {
+    impl_->update(enabled, glfwGetWin32Window(studioWindow));
 }
 
 struct TranscriptOverlay::Impl {

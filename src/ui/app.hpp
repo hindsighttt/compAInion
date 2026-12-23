@@ -211,6 +211,7 @@ struct StudioUi {
     static void saveVoice(TuningPanel& t);
     static std::string characterName(const TuningPanel& t);
     static int characterNumber(TuningPanel& t); // Their place in the list.
+    static std::filesystem::path characterPicture(const TuningPanel& t);
     static std::string binding(const TuningPanel& t, StudioAction action);
     static bool shortcutRow(TuningPanel& t, studio::Column& c, int id, const studio::RowText& text, Shortcut& binding,
                             std::span<const Shortcut> conflicts, bool optional = false);
