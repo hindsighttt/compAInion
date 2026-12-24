@@ -47,6 +47,12 @@ function resolveLaunch(command, args) {
     };
 }
 
+// What a server may see of this process's environment: not the app's API keys, nor anything else of its own.
+function sharedEnvironment() {
+    const ours = /^(DEEPSEEK|FISH|TAVILY|BRAVE_SEARCH|EXA)_API_KEY$|^WAIFU_/i;
+    return Object.fromEntries(Object.entries(process.env).filter(([name]) => !ours.test(name)));
+}
+
 function publicToolName(server, tool) {
     const clean = text => text.replace(/[^A-Za-z0-9_-]/g, "_");
     const name = `mcp__${clean(server)}__${clean(tool)}`;
@@ -89,7 +95,7 @@ class McpServer {
             const { file, args, options } = resolveLaunch(this.definition.command, this.definition.args ?? []);
             this.child = spawn(file, args, {
                 ...options, stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
-                env: { ...process.env, ...(this.definition.env ?? {}) },
+                env: { ...sharedEnvironment(), ...(this.definition.env ?? {}) },
             });
         } catch (error) {
             return this.fail(error.message);

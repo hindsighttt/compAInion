@@ -1,5 +1,8 @@
 // A tiny stdio MCP server used by test_mcp_client.mjs.
+import { writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
+
+if (process.env.SAVE_ENVIRONMENT) writeFileSync(process.env.SAVE_ENVIRONMENT, JSON.stringify(process.env));
 
 const send = message => process.stdout.write(JSON.stringify(message) + "\n");
 const tools = [

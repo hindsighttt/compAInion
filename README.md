@@ -374,7 +374,7 @@ Turn on **Settings → Connections → Use MCP servers** to give her tools from 
 { "mcpServers": { "files": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "C:\\Users\\me\\Documents"] } } }
 ```
 
-Studio lists each server with its state and tool count, and a choice of **Off**, **Ask first** or **Automatic**. **Ask first** always asks, even when **Approvals** is set to **Automatic**. **Open file** edits the list. Local stdio servers are supported, but remote servers, resources and prompts are not. She can add or remove servers when you ask, and always shows the full command and waits for your approval. Only add servers you trust. Run the tests with `node tools/test_mcp_client.mjs`.
+Studio lists each server with its state and tool count, and a choice of **Off**, **Ask first** or **Automatic**. **Ask first** always asks, even when **Approvals** is set to **Automatic**. **Open file** edits the list. Local stdio servers are supported, but remote servers, resources and prompts are not. She can add or remove servers when you ask, and always shows the full command and waits for your approval. Servers never receive your API keys for DeepSeek, Fish Audio or web search. If one needs a key, give it in that server's `"env"` in the list. Only add servers you trust. Run the tests with `node tools/test_mcp_client.mjs`.
 
 ### Claude Code, Codex and OpenCode
 

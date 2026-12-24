@@ -63,6 +63,20 @@ assert.equal((await manager.handleManagement("remove_mcp_server", { name: "fake"
 assert.deepEqual(manager.toolDefs(), []);
 assert.deepEqual(JSON.parse(await readFile(configPath, "utf8")), { mcpServers: {} });
 
+// A server gets the PC's environment, but none of the app's own keys, unless mcp.json gives it one.
+const saved = join(directory, "environment.json");
+const ours = ["DEEPSEEK_API_KEY", "Fish_Api_Key", "TAVILY_API_KEY", "BRAVE_SEARCH_API_KEY", "EXA_API_KEY", "WAIFU_REMOTE_VIEW"];
+for (const name of ours) process.env[name] = "private-value";
+process.env.SOMETHING_ELSE = "kept";
+await writeFile(configPath, JSON.stringify({ mcpServers: { fake: { ...args, env: { SAVE_ENVIRONMENT: saved, TAVILY_API_KEY: "its-own" } } } }));
+await manager.sync(true);
+await manager.settle(10000);
+const received = JSON.parse(await readFile(saved, "utf8"));
+assert.ok(!JSON.stringify(received).includes("private-value"));
+assert.equal(received.TAVILY_API_KEY, "its-own");
+assert.equal(received.SOMETHING_ELSE, "kept");
+assert.ok(Object.keys(received).some(name => name.toUpperCase() === "PATH"));
+
 // A broken config is reported, not overwritten.
 await writeFile(configPath, "{ not json");
 assert.match((await manager.handleManagement("add_mcp_server", args, approve)).error, /not valid JSON/);

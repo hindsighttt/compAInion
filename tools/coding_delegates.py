@@ -309,7 +309,7 @@ class CodingDelegates:
             raise ValueError("Agent working directory changed while approval was pending")
         self.directory.mkdir(parents=True, exist_ok=True)
         env = {key: value for key, value in os.environ.items()
-               if key.upper() not in {"DEEPSEEK_API_KEY", "FISH_API_KEY", "TAVILY_API_KEY", "BRAVE_SEARCH_API_KEY", "CLAUDECODE",
+               if key.upper() not in {"DEEPSEEK_API_KEY", "FISH_API_KEY", "TAVILY_API_KEY", "BRAVE_SEARCH_API_KEY", "EXA_API_KEY", "CLAUDECODE",
                                       "CODEX_APP_TOOLS_PIPE_PATH", "CODEX_THREAD_ID",
                                       "CODEX_TOOL_CALL_ID", "CODEX_SESSION_ID"}}
         run_id = uuid4().hex
