@@ -80,7 +80,7 @@ eclipse layers pause play repeat scan-face step-back step-forward sun-medium plu
 key-round palette plug shield-check smile audio-lines eye eye-off maximize-2 skip-forward""".split()
 FILLED = ["play", "pause", "square", "skip-forward"]
 script = "Promise.all(process.argv.slice(1).map(async n=>[n,(await import(`file:///%s/node_modules/lucide-react/dist/esm/icons/${n}.js`)).__iconNode])).then(r=>console.log(JSON.stringify(r)))" % web.as_posix().replace(" ", "%20")
-LATER = ["arrow-left", "clipboard-paste"] # At the end, so the others keep their code points.
+LATER = ["arrow-left", "clipboard-paste", "circle-user-round"] # At the end, so the others keep their code points.
 nodes = json.loads(subprocess.run(["node", "--input-type=module", "-e", script, "--", *ICONS, *LATER], capture_output=True, text=True, check=True).stdout)
 assert len(nodes) == len(ICONS) + len(LATER)
 

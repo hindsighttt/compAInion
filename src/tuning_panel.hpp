@@ -46,7 +46,7 @@ void copyDesktopLook(const CornerPeekSettings& from, CornerPeekSettings& to);
 void copyPeekControls(const CornerPeekSettings& from, CornerPeekSettings& to);
 #endif
 
-enum class SettingsPageId { General, Appearance, Shortcuts, Microphone, Voice, ApiKeys, Behavior, Permissions, Connections,
+enum class SettingsPageId { General, Account, Appearance, Shortcuts, Microphone, Voice, ApiKeys, Behavior, Permissions, Connections,
                             Desktop, About, Count };
 
 // State of the Settings window (ui/settings.cpp).
@@ -55,6 +55,7 @@ struct SettingsWindow {
     SettingsPageId page = SettingsPageId::General;
     std::array<char, 64> search{};
     std::array<ApiKey, 4> keys;
+    std::string accountCode; // The last one shown.
     // Edits here are applied and saved once the control is released, not on every step of a drag.
     DesktopPresentation desktop;
     bool desktopEdited = false;

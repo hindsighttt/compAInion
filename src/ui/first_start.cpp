@@ -35,7 +35,6 @@ constexpr std::array accountSteps{Step::Hello, Step::Connect, Step::You, Step::E
 constexpr std::array ownSteps{Step::Hello, Step::Parts, Step::Keys, Step::Body, Step::Ears, Step::Hands, Step::Home, Step::Ready};
 constexpr const char* tabNames[]{nullptr, "Account", "You", "Parts", "Keys", "Character", "Hearing", "Permissions", "Desktop", nullptr};
 
-enum class Link { Idle, Waiting, Declined, Expired, Offline, Connected };
 enum class Body { None, Loading, File, Sample };
 enum class Place { Room, Figure, Portrait };
 enum class Mood { Open, Shut, Sad };
@@ -70,8 +69,8 @@ struct State {
     bool writing = false;    // In the personality, where Enter is a new line.
     bool focusField = false; // The step's first field takes the keyboard.
 
-    Link link = Link::Idle;
-    double linkAt = 0, copiedAt = -10;
+    bool connected = false; // Whether she was woken up for it.
+    double copiedAt = -10;
     std::array<char, 97> you{}, her{};
     std::array<char, 4001> prompt{};
     int personality = 0;
@@ -128,7 +127,7 @@ std::size_t indexOf(Step step) {
     return static_cast<std::size_t>(std::ranges::find(all, step) - all.begin());
 }
 bool own() { return s.options.flow == FirstStartUi::Flow::Own; }
-bool awake() { return own() ? s.body == Body::File || s.body == Body::Sample : s.link == Link::Connected; }
+bool awake() { return own() ? s.body == Body::File || s.body == Body::Sample : app.account.status().stage == Account::Stage::Connected; }
 bool keyGood(std::size_t i) {
     const auto& key = s.keys[i];
     const auto result = key.check.result();
@@ -189,7 +188,7 @@ std::string line() {
     const bool fetching = s.download < 1;
     switch (s.step) {
     case Step::Hello: return !own() ? "Zzz" : s.installed ? "So you're the one who called me" : "So you're the one who built me";
-    case Step::Connect: return s.link == Link::Connected ? "Mm... morning already?" : s.link == Link::Waiting ? "Five more minutes" : "Zzz";
+    case Step::Connect: return awake() ? "Mm... morning already?" : app.account.status().stage == Account::Stage::Waiting ? "Five more minutes" : "Zzz";
     case Step::You: return name.empty() ? "And you are?" : name + ". I like that";
     case Step::Parts: return s.checked >= 4 && !partsReady() ? "I think a piece is missing" : "Let me count my pieces";
     case Step::Keys: return hasKeys() ? "I have so much to say" : "I can't talk without those";
@@ -389,38 +388,33 @@ void hello(Page& p) {
     if (p.main(own() ? "Check the parts" : "Wake her up")) next(p.t);
 }
 
-void code(Page& p, std::string_view value) {
-    float x = p.x;
-    for (const char& c : value) {
-        if (c == '-') {
-            x += 14;
-            continue;
-        }
-        ui::fill(p.list, {x, p.y, 39, 56}, theme.controlRest, 12);
-        ui::textIn(p.list, {x, p.y, 39, 56}, {&c, 1}, {ui::Face::Medium, 20, 28, 0, true}, theme.fg, ui::Align::Center);
-        x += 45;
-    }
-    p.y += 56;
-}
 void connect(Page& p) {
-    // A preview until there is a server: the time stands in for the browser, and no account is involved.
-    if (s.link == Link::Waiting && ui::now() - s.linkAt > 4) {
-        s.link = Link::Connected;
+    using Stage = Account::Stage;
+    using Problem = Account::Problem;
+    auto& account = app.account;
+    const auto status = account.status();
+    const bool connected = status.stage == Stage::Connected;
+    if (connected && !std::exchange(s.connected, true)) {
         s.cue = FirstStartUi::Cue{FirstStartUi::Pose::Wake, 0.7f};
         s.restAt = ui::now() + 2.6;
-    }
-    if (s.link == Link::Connected) {
+    } else if (!connected && std::exchange(s.connected, false)) s.cue = FirstStartUi::Cue{FirstStartUi::Pose::Sleep, 0.8f};
+    if (connected) {
+        account.refresh();
         p.heading("You're connected", "This PC stays signed in until you disconnect it, here or on the website.");
         Rows rows(p);
-        const float width = ui::buttonWidth("Switch");
-        const Rect r = rows.row("Example account", "Free plan. This is a preview", width, 36);
-        if (ui::button(ui::id("Switch"), r, "Switch")) s.link = Link::Idle;
-        const auto value = [&](std::string_view label, std::string_view hint, std::string_view amount) {
+        const float width = ui::buttonWidth("Sign out");
+        std::string plan = status.plan ? status.plan->id + " plan" : status.problem == Problem::Offline ? "Can't reach the server right now" : "Looking up your plan";
+        plan[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(plan[0])));
+        const Rect r = rows.row("Your account", plan, width, 36);
+        if (ui::button(ui::id("Sign out"), r, "Sign out")) studio::attempt(p.t, [&] { account.signOut(); });
+        const auto value = [&](std::string_view label, std::string_view hint, const std::string& amount) {
             const float w = ui::textWidth(amount, label14);
             ui::textIn(p.list, rows.row(label, hint, w, 21), amount, label14, theme.fg);
         };
-        value("Her voice", "When it runs out, she answers in text", "20 min a month");
-        value("Replies", {}, "100 a month");
+        if (status.plan) {
+            value("Her voice", "When it runs out, she answers in text", std::to_string(status.plan->voiceSeconds / 60) + " min a month");
+            value("Replies", {}, std::to_string(status.plan->replies) + " a month");
+        }
         rows.end();
         p.y += 12;
         if (p.link(ui::id("plans"), p.x + 4, p.y, "Compare plans")) openWithWindows(L"https://compainion.cc/#pricing");
@@ -429,31 +423,31 @@ void connect(Page& p) {
         if (p.main("Continue")) next(p.t);
         return;
     }
-    if (s.link == Link::Waiting) {
+    if (status.stage == Stage::Waiting) {
         p.heading("Over to your browser", "Sign in there, check that it shows this code, and approve this PC.");
-        code(p, "KMPT-4827");
-        p.y += 16;
+        ui::codeBoxes(p.list, p.x, p.y, status.code);
+        p.y += 56 + 16;
         spinner(p.list, p.x + 12, p.y + 9.75f, 16, theme.dim);
         ui::text(p.list, p.x + 28, p.y, "Waiting for your approval", ui::regular13, theme.dim);
         p.y += 19.5f;
         p.beginFooter(false);
-        if (p.quiet("Cancel")) s.link = Link::Idle;
+        if (p.quiet("Cancel")) account.cancel();
         const bool copied = ui::now() - s.copiedAt < 1.8;
         if (p.quiet(copied ? "Copied" : "Copy the link", true, copied ? Icon::Check : Icon::Copy)) {
-            ImGui::SetClipboardText("https://compainion.cc/connect");
+            ImGui::SetClipboardText(Account::pageFor(status.code).c_str());
             s.copiedAt = ui::now();
         }
         return;
     }
     p.heading("Connect your account", "Your account is how she thinks and speaks. You sign in on our website, so the app never sees your email code.");
-    if (s.link == Link::Offline) p.problem("No internet connection", "compAInion can't reach its server. Check your connection, then try again.");
-    if (s.link == Link::Expired) p.problem("The code ran out", "Codes work for ten minutes. Get a new one and approve it in your browser.");
-    if (s.link == Link::Declined) p.problem("This PC was not approved", "You chose “Not my PC” in the browser. Open it again if that was a mistake.");
+    if (status.problem == Problem::Offline) p.problem("Can't reach the server", "Check your internet connection, then try again.");
+    if (status.problem == Problem::Busy) p.problem("Too many tries", "Too many codes were asked for. Wait ten minutes, then try again.");
+    if (status.problem == Problem::Expired) p.problem("The code ran out", "Codes work for ten minutes. Get a new one and approve it in your browser.");
+    if (status.problem == Problem::Removed) p.problem("This PC was signed out", "Someone signed it out on the website. Connect it again if that was a mistake.");
+    if (status.problem == Problem::NotSaved) p.problem("The sign-in couldn't be saved", "compAInion can't write to its own folder. Check that the disk isn't full, then try again.");
+    if (status.problem == Problem::StillListed) p.problem("The website couldn't be told", "You're signed out here. If this PC is still in the list on the website, sign it out there too.");
     p.beginFooter();
-    if (p.main(s.link == Link::Offline ? "Try again" : s.link == Link::Expired ? "Get a new code" : "Open browser")) {
-        s.link = Link::Waiting;
-        s.linkAt = ui::now();
-    }
+    if (p.main(status.problem == Problem::Offline ? "Try again" : status.problem == Problem::Expired ? "Get a new code" : "Open browser", status.stage == Stage::SignedOut)) account.connect();
 }
 void you(Page& p) {
     p.heading("She's up. Say hi", "What should she call you?");
@@ -1080,7 +1074,6 @@ void go(TuningPanel& t, Step step) {
     leave(t);
     s.step = step;
     s.reached = std::max(s.reached, indexOf(step));
-    if (step == Step::Connect && s.link != Link::Connected) s.link = Link::Idle;
     if (step == Step::Parts && s.checked >= 4 && !partsReady()) startParts();
     if (step == Step::Hands) s.handsAt = ui::now();
     if (step == Step::Ears && !s.preview && s.checked == 0 && !s.helper) startParts();
@@ -1090,6 +1083,7 @@ void go(TuningPanel& t, Step step) {
 }
 // Saves what was chosen on the step that is being left.
 void leave(TuningPanel& t) {
+    if (s.step == Step::Connect) app.account.cancel(); // Unless it is connected.
     if (s.step == Step::Ears) app.talking = false;
     if (s.step == Step::Hands) FirstStartSteps::saveHands(t);
     if (s.step == Step::Home) FirstStartSteps::saveHome(t);

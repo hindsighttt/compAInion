@@ -67,6 +67,7 @@ enum class Icon : unsigned short {
     FolderFront = 0xE03B,
     ArrowLeft = 0xE03C,
     ClipboardPaste = 0xE03D,
+    CircleUserRound = 0xE03E,
 };
 
 } // namespace ui

@@ -19,7 +19,7 @@ import time
 
 PROJECT = Path(__file__).resolve().parents[1]
 MANUAL = {"test_background_chrome", "test_background_input", "test_setup"}
-BUILT = {"test_updates"}  # These run the programs built below.
+BUILT = {"test_updates", "test_account"}  # These run the programs built below.
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -65,10 +65,11 @@ def main():
     physics = [name for name in ("keyed_motion", "loop_momentum") if args.name in name]
     viewer = args.name in "smoke_test"
     updates = args.name in "updates"
+    account = args.name in "account"
     setup = args.setup and args.name in "setup"
     results = []
 
-    targets = ["waifu_tests"] * bool(physics or updates) + ["waifu_setup_test", "waifu_setup_pack"] * setup
+    targets = ["waifu_tests"] * bool(physics or updates or account) + ["waifu_setup_test", "waifu_setup_pack"] * setup
     built = True
     if targets:
         if not (build / "CMakeCache.txt").is_file():
@@ -82,6 +83,8 @@ def main():
         results += [run(name, [build / f"tests/Release/{name}_test.exe"]) for name in physics]
     if updates and built:
         results.append(run("updates", [sys.executable, PROJECT / "tools/test_updates.py"], {**quiet, "UPDATES_BUILD": str(build)}, timeout=600))
+    if account and built:
+        results.append(run("account", [sys.executable, PROJECT / "tools/test_account.py"], {**quiet, "ACCOUNT_BUILD": str(build)}))
     if viewer:
         # Settings and characters of its own, so the real ones are never touched.
         with tempfile.TemporaryDirectory() as folder:

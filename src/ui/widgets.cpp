@@ -627,6 +627,14 @@ bool textField(Id key, const Rect& r, char* buffer, std::size_t size, std::strin
     return changed;
 }
 
+void codeBoxes(ImDrawList* list, float x, float y, std::string_view code) {
+    for (std::size_t i = 0; i < code.size(); ++i) {
+        if (i && i * 2 == code.size()) x += 14;
+        fill(list, {x, y, 39, 56}, theme.controlRest, 12);
+        textIn(list, {x, y, 39, 56}, code.substr(i, 1), {Face::Medium, 20, 28, 0, true}, theme.fg, Align::Center);
+        x += 45;
+    }
+}
 void warning(ImDrawList* list, const Rect& r, std::string_view value) {
     fill(list, r, warn.fade(0.12f), 12);
     paragraph(list, r.x + 12, r.y + 10, r.w - 24, value, regular12, warnText);

@@ -14,8 +14,8 @@ namespace waifu {
 class TuningPanel;
 
 struct FirstStartUi {
-    // Own: with the person's own keys and model. Account: a preview of the steps for our own service, which doesn't
-    // exist yet, so it connects to nothing and saves nothing.
+    // Own: with the person's own keys and model. Account: a preview of the steps for our own service. Connecting is
+    // real, but the service can't answer for her yet, so the other steps save nothing.
     enum class Flow { Own, Account };
     enum class End { None, Session, Studio, Quit }; // Session: with voice. Studio: without, because something is missing.
     enum class Pose { Sleep, Wake, Rest, Listen };

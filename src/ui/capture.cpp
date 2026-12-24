@@ -219,6 +219,21 @@ bool stepCapture(GLFWwindow* window) {
         status.tried = mark == "tried" || status.blocked;
         status.full = mark == "full";
         app.updates.show(status);
+    } else if (step.verb == "account") { // What the account would say: its stage, problem, code or plan, and what is used in percent.
+        using Stage = waifu::Account::Stage;
+        using Problem = waifu::Account::Problem;
+        static const std::map<std::string, Stage> stages{{"off", Stage::Off}, {"out", Stage::SignedOut}, {"starting", Stage::Starting}, {"waiting", Stage::Waiting}, {"connected", Stage::Connected}};
+        static const std::map<std::string, Problem> problems{{"offline", Problem::Offline}, {"busy", Problem::Busy}, {"expired", Problem::Expired},
+            {"removed", Problem::Removed}, {"unsaved", Problem::NotSaved}, {"listed", Problem::StillListed}};
+        waifu::Account::Status status;
+        std::string named, problem, detail;
+        int used = 0;
+        words >> named >> problem >> detail >> used;
+        if (const auto known = stages.find(named); known != stages.end()) status.stage = known->second;
+        if (const auto known = problems.find(problem); known != problems.end()) status.problem = known->second;
+        if (status.stage == Stage::Waiting) status.code = detail;
+        else if (!detail.empty()) status.plan = waifu::AccountPlan{detail, 1200, 12 * used, 100, used, std::time(nullptr) + 14 * 24 * 60 * 60};
+        app.account.show(status);
     } else if (step.verb == "shot") {
         picture = step.rest;
     } else if (step.verb == "film") { // The next press starts it.

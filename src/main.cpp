@@ -650,12 +650,20 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         FirstStartUi::begin(tuning, *firstStart);
     }
 #ifdef _WIN32
-    struct StopUpdates { ~StopUpdates() { studio::app.updates.stop(); } } stopUpdates;
+    struct StopThreads {
+        ~StopThreads() {
+            studio::app.updates.stop();
+            studio::app.account.stop();
+        }
+    } stopThreads;
     if (!firstStart && !studio::capturing()) studio::app.updates.start(waifu::updatePlace(waifu::projectFolder(runningExecutable())));
+    if (!testing && (!firstStart || firstStart->flow == FirstStartUi::Flow::Account))
+        studio::app.account.start((voiceDirectory.empty() ? waifu::projectFolder(runningExecutable()) / "build" / "voice-chat" : voiceDirectory) / "account.key", WAIFU_VERSION);
 #endif
     while (!studio::app.quit) {
         glfwPollEvents();
 #ifdef _WIN32
+        if (const auto page = studio::app.account.takePage()) studio::openWithWindows(waifu::pathFromUtf8(*page).c_str());
         if (studio::app.updates.takeRestart()) studio::app.updating = studio::app.quit = true;
 #endif
         if (studio::capturing() && !studio::stepCapture(handle)) break;

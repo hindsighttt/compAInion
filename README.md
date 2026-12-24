@@ -65,7 +65,7 @@ cmake --build build --config Release --parallel
 
 The personality prompts and Cissia's look aren't in the repository. Without them everything still builds, and voice chat uses the starter prompts `tools/default-personality.txt` and `tools/default-operating-prompt.txt`. To write your own, copy them to the project folder as `cissia-system-prompt.txt` and `cissia-operating-prompt.txt`.
 
-Run all tests with `python tools/run_tests.py`. Add a name to run only some, such as `python tools/run_tests.py dictation`, or `--setup` to test the installer too. `updates` tests automatic updates with a server on this computer in GitHub's place.
+Run all tests with `python tools/run_tests.py`. Add a name to run only some, such as `python tools/run_tests.py dictation`, or `--setup` to test the installer too. `updates` tests automatic updates with a server on this computer in GitHub's place, and `account` tests connecting to an account the same way.
 
 | Command | What it does |
 | --- | --- |
@@ -161,6 +161,7 @@ Open **Settings** with the gear in the top bar or **Ctrl+,**. It holds everythin
 | Page | Contents |
 | --- | --- |
 | **General** | Start with Windows, message box, timeline, performance overlay, VSync, backdrop, layout reset |
+| **Account** | Connect this PC to your compAInion account, see your plan and what is left of the month, and sign out. She still talks with your own API keys |
 | **Appearance** | Theme and colors |
 | **Shortcuts** | Every Studio, desktop and voice shortcut |
 | **Microphone** | Input device, live level meter, mute, live transcript, listening mode, speech model, dictation, computer audio |

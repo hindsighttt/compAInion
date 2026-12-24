@@ -6,6 +6,7 @@
 #include "stage.hpp"
 #include "widgets.hpp"
 
+#include "account.hpp"
 #include "avatar.hpp"
 #include "render_settings.hpp"
 #include "tuning_panel.hpp"
@@ -49,6 +50,7 @@ struct App {
     float loading = -1; // A capture script can hold the loading picture here.
     bool quit = false;      // The person confirmed it.
     waifu::Updates updates;
+    waifu::Account account;
     bool updating = false;  // It quits to install an update.
     bool automaticUpdates = true;
     std::string spotlight;  // A setting to point out, by its key.

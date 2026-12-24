@@ -62,6 +62,7 @@ bool shortcutButton(Id id, float right, float y, std::string_view chord, bool re
 bool searchField(Id id, const Rect& r, char* buffer, std::size_t size, std::string_view placeholder, bool focus = false);
 bool textField(Id id, const Rect& r, char* buffer, std::size_t size, std::string_view placeholder, ImGuiInputTextFlags flags = 0, bool focus = false);
 void warning(ImDrawList* list, const Rect& r, std::string_view text);
+void codeBoxes(ImDrawList* list, float x, float y, std::string_view code); // A box for every character, 56 high, with a gap in the middle.
 
 // Rows that open and close. Between begin and end, lay content out from the returned y.
 struct Fold { Id id = 0; float y = 0; bool visible = false; std::optional<Group> group; float amount = 0; };

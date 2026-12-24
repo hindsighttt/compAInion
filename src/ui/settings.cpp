@@ -36,6 +36,7 @@ namespace {
 struct PageInfo { const char* name; Icon icon; const char* about; };
 constexpr std::array<PageInfo, static_cast<std::size_t>(waifu::SettingsPageId::Count)> pageInfo{{
     {"General", Icon::Settings, "How the app starts and what Studio shows."},
+    {"Account", Icon::CircleUserRound, "Your compAInion account, and this PC's place in it."},
     {"Appearance", Icon::Palette, "Studio, its menus and this window all use it."},
     {"Shortcuts", Icon::Keyboard, "Click a shortcut, then press the new keys. Tap and release a modifier to use it by itself."},
     {"Microphone", Icon::Mic, "How she hears you, and dictation into other apps."},
@@ -80,6 +81,15 @@ std::string dayAndTime(std::int64_t when) {
     std::strftime(date, sizeof(date), "on %B %d", &then);
     std::strftime(time, sizeof(time), " at %H:%M", &then);
     return (same(now) ? "today" : same(before) ? "yesterday" : std::string(date)) + time;
+}
+
+std::string dayOf(std::int64_t when) {
+    const auto time = static_cast<std::time_t>(when);
+    std::tm local{};
+    localtime_s(&local, &time);
+    char month[32]{};
+    std::strftime(month, sizeof(month), "%B ", &local);
+    return month + std::to_string(local.tm_mday);
 }
 
 std::string restart(std::string_view help, bool changed) { return std::string(help) + (changed ? " Restart to apply." : ""); }
@@ -178,6 +188,72 @@ struct SettingsUi::Pages {
         if (s.button("Layout", "Puts every panel back where it started.", "Reset layout")) StudioUi::resetLayout(t);
         s.section("Files");
         if (s.button("Voice chat folder", "Settings, session log and API keys.", "Open folder")) StudioUi::openFolder(t);
+    }
+
+    // How much of the month's allowance is used, with a bar under it.
+    void usage(std::string_view label, std::string_view help, int used, int total, const std::string& amount) {
+        using namespace ui;
+        if (!s.row(label, help)) return;
+        Column& c = s.at();
+        const float part = total > 0 ? std::clamp(static_cast<float>(used) / static_cast<float>(total), 0.0f, 1.0f) : 0.0f;
+        constexpr Type digits{Face::Regular, 13, 19.5f, 0, true};
+        const float width = std::ceil(textWidth(amount, digits)) + 1;
+        textIn(c.list, rowBox(c, {label, help}, width, 19.5f), amount, digits, theme.dim, Align::Right);
+        const Rect bar{c.x, c.y, c.w, 6};
+        fill(c.list, bar, theme.controlHover, 3);
+        const float along = tween(id(c.key(label), "used"), part, 0.5f, {}, 0);
+        if (along > 0.001f) fill(c.list, {bar.x, bar.y, std::max(6.0f, bar.w * along), 6}, part >= 1 ? ui::warn : theme.a, 3);
+        c.y += 6 + 14;
+    }
+    void account() {
+        using namespace ui;
+        using Stage = Account::Stage;
+        using Problem = Account::Problem;
+        auto& account = app.account;
+        if (s.mode == Settings::Mode::Page) account.refresh();
+        const auto status = account.status();
+        const bool connected = status.stage == Stage::Connected, waiting = status.stage == Stage::Waiting;
+        s.section("This PC");
+        constexpr std::string_view label = "compAInion account";
+        if (connected) {
+            if (s.button(label, "Connected. It stays that way until you sign out, here or on the website.", "Sign out")) attempt(t, [&] { account.signOut(); });
+        } else if (status.stage == Stage::Off) {
+            if (s.row(label, "Not available right now. Restart compAInion to try again.")) rowBox(s.at(), {label, "Not available right now. Restart compAInion to try again."}, 0);
+        } else if (waiting || status.stage == Stage::Starting) {
+            if (s.button(label, waiting ? "Sign in on the page that opened, check that it shows this code, and approve this PC." : "Getting a code...", "Cancel")) account.cancel();
+        } else if (s.button(label, "Not connected. You sign in on our website, so the app never sees your email code.", "Connect account")) account.connect();
+        s.when(waiting, "code", [&] {
+            if (!s.row("Code")) return;
+            Column& c = s.at();
+            // It stays while the row folds away.
+            if (waiting) w.accountCode = status.code;
+            codeBoxes(c.list, c.x, c.y + 8, w.accountCode);
+            const float open = buttonWidth("Open the page again");
+            if (button(c.key("open page"), {c.x + c.w - open, c.y + 18, open, 36}, "Open the page again") && waiting)
+                openWithWindows(pathFromUtf8(Account::pageFor(status.code)).c_str());
+            c.y += 8 + 56 + 14;
+        });
+        switch (status.problem) {
+        case Problem::None: break;
+        case Problem::Offline: s.warning(connected ? "Can't reach the compAInion server, so this may be out of date." : "Can't reach the compAInion server. Check your internet connection, then try again."); break;
+        case Problem::Busy: s.warning("Too many codes were asked for. Wait ten minutes, then try again."); break;
+        case Problem::Expired: s.warning("The code ran out. Codes work for ten minutes, so connect again for a new one."); break;
+        case Problem::Removed: s.warning("This PC was signed out on the website."); break;
+        case Problem::NotSaved: s.warning("The sign-in couldn't be saved on this PC. Check that the voice chat folder can be written to, then try again."); break;
+        case Problem::StillListed: s.warning("Signed out here, but the website couldn't be told. If this PC is still in the list there, sign it out there too."); break;
+        }
+        if (connected && status.plan) {
+            const auto& plan = *status.plan;
+            std::string name = plan.id;
+            name[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(name[0])));
+            s.section("Plan", "The month starts over on " + dayOf(plan.resetsAt) + ".");
+            if (s.button("Your plan", name + ".", "Manage account")) openWithWindows(L"https://compainion.cc/account");
+            const auto minutes = [](int amount) { return std::to_string(amount / 60); };
+            usage("Her voice", {}, plan.voiceSecondsUsed, plan.voiceSeconds, minutes(plan.voiceSecondsUsed) + " of " + minutes(plan.voiceSeconds) + " min");
+            usage("Replies", {}, plan.repliesUsed, plan.replies, std::to_string(plan.repliesUsed) + " of " + std::to_string(plan.replies));
+        }
+        s.section("Talking to her");
+        s.note("She still talks with your own API keys. Your account doesn't replace them yet.");
     }
 
     void themeCards() {
@@ -651,6 +727,7 @@ struct SettingsUi::Pages {
         if (needsVoice && !voice) return s.note("These settings belong to voice chat, which isn't running.");
         switch (page) {
         case SettingsPageId::General: general(); break;
+        case SettingsPageId::Account: account(); break;
         case SettingsPageId::Appearance: appearance(); break;
         case SettingsPageId::Shortcuts: shortcuts(); break;
         case SettingsPageId::Microphone: microphone(); break;
