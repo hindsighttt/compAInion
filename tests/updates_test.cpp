@@ -112,10 +112,10 @@ void commands() {
 }
 
 void notes(const fs::path& folder) {
-    waifu::UpdateState state{123, 456, {"0.10.0", digest, 119444681}, "0.10.0"};
+    waifu::UpdateState state{123, 456, {"0.10.0", digest, 119444681}, "0.10.0", "0.10.0"};
     state.save(folder);
     const auto same = waifu::UpdateState::load(folder);
-    check(same.checked == 123 && same.asked == 456 && same.release == state.release && same.tried == "0.10.0", "what was saved is loaded");
+    check(same.checked == 123 && same.asked == 456 && same.release == state.release && same.tried == "0.10.0" && same.blocked == "0.10.0", "what was saved is loaded");
     std::ofstream(folder / "state.cfg") << "asked 7\nversion ..\\..\\evil\nsize 119444681\nsha256 " << digest << '\n';
     check(waifu::UpdateState::load(folder).release.version.empty() && waifu::UpdateState::load(folder).asked == 7, "a version that isn't one is dropped");
     std::ofstream(folder / "state.cfg", std::ios::binary) << std::string("\0\xff garbage", 10);
@@ -141,6 +141,7 @@ int run(int count, wchar_t** steps) {
         std::string now = names[static_cast<int>(status.stage)];
         if (!status.version.empty()) now += " " + status.version;
         if (status.tried) now += " tried";
+        if (status.blocked) now += " blocked";
         if (status.full) now += " full";
         if (now != said) std::printf("%s\n", (said = now).c_str());
         std::fflush(stdout);

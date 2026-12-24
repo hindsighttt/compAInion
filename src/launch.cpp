@@ -9,6 +9,7 @@
 #include <windows.h>
 #include <tlhelp32.h>
 #include "wide_text.hpp"
+#include "windows_block.hpp"
 #endif
 
 #include <algorithm>
@@ -75,6 +76,14 @@ std::wstring logTail(const fs::path& file, std::size_t bytes = 1200) {
     in.seekg(static_cast<std::streamoff>(size > bytes ? size - bytes : 0));
     std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     return wide(text);
+}
+
+// Windows' own words for a blocked file, which Python repeats when it can't load a library.
+std::wstring blockedMessage() {
+    wchar_t text[512]{};
+    std::wstring message(text, FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, blockedByPolicy, 0, text, 512, nullptr));
+    while (!message.empty() && iswspace(message.back())) message.pop_back();
+    return message;
 }
 
 // How Studio tells the process that started its voice session to install an update after it: by making this file.
@@ -152,9 +161,13 @@ int startVoiceSession(const fs::path& executable, bool startup, bool& update) {
     // CREATE_NO_WINDOW gives the session a hidden console that its Node and viewer children share.
     const bool started = CreateProcessW(python.c_str(), command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
                                         nullptr, project.c_str(), &info, &process) != FALSE;
+    const DWORD error = started ? 0 : GetLastError();
     SetEnvironmentVariableW(restartVariable, nullptr); // Only for the session, not for an installer or Studio opened later.
     if (!started) {
         closeHandles();
+        if (blockedByAppControl(error))
+            return fail(L"Windows blocked her voice from starting, most likely with Smart App Control. Windows Security shows what was blocked.");
+        if (installedCopy(project)) return fail(L"Could not start her voice. Run the compAInion installer again and choose Repair.");
         return fail(L"Could not start the compAInion voice environment. Run \"Setup.cmd\" in the compAInion folder again.");
     }
     closeHandles();
@@ -166,8 +179,12 @@ int startVoiceSession(const fs::path& executable, bool startup, bool& update) {
     update = !restart.empty() && fs::remove(restart, ignored);
     if (update) return 0; // Closing Studio in the middle of a reply can count as an error, but it was asked for.
     if (!finished || code != 0) {
+        const auto tail = logTail(logFile);
+        const auto blocked = blockedMessage();
         std::wstring message = L"The voice session stopped with an error.\n\n";
-        if (const auto tail = logTail(logFile); !tail.empty()) message += L"..." + tail + L"\n\n";
+        if (!blocked.empty() && tail.find(blocked) != std::wstring::npos)
+            message = L"Windows blocked a file her voice needs, most likely with Smart App Control. Windows Security shows which one.\n\n";
+        if (!tail.empty()) message += L"..." + tail + L"\n\n";
         message += L"Full log: " + logFile.native();
         return fail(message);
     }

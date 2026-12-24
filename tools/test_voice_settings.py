@@ -127,6 +127,15 @@ class VoiceSettingsTest(unittest.TestCase):
         self.assertEqual(voice_chat.pop_studio_message(voice_chat.VOICE_DIR), "second message")
         self.assertIsNone(voice_chat.pop_studio_message(voice_chat.VOICE_DIR))
 
+    def test_starts_without_the_look_when_its_file_is_missing(self):
+        folder = voice_chat.VOICE_DIR
+        with patch.object(voice_chat, "PROJECT", folder), patch.object(voice_chat, "RELEASE", folder / "build/Release"):
+            self.assertEqual(voice_chat.starting_look(), [])
+            look = folder / "build/Release/presets" / voice_chat.DEFAULT_CHARACTER["startingLook"]
+            look.parent.mkdir(parents=True)
+            look.touch()
+            self.assertEqual(voice_chat.starting_look(), ["--settings", str(look)])
+
 
 if __name__ == "__main__":
     unittest.main()

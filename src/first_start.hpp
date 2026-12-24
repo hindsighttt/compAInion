@@ -68,7 +68,7 @@ private:
 // Python and Node.js, looked for on another thread.
 struct PartsCheck {
     enum class State { Waiting, Good, Missing };
-    struct Part { std::atomic<State> state{State::Waiting}; std::string found; }; // found: written before state.
+    struct Part { std::atomic<State> state{State::Waiting}; std::string found; bool blocked = false; }; // state is written last. blocked: Windows refused to start it.
     Part python, node, voice; // voice: play_lipsync.mjs, which a Release build puts next to the app.
 };
 std::shared_ptr<PartsCheck> checkParts(const std::filesystem::path& project);

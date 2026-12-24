@@ -56,7 +56,33 @@ function Find-Cmake {
     return (Get-Command cmake -ErrorAction Stop).Source
 }
 
-function Sign-ReleaseFile([string]$path) {
+# Every program and library in a folder, whatever it is called: Smart App Control checks each one that gets loaded.
+function Get-Binaries($folder) {
+    Get-ChildItem -LiteralPath $folder -Recurse -File | Where-Object {
+        $stream = [IO.File]::OpenRead($_.FullName)
+        try { $stream.ReadByte() -eq 0x4D -and $stream.ReadByte() -eq 0x5A } finally { $stream.Dispose() }
+    }
+}
+# The ones without a signature of their own. A damaged or untrusted one stops the packaging.
+function Get-UnsignedBinaries($folder) {
+    foreach ($file in Get-Binaries $folder) {
+        $signature = Get-AuthenticodeSignature -LiteralPath $file.FullName
+        if ($signature.Status -eq 'NotSigned' -or ($signature.Status -eq 'Valid' -and $signature.SignatureType -ne 'Authenticode')) { $file.FullName }
+        elseif ($signature.Status -ne 'Valid') { throw "$($file.FullName) has a bad signature: $($signature.Status)." }
+    }
+}
+# Programs and libraries in the Python packages that compAInion never loads.
+function Remove-UnusedBinaries($packages) {
+    foreach ($folder in 'bin', 'Scripts') { # pip's launchers, and second copies of sherpa-onnx's libraries.
+        $path = Join-Path $packages $folder
+        if (Test-Path -LiteralPath $path) { Remove-Item -Recurse -Force -LiteralPath $path }
+    }
+    Get-ChildItem (Join-Path $packages '_sounddevice_data/portaudio-binaries') -Filter '*.dll' |
+        Where-Object { $_.Name -ne 'libportaudio64bit.dll' } | Remove-Item -Force
+    Get-ChildItem (Join-Path $packages 'numpy/_core') -Filter '*_tests.*.pyd' | Remove-Item -Force
+}
+
+function Sign-ReleaseFile([string[]]$path) {
     & $SignToolPath sign /fd SHA256 /tr 'http://timestamp.acs.microsoft.com/' /td SHA256 /dlib $ArtifactSigningDlibPath /dmdf $AzureSigningMetadata $path
     if ($LASTEXITCODE -ne 0) { throw "Signing failed for $path (SignTool exit $LASTEXITCODE)." }
     & $SignToolPath verify /pa /v /tw $path
@@ -107,6 +133,11 @@ if ($built -ne $Version) { throw "CMakeLists.txt says version $built, not $Versi
 foreach ($asset in 'assets/CesiumMan.glb', 'assets/fonts/InterVariable.ttf') {
     if (-not (Test-Path -LiteralPath (Join-Path $project $asset))) { throw "Missing $asset. Copy it in before packaging." }
 }
+# Her looks aren't in Git either, so a fresh checkout doesn't have them. 0.10.0 shipped without them and couldn't start.
+$looks = (Get-Content -Raw (Join-Path $project 'tools/default-character.json') | ConvertFrom-Json).looks.file
+foreach ($look in $looks) {
+    if (-not (Test-Path -LiteralPath (Join-Path $project "models/$look"))) { throw "Missing models/$look. Copy it in before packaging." }
+}
 
 # 1. Build compAInion in its own folder, so a running development copy never blocks the link step.
 $cmake = Find-Cmake
@@ -156,6 +187,10 @@ Copy-Item (Join-Path $project 'README.md') $stage
 $extra = Get-ChildItem (Join-Path $app 'assets') -File | Where-Object { $_.Name -notlike 'CesiumMan*' }
 if ($extra) { throw "Unexpected files in the staged assets: $($extra.Name -join ', ')" }
 
+foreach ($look in $looks) {
+    if (-not (Test-Path -LiteralPath (Join-Path $app "presets/$look"))) { throw "The build has no presets/$look. Package again without -SkipBuild." }
+}
+
 # 3. Python: the embeddable distribution plus the pinned packages.
 Step "Bundling Python $pythonVersion"
 $python = New-Item -ItemType Directory -Force (Join-Path $stage 'runtime/python')
@@ -174,6 +209,7 @@ if ($LASTEXITCODE) { throw 'Installing the Python packages failed.' }
 python -m pip install --disable-pip-version-check --no-compile --only-binary=:all: --platform win_amd64 `
     --python-version $shortDotted --implementation cp --target $packages --no-deps 'onnxruntime-directml==1.24.4'
 if ($LASTEXITCODE) { throw 'Installing the graphics card support failed.' }
+Remove-UnusedBinaries $packages
 
 # 4. Node.js.
 Step "Bundling Node.js $nodeVersion"
@@ -214,15 +250,19 @@ Get-ChildItem $packages -Directory -Filter '*.dist-info' | ForEach-Object {
     if (-not $found) { Write-Host "No license file in $name; check its metadata." -ForegroundColor Yellow }
 }
 
-# 7. Sign the app and standalone uninstaller before packing, then sign the complete installer.
+# 7. Sign the uninstaller and everything else that has no signature yet before packing, then the complete installer.
+# Smart App Control checks every program and library as it is loaded, not only the installer.
 $setup = Join-Path $out 'setup/Release'
 $setupProgram = Join-Path $setup 'compAInion-setup.exe'
 if ($AzureSigningMetadata) {
-    Step 'Signing the application and uninstaller'
-    Sign-ReleaseFile (Join-Path $app 'compAInion.exe')
+    Step 'Signing the programs and libraries'
     $uninstaller = Join-Path $stage 'Uninstall.exe'
     Copy-Item -LiteralPath $setupProgram -Destination $uninstaller
-    Sign-ReleaseFile $uninstaller
+    Sign-ReleaseFile @(Get-UnsignedBinaries $stage)
+    $left = @(Get-UnsignedBinaries $stage)
+    if ($left) { throw "Still not signed: $($left -join ', ')" }
+} else {
+    Write-Host "Not signing: $(@(Get-UnsignedBinaries $stage).Count) programs and libraries, and the installer. Smart App Control may block them." -ForegroundColor Yellow
 }
 
 Step 'Packing the installer'

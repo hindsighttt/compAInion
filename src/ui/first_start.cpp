@@ -81,6 +81,7 @@ struct State {
     std::unique_ptr<FirstStartHelper> helper;
     std::shared_ptr<PartsCheck> parts;
     std::optional<bool> packages;
+    bool packagesBlocked = false; // Windows refused to load one.
     int checked = 0;
     double checkedAt = 0;
     std::array<bool, 4> partOk{};
@@ -169,6 +170,7 @@ void startParts() {
     s.checked = 0;
     s.checkedAt = ui::now();
     s.packages.reset();
+    s.packagesBlocked = false;
     s.helper.reset(); // Setup.cmd may have changed what it can use.
     s.parts = checkParts(s.options.project);
     s.helper = std::make_unique<FirstStartHelper>(s.options.project, s.options.voice);
@@ -499,7 +501,7 @@ void parts(Page& p) {
         ui::textIn(p.list, {r.x + 48, r.y, 200, r.h}, all[static_cast<std::size_t>(i)].name, label14, theme.fg);
         std::string need = all[static_cast<std::size_t>(i)].need;
         if (i == 2 && s.installed) need = "Included";
-        if (bad) need = i == 1 ? s.parts->python.found : i == 3 ? s.parts->node.found : "Not found";
+        if (bad) need = i == 1 ? s.parts->python.found : i == 3 ? s.parts->node.found : s.packagesBlocked ? "Blocked" : "Not found";
         ui::textIn(p.list, {r.x, r.y, r.w - 16, r.h}, need, ui::regular13, bad ? ui::dangerText : theme.dim, ui::Align::Right);
         p.y += 46;
     }
@@ -509,7 +511,9 @@ void parts(Page& p) {
     const auto folder = [] { openWithWindows(s.options.project.c_str()); };
     if (done && !fine) {
         p.y += 12;
-        if (s.installed) p.problem("Some of the app's files are missing", "Run the compAInion installer again and choose Repair, then check again.");
+        if (s.packagesBlocked || s.parts->python.blocked || s.parts->node.blocked)
+            p.problem("Windows blocked some of her files", "Most likely with Smart App Control. Windows Security shows which ones. Installing again doesn't change that.");
+        else if (s.installed) p.problem("Some of the app's files are missing", "Run the compAInion installer again and choose Repair, then check again.");
         else if (!s.partOk[1]) p.problem("Python is missing", "She listens with it. Install version 3.10 or newer from python.org, then run Setup.cmd in the compAInion folder.", "Open python.org", [] { openWithWindows(L"https://www.python.org/downloads/windows/"); });
         else if (!s.partOk[3]) p.problem("Node.js is missing", "Her replies run on it. Install version 20 or newer from nodejs.org, then check again.", "Open nodejs.org", [] { openWithWindows(L"https://nodejs.org/en/download"); });
         else if (!s.partOk[2]) p.problem("The voice packages are missing", "Run Setup.cmd in the compAInion folder. It can take a few minutes. Then check again.", "Open the folder", folder);
@@ -1421,7 +1425,10 @@ void FirstStartSteps::hear(TuningPanel& t) {
     for (const auto& said : s.helper->read()) {
         const std::string& what = said[0];
         const std::string value = said.size() > 1 ? said[1] : "";
-        if (what == "packages") s.packages = value == "ok";
+        if (what == "packages") {
+            s.packages = value == "ok";
+            s.packagesBlocked = value == "blocked";
+        }
         else if (what == "download") {
             s.download = std::clamp(static_cast<float>(std::atof(value.c_str())), s.download, 1.0f);
             if (s.download >= 1) s.downloading = false;

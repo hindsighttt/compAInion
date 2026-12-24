@@ -583,7 +583,8 @@ struct SettingsUi::Pages {
         case Stage::Available: about = "Version " + status.version + " is available.", action = "Update"; break;
         case Stage::Downloading: about = "Downloading " + version + ", " + std::to_string(status.percent) + "%."; break;
         case Stage::Ready:
-            about = status.tried ? "Installing " + version + " didn't work last time. You can try again." : "Version " + status.version + " is ready to install.";
+            about = status.blocked ? "Windows blocked the installer of " + version + ", most likely with Smart App Control. Windows Security shows more."
+                  : status.tried ? "Installing " + version + " didn't work last time. You can try again." : "Version " + status.version + " is ready to install.";
             action = "Restart to update";
             break;
         case Stage::Failed:

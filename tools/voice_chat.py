@@ -236,6 +236,13 @@ def first_file(*candidates):
     return next((path for path in candidates if path.is_file()), candidates[0])
 
 
+def starting_look():
+    """Studio's arguments for the look a session starts with. Without its file she starts with the normal one."""
+    look = DEFAULT_CHARACTER["startingLook"]
+    file = first_file(PROJECT / "models" / look, RELEASE / "presets" / look)
+    return ["--settings", str(file)] if file.is_file() else []
+
+
 def bundled_runtime(name):
     """A program shipped in the installer's runtime folder, or the bare name to find on PATH in a dev checkout."""
     path = PROJECT / "runtime" / name
@@ -308,9 +315,7 @@ def run_session(args, session_directory):
             raise RuntimeError("The requested microphone is unavailable for shared 16 kHz mono capture.")
         settings = settings._replace(device=args.device)
         replace_file(VOICE_DIR / "controls.cfg", " ".join(map(str, settings)) + "\n", attempts=10)
-    command = [bundled_runtime("node/node.exe"), str(launcher), "--deepseek-chat", "--settings",
-               str(first_file(PROJECT / "models" / DEFAULT_CHARACTER["startingLook"],
-                              RELEASE / "presets" / DEFAULT_CHARACTER["startingLook"])),
+    command = [bundled_runtime("node/node.exe"), str(launcher), "--deepseek-chat", *starting_look(),
                "--voice-controls", str(VOICE_DIR),
                str(first_file(PROJECT / "models" / DEFAULT_CHARACTER["model"], RELEASE / "assets" / "CesiumMan.glb"))]
     if args.live:

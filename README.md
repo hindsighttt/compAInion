@@ -26,6 +26,7 @@ compAInion is a real-time desktop companion. A toon-shaded 3D character renders 
 You need Windows 10 or 11 (64-bit) with an OpenGL 3.3 graphics driver, a microphone, and an internet connection for the first launch.
 
 1. Download `compAInion-Setup-<version>.exe` from the release and run it. It installs for your user only (no administrator prompt) and includes its own Python, Node.js and FFmpeg, so there is nothing else to install.
+   Releases aren't signed yet, so a PC with Smart App Control turned on can block the installer or parts of the app. Windows has no way to allow a single app there.
 2. Click **Install**, or **Options** first to pick the folder, a desktop shortcut and starting with Windows.
 3. Start compAInion from the Start menu. The first time, a short setup checks that everything is there, asks for your DeepSeek and Fish Audio API keys if they are missing (see [API keys](#api-keys)), and lets you choose her model, name and personality, your microphone, what she may do and where she sits. It downloads the Parakeet speech model (about 650 MB) while you carry on. **Finish later** opens Studio, and the setup continues from the same step the next time.
 

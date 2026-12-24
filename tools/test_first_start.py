@@ -1,4 +1,5 @@
 import contextlib
+import ctypes
 import io
 import json
 from pathlib import Path
@@ -59,6 +60,15 @@ class FirstStart(unittest.TestCase):
         with contextlib.redirect_stdout(out), patch.object(first_start, "microphone_blocked", return_value=True):
             first_start.Helper(self.voice, self.voice).blocked()
         self.assertEqual(out.getvalue(), "blocked\tprivacy\n")
+
+    def test_tells_a_blocked_library_from_a_missing_one(self):
+        reason = ctypes.FormatError(4551).strip()
+        for error in (ImportError(f"DLL load failed while importing _sherpa_onnx: {reason}"), OSError(22, "x", "a.dll", 4551),
+                      OSError("cannot load library 'libportaudio64bit.dll': error 0x11c7")):
+            self.assertTrue(first_start.blocked_by_windows(error), error)
+        for error in (ImportError("No module named 'sherpa_onnx'"), OSError("cannot load library 'a.dll': error 0x7e"),
+                      ImportError("DLL load failed while importing _sherpa_onnx: " + ctypes.FormatError(126).strip())):
+            self.assertFalse(first_start.blocked_by_windows(error), error)
 
 
 class StarterPrompts(unittest.TestCase):

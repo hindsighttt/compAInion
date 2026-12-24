@@ -8,6 +8,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <winhttp.h>
+#include "windows_block.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -136,7 +137,7 @@ struct Closer { void operator()(void* handle) const { CloseHandle(handle); } };
 using Owned = std::unique_ptr<void, Closer>;
 Owned owned(HANDLE handle) { return Owned(handle == INVALID_HANDLE_VALUE ? nullptr : handle); }
 
-struct Child { Owned process, input, output; };
+struct Child { Owned process, input, output; DWORD error = 0; }; // error: why there is no process.
 // Starts a program without a window. Its errors go to the file, or nowhere.
 Child launch(std::wstring command, const fs::path& folder, const fs::path& errors) {
     SECURITY_ATTRIBUTES inheritable{sizeof(inheritable), nullptr, TRUE};
@@ -159,7 +160,10 @@ Child launch(std::wstring command, const fs::path& folder, const fs::path& error
     info.hStdOutput = childOut;
     info.hStdError = log.get();
     PROCESS_INFORMATION process{};
-    if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, folder.c_str(), &info, &process)) return child;
+    if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, folder.c_str(), &info, &process)) {
+        child.error = GetLastError();
+        return child;
+    }
     CloseHandle(process.hThread);
     child.process.reset(process.hProcess);
     return child;
@@ -167,8 +171,9 @@ Child launch(std::wstring command, const fs::path& folder, const fs::path& error
 std::wstring quoted(const fs::path& file) { return L"\"" + file.native() + L"\""; }
 
 // The first line a program prints, or nothing when it doesn't run or takes longer than ten seconds.
-std::string firstLine(const std::wstring& command, const fs::path& folder) {
+std::string firstLine(const std::wstring& command, const fs::path& folder, bool& blocked) {
     auto child = launch(command, folder, {});
+    blocked = blockedByAppControl(child.error);
     if (!child.process) return {};
     child.input.reset();
     if (WaitForSingleObject(child.process.get(), 10000) != WAIT_OBJECT_0) {
@@ -209,9 +214,9 @@ std::shared_ptr<PartsCheck> checkParts(const fs::path& project) {
     auto check = std::make_shared<PartsCheck>();
     std::thread([check, project] {
         const auto answer = [](PartsCheck::Part& part, const std::wstring& command, const fs::path& folder, std::pair<int, int> needed) {
-            const auto line = firstLine(command, folder);
+            const auto line = firstLine(command, folder, part.blocked);
             const auto version = versionIn(line);
-            part.found = line.empty() || version.first == 0 ? "Not found" : "Only " + std::to_string(version.first) + "." + std::to_string(version.second);
+            part.found = part.blocked ? "Blocked" : line.empty() || version.first == 0 ? "Not found" : "Only " + std::to_string(version.first) + "." + std::to_string(version.second);
             part.state = version >= needed ? PartsCheck::State::Good : PartsCheck::State::Missing;
         };
         const auto python = projectPython(project);

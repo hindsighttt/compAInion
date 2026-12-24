@@ -21,6 +21,7 @@
 #include <imgui_internal.h>
 #include <objbase.h>
 #include "wide_text.hpp"
+#include "windows_block.hpp"
 #include <shellapi.h>
 #include <shobjidl.h>
 #include <wrl/client.h>
@@ -368,6 +369,8 @@ float row(ImDrawList* list, float y, std::string_view name, std::string_view hin
 std::string App::failureText() const {
     const Failure& f = *failure_;
     if (f.openingApp) {
+        if (waifu::blockedByAppControl(f.code))
+            return "compAInion is installed, but Windows blocked it from opening, most likely with Smart App Control. Windows Security shows what was blocked.";
         if (f.kind == Failure::Kind::Denied || f.code == ERROR_ACCESS_DISABLED_BY_POLICY ||
             f.code == ERROR_INVALID_IMAGE_HASH || f.code == ERROR_VIRUS_DELETED)
             return "compAInion is installed, but Windows blocked it from opening. Check Windows Security or ask your IT administrator if this is a managed PC.";

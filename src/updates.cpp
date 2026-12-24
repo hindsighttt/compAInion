@@ -1,6 +1,7 @@
 #include "updates.hpp"
 
 #include "files.hpp"
+#include "windows_block.hpp"
 
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
@@ -271,6 +272,7 @@ UpdateState UpdateState::load(const fs::path& folder) {
         else if (name == "size") state.release.size = std::strtoull(value.c_str(), nullptr, 10);
         else if (name == "sha256") state.release.sha256 = value;
         else if (name == "tried") state.tried = value;
+        else if (name == "blocked") state.blocked = value;
     }
     if (!plausible(state.release)) state.release = {};
     return state;
@@ -281,6 +283,7 @@ void UpdateState::save(const fs::path& folder) const {
         out << "checked " << checked << "\nasked " << asked << '\n';
         if (!release.version.empty()) out << "version " << release.version << "\nsize " << release.size << "\nsha256 " << release.sha256 << '\n';
         if (!tried.empty()) out << "tried " << tried << '\n';
+        if (!blocked.empty()) out << "blocked " << blocked << '\n';
     }, std::ios::binary);
 }
 
@@ -335,18 +338,33 @@ bool startInstaller(const UpdatePlace& place, bool startup) {
             return false;
         }
         state.tried = state.release.version;
+        state.blocked.clear();
         state.save(place.folder); // Before it starts. Without this note a failing one could start over and over.
         auto command = installerCommand(installer, place.project, startup);
         STARTUPINFOW info{};
         info.cb = sizeof(info);
         PROCESS_INFORMATION process{};
         // Out of any job this process is in, which could take the installer down with it. Not every job allows that.
+        DWORD error = 0;
         for (const DWORD flags : {static_cast<DWORD>(CREATE_BREAKAWAY_FROM_JOB), DWORD{}}) {
+#ifdef UPDATE_TESTING
+            if (fs::exists(place.folder / "windows-blocks-it")) {
+                error = blockedByPolicy;
+                continue;
+            }
+#endif
             if (!CreateProcessW(installer.c_str(), command.data(), nullptr, nullptr, FALSE, flags | CREATE_NEW_PROCESS_GROUP, nullptr,
-                                place.folder.c_str(), &info, &process)) continue;
+                                place.folder.c_str(), &info, &process)) {
+                error = GetLastError();
+                continue;
+            }
             CloseHandle(process.hThread);
             CloseHandle(process.hProcess);
             return true;
+        }
+        if (blockedByAppControl(error)) { // Settings says so.
+            state.blocked = state.release.version;
+            state.save(place.folder);
         }
     } catch (const std::exception&) {
         // The app opens as it is.
@@ -538,6 +556,7 @@ void Updates::Work::publish(Stage stage, const UpdateState& state, bool full) {
     status.version = state.release.version;
     status.checked = state.checked;
     status.tried = !state.release.version.empty() && state.tried == state.release.version;
+    status.blocked = status.tried && state.blocked == state.release.version;
     status.full = full;
     status.restarting = false;
 }

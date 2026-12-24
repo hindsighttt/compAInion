@@ -29,6 +29,7 @@ struct UpdateState {
     std::int64_t asked = 0;   // When it last answered at all. The daily limit counts from here.
     Release release;          // Newer than the version that wrote this.
     std::string tried;        // The version whose installer was last started.
+    std::string blocked;      // The version whose installer Windows refused to start.
 
     static UpdateState load(const std::filesystem::path& folder);
     void save(const std::filesystem::path& folder) const;
@@ -64,6 +65,7 @@ public:
         int percent = 0;
         std::int64_t checked = 0; // 0 for never.
         bool tried = false;       // Ready, but installing it didn't work before.
+        bool blocked = false;     // Tried, and Windows refused to start it.
         bool full = false;        // Failed, because the disk is.
         bool restarting = false;
     };

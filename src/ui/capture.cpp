@@ -215,7 +215,8 @@ bool stepCapture(GLFWwindow* window) {
         if (const auto known = stages.find(named); known != stages.end()) status.stage = known->second;
         if (status.version == "-") status.version.clear();
         status.checked = std::time(nullptr);
-        status.tried = mark == "tried";
+        status.blocked = mark == "blocked";
+        status.tried = mark == "tried" || status.blocked;
         status.full = mark == "full";
         app.updates.show(status);
     } else if (step.verb == "shot") {

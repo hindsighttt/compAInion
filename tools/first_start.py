@@ -5,6 +5,7 @@ tab-separated text, so nothing here needs an API key. It stops when Studio close
 """
 
 import argparse
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,7 @@ from model_setup import ensure_speech_models, missing_models
 
 PRIVACY = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
 OUTPUT = Lock()
+BLOCKED = (4551, 4556, 4557, 4558, 4559, 4580, 4581, 4582)  # As in src/windows_block.hpp.
 
 
 def say(*fields):
@@ -54,6 +56,15 @@ def progress_of(message):
         return 0.99
     found = re.search(r"(\d+)%$", message)
     return int(found[1]) / 100 * 0.98 if found and "speech model" in message else None
+
+
+def blocked_by_windows(error):
+    """Whether Windows refused to load a library, such as with Smart App Control, rather than it being missing."""
+    if getattr(error, "winerror", None) in BLOCKED:
+        return True
+    text = str(error)  # Python and cffi only put Windows' reason in the message: in words or as a number.
+    return any(reason and reason in text or re.search(rf"\b0x{code:x}\b", text)
+               for code in BLOCKED for reason in [ctypes.FormatError(code).strip()] if reason != "<no description>")
 
 
 def microphone_blocked():
@@ -208,7 +219,7 @@ class Helper:
             import sherpa_onnx  # noqa: F401
             import voice_chat
         except (ImportError, OSError) as error:
-            say("packages", "missing", error)
+            say("packages", "blocked" if blocked_by_windows(error) else "missing", error)
             return 1
         voice_chat.VOICE_DIR = self.directory
         self.directory.mkdir(parents=True, exist_ok=True)

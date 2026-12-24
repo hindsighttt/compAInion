@@ -38,7 +38,7 @@ bool parse(std::string_view input, T& value) {
 RenderSettings loadRenderSettings(const std::filesystem::path& file, bool optional) {
     if (optional && !std::filesystem::exists(file)) return {};
     std::ifstream stream(file);
-    if (!stream) throw std::runtime_error("Could not open rendering settings");
+    if (!stream) throw std::runtime_error("Could not open the rendering settings in " + utf8(file));
     return readRenderSettings(stream);
 }
 

@@ -327,6 +327,18 @@ class Updater(Base):
         self.put_installer(tried="0.10.0")
         self.assertEqual(self.run_updater("open", "for:ready 0.10.0 tried")[-1], "ready 0.10.0 tried")
 
+    def test_says_when_windows_blocked_the_installer(self):
+        self.put_installer()
+        block = self.updates / "windows-blocks-it"
+        block.touch()
+        start = [TOOL, "start", *self.command()[2:]]
+        self.assertEqual(subprocess.run(start, env=self.environment(), capture_output=True, text=True, timeout=60).stdout.strip(), "opens")
+        self.assertEqual(self.run_updater("open", "for:ready 0.10.0 tried blocked")[-1], "ready 0.10.0 tried blocked")
+        block.unlink()  # A later failure of another kind isn't called blocked.
+        state = self.updates / "state.cfg"
+        state.write_text("".join(line for line in state.read_text().splitlines(True) if not line.startswith("blocked")))
+        self.assertEqual(self.run_updater("open", "for:ready 0.10.0 tried")[-1], "ready 0.10.0 tried")
+
     def test_rules(self):
         result = subprocess.run([TOOL, "rules", self.updates], capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout)
