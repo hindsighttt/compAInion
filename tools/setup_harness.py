@@ -21,6 +21,9 @@ kernel32.OpenProcess.restype = ctypes.c_void_p
 user32 = ctypes.WinDLL("user32")
 user32.FindWindowExW.restype = ctypes.c_void_p
 user32.FindWindowExW.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_wchar_p]
+user32.GetWindow.restype = ctypes.c_void_p
+user32.GetWindow.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+user32.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p, *[ctypes.c_int] * 4, ctypes.c_uint]
 user32.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
 user32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
 
@@ -146,6 +149,24 @@ class Setup:
                 if owner.value == self.process.pid and user32.IsWindowVisible(ctypes.c_void_p(handle)):
                     return handle
         return None
+
+    def shadow(self):
+        """The window that draws the card's shadow."""
+        handle = None
+        while handle := user32.FindWindowExW(None, handle, "compAInionSetup", ""):
+            owner = ctypes.c_ulong()
+            user32.GetWindowThreadProcessId(handle, ctypes.byref(owner))
+            if owner.value == self.process.pid:
+                return handle
+        return None
+
+    def darkened(self):
+        """Whether the shadow is in front of the card."""
+        below = self.shadow()
+        while below := user32.GetWindow(below, 2):
+            if below == self.handle:
+                return True
+        return False
 
     def look(self):
         """Has the window write down its last picture and controls."""

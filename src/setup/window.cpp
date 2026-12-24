@@ -153,11 +153,16 @@ struct Window::Native {
         shadowOpacity = -1;
     }
 
+    // Behind the card, all in one step: ShowWindow would bring it to the front first, and darken the card.
     void placeShadow() const {
+        if (IsIconic(window) || !IsWindowVisible(window)) {
+            ShowWindow(shadow, SW_HIDE);
+            return;
+        }
         RECT r{};
         GetWindowRect(window, &r);
         const int reach = static_cast<int>(std::lround(shadowReach * scale));
-        SetWindowPos(shadow, window, r.left - reach, r.top - reach, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        SetWindowPos(shadow, window, r.left - reach, r.top - reach, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
     }
 
     void frame() {
@@ -234,7 +239,6 @@ struct Window::Native {
             SetForegroundWindow(window);
 #endif
             placeShadow();
-            ShowWindow(shadow, SW_SHOWNA);
         }
     }
 
@@ -264,8 +268,7 @@ struct Window::Native {
         case WM_EXITSIZEMOVE: KillTimer(handle, 1); return 0;
         case WM_TIMER: self->frame(); return 0;
         case WM_WINDOWPOSCHANGED:
-            ShowWindow(self->shadow, IsIconic(handle) || !IsWindowVisible(handle) ? SW_HIDE : SW_SHOWNA);
-            if (!IsIconic(handle)) self->placeShadow();
+            self->placeShadow();
             break;
         case WM_DPICHANGED: {
             const auto* place = reinterpret_cast<const RECT*>(lparam);

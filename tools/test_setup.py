@@ -536,6 +536,40 @@ def window_stays_alive_behind_the_folder_dialog(s):
 
 
 @test
+def window_shadow_stays_behind(s):
+    exe, _ = with_app(s)
+    w = s.open(exe)
+    shadow = until(w.shadow, 5, "the shadow")
+    seen = lambda: user32.IsWindowVisible(ctypes.c_void_p(shadow))
+    w.wait("welcome")
+    assert seen() and not w.darkened(), "dark after opening"
+    moving = True
+
+    def move():
+        step = 0
+        while moving:
+            step += 1
+            user32.SetWindowPos(w.handle, None, -8000 + step % 400, -8000, 0, 0, 0x15)
+            time.sleep(0.002)
+
+    with ThreadPoolExecutor(1) as mover:
+        job = mover.submit(move)
+        try:
+            end, looks, dark = time.monotonic() + 1.5, 0, 0
+            while time.monotonic() < end:
+                looks, dark = looks + 1, dark + w.darkened()
+        finally:
+            moving = False
+        job.result()
+    same(dark, 0, f"dark moments in {looks} looks while moving")
+    user32.ShowWindow(ctypes.c_void_p(w.handle), 6)  # Minimize
+    until(lambda: not seen(), 5, "the shadow to go")
+    user32.ShowWindow(ctypes.c_void_p(w.handle), 4)  # And back, without taking the focus.
+    until(seen, 5, "the shadow to come back")
+    assert not w.darkened(), "dark after minimizing"
+
+
+@test
 def window_damaged_download(s):
     exe, _ = with_app(s)
     broken = s.root / "Broken.exe"
