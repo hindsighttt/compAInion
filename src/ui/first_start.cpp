@@ -431,7 +431,7 @@ void connect(Page& p) {
     const bool connected = status.stage == Stage::Connected;
     if (connected && !std::exchange(s.connected, true)) {
         s.cue = FirstStartUi::Cue{FirstStartUi::Pose::Wake, 0.7f};
-        s.restAt = ui::now() + 2.6;
+        s.restAt = ui::now() + 3.1;
     } else if (!connected && std::exchange(s.connected, false)) s.cue = FirstStartUi::Cue{FirstStartUi::Pose::Sleep, 0.8f};
     if (connected) {
         account.refresh();
@@ -1042,7 +1042,7 @@ struct FirstStartSteps {
         s.scene.canvas = s.place == Place::Room ? Rect{0, 0, W - 520, H} : s.scene.screen;
         const float m = want.w / 1440;
         const View view = s.place == Place::Figure ? View{0.15f, 0.02f, 1.3f, 0.5f, 0.55f, -1 + 1 / 1.3f + 2 * 58 * m / want.h}
-            : awake() && !asleep() ? View{0.18f, 0.03f, 0.82f, 0.69f, 0.02f, 0} : own() && !awake() ? View{0.18f, 0.03f, 0.82f, 0.69f, 0.02f, 0} : View{0.18f, 0.05f, 0.72f, 0.24f, 0.02f, -0.1f};
+            : View{0.18f, 0.03f, 0.82f, 0.69f, 0.02f, 0};
         const auto same = [](const View& a, const View& b) { return a.yaw == b.yaw && a.pitch == b.pitch && a.distance == b.distance && a.height == b.height && a.x == b.x && a.y == b.y; };
         if (!s.aimed || !same(*s.aimed, view)) {
             stage.aim(view, swapped || !s.aimed || (own() && there <= 0.01f));
@@ -1113,7 +1113,7 @@ void go(TuningPanel& t, Step step) {
     if (step == Step::Ears && !s.preview && s.checked == 0 && !s.helper) startParts();
     if (own() && awake() && !std::exchange(s.connected, true)) {
         s.cue = FirstStartUi::Cue{FirstStartUi::Pose::Wake, 0.7f};
-        s.restAt = ui::now() + 2.6;
+        s.restAt = ui::now() + 3.1;
     }
     if (awake() && step == Step::Ears) s.cue = FirstStartUi::Cue{FirstStartUi::Pose::Listen, 0.8f};
     if (awake() && step == Step::Ready) s.cue = FirstStartUi::Cue{FirstStartUi::Pose::Rest, 0.8f};
@@ -1240,7 +1240,7 @@ void FirstStartSteps::bubble(TuningPanel& t, bool portrait) {
         const Rect box = portraitBox(t, headroom);
         at = {box.cx(), box.y + 0.12f * box.h};
         away = 0.36f * box.w;
-    } else if (asleep()) at = {canvas.cx() + canvas.h * 0.17f, canvas.y + canvas.h * 0.24f}; // Curled up, her head is lower and to the side.
+    }
     const bool left = at.x >= 330;
     float x = std::min(W - 60, at.x + (left ? -away : away));
     const float y = std::max(136.0f, at.y + (s.place == Place::Figure && !blank ? 4.0f : 26.0f));
