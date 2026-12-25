@@ -6,9 +6,8 @@
 # Output: build\package\compAInion-Setup-<version>.exe (and the staged folder in build\package\stage).
 # Needs: Visual Studio C++ tools, Python 3 with Jinja2 and pip, and internet access.
 param(
-    [string]$Version = '0.11.0',
+    [string]$Version = '0.12.0',
     [switch]$SkipBuild,        # Reuse build\package\cmake from an earlier run.
-    [switch]$IncludeModels,    # Also bundle the character models in models\. Only do this for models you may redistribute.
     [string]$AzureSigningMetadata, # Opt in to signing with an Azure Artifact Signing metadata JSON file.
     [string]$SignToolPath,
     [string]$ArtifactSigningDlibPath
@@ -134,10 +133,14 @@ foreach ($asset in 'assets/CesiumMan.glb', 'assets/fonts/InterVariable.ttf') {
     if (-not (Test-Path -LiteralPath (Join-Path $project $asset))) { throw "Missing $asset. Copy it in before packaging." }
 }
 # Her looks aren't in Git either, so a fresh checkout doesn't have them. 0.10.0 shipped without them and couldn't start.
-$looks = (Get-Content -Raw (Join-Path $project 'tools/default-character.json') | ConvertFrom-Json).looks.file
+$character = Get-Content -Raw (Join-Path $project 'tools/default-character.json') | ConvertFrom-Json
+$looks = $character.looks.file
 foreach ($look in $looks) {
     if (-not (Test-Path -LiteralPath (Join-Path $project "models/$look"))) { throw "Missing models/$look. Copy it in before packaging." }
 }
+# The one model that is packaged: the app's own character. models\ may hold others that aren't ours to share.
+$herModel = Join-Path $project "models/$($character.model)"
+if (-not (Test-Path -LiteralPath $herModel -PathType Leaf)) { throw "Missing models/$($character.model). Copy it in before packaging." }
 
 # 1. Build compAInion in its own folder, so a running development copy never blocks the link step.
 $cmake = Find-Cmake
@@ -172,15 +175,11 @@ git -C $project ls-files -- 'tools/*' | Where-Object { $_ -notmatch '^tools/.*/'
 Copy-Item (Join-Path $project 'tools/remote_stage') $tools -Recurse
 Copy-Item (Join-Path $project 'shaders') $stage -Recurse
 # play_lipsync.mjs imports desktop_agent.mjs, mcp_client.mjs and shared_files.mjs from its own folder (build\Release) as well.
-# voice_chat.py reads the prompts from the install root; the viewer's copies stay in build\Release.
-foreach ($file in 'cissia-system-prompt.txt', 'cissia-operating-prompt.txt') {
-    Copy-Item (Join-Path $project $file) $stage
-}
-if ($IncludeModels) {
-    Copy-Item (Join-Path $project 'models') (Join-Path $stage 'models') -Recurse
-} else {
-    Write-Host 'Not bundling models\ (use -IncludeModels only for models you are allowed to redistribute).' -ForegroundColor Yellow
-}
+# voice_chat.py reads the prompt from the install root; the viewer's copy stays in build\Release.
+# Her personality is tools\default-personality.txt: a cissia-system-prompt.txt is somebody's own and stays here.
+Copy-Item (Join-Path $project 'cissia-operating-prompt.txt') $stage
+Remove-Item -LiteralPath (Join-Path $app 'cissia-system-prompt.txt') -ErrorAction SilentlyContinue
+Copy-Item -LiteralPath $herModel (New-Item -ItemType Directory -Force (Join-Path $stage 'models'))
 Copy-Item (Join-Path $project 'README.md') $stage
 
 # Nothing but the sample may lie next to the art and fonts, such as pictures of an unfinished character.

@@ -246,6 +246,7 @@ fs::path systemPromptFile(const fs::path& executableDirectory) {
         if (candidate == candidate.root_path()) break;
     }
     if (const auto local = executableDirectory / "cissia-system-prompt.txt"; fs::is_regular_file(local)) return local;
+    if (const auto standard = projectFolder(executableDirectory / "compAInion.exe") / "tools" / "default-personality.txt"; fs::is_regular_file(standard)) return standard;
     return pathFromUtf8(WAIFU_SYSTEM_PROMPT_PATH);
 }
 

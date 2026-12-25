@@ -44,7 +44,8 @@ constexpr std::array<Personality, 3> personalities{{
     {"Warm", "You are kind and easy to talk to. You remember the small things, you're honest when something looks wrong, and you never lecture."},
     {"Dry", "You are quick, dry and a little sarcastic, but always on the user's side. You keep it short and get to the point."},
     {"Curious", "You find everything interesting and ask good questions. You get excited about odd details and share what you find."}}};
-const std::array<std::string, 3> personalityNames{personalities[0].name, personalities[1].name, personalities[2].name};
+// The app's own character comes first when she is there.
+const std::array<std::string, 4> personalityNames{default_character::name, personalities[0].name, personalities[1].name, personalities[2].name};
 const std::array<std::string, 3> looks{"Full figure", "Corner Peek", "Card"};
 const std::array<std::string, 4> corners{"Top left", "Top right", "Bottom left", "Bottom right"};
 constexpr float speechMegabytes = 650;
@@ -90,6 +91,7 @@ struct State {
 
     Body body = Body::None;
     fs::path model, wanted;
+    std::string herText; // The personality of the character the app comes with. Empty when she isn't there.
     std::string wrongFile, wrongWhy;
     int loadingFrames = 0;
     bool dropping = false;
@@ -128,6 +130,8 @@ std::size_t indexOf(Step step) {
 }
 bool own() { return s.options.flow == FirstStartUi::Flow::Own; }
 bool awake() { return own() ? s.body == Body::File || s.body == Body::Sample : app.account.status().stage == Account::Stage::Connected; }
+// The app's own character is there from the beginning, but sleeps until she is woken up.
+bool asleep() { return own() ? awake() && !s.connected : !awake(); }
 bool keyGood(std::size_t i) {
     const auto& key = s.keys[i];
     const auto result = key.check.result();
@@ -145,6 +149,34 @@ void put(auto& buffer, std::string_view text) {
 }
 void tell(std::string_view command) {
     if (s.helper) s.helper->tell(command);
+}
+bool hersShown() { return !s.options.hers.empty() && s.model == s.options.hers; }
+// The names to start a personality from, and which of them the text on screen is.
+ui::Names starts() { return ui::Names(personalityNames).subspan(s.herText.empty() ? 1 : 0); }
+std::string startText(int index) {
+    if (!s.herText.empty() && index-- == 0) return s.herText;
+    return personalities[static_cast<std::size_t>(index)].text;
+}
+int startOf(std::string_view text) {
+    for (int i = 0; i < static_cast<int>(starts().size()); ++i)
+        if (startText(i) == text) return i;
+    return -1;
+}
+// Her name and personality come with her body, unless the person already wrote something else.
+void introduce() {
+    if (s.herText.empty()) return;
+    const std::string_view from = hersShown() ? personalities[0].text : std::string_view(s.herText);
+    if (s.prompt.data() == from) put(s.prompt, hersShown() ? std::string_view(s.herText) : personalities[0].text);
+    if (herName() == (hersShown() ? "" : default_character::name)) put(s.her, hersShown() ? default_character::name : "");
+    s.personality = startOf(s.prompt.data());
+}
+// What is saved as her personality. The app's own character is written with her name in it.
+std::string personalityFor(const std::string& name) {
+    std::string text = trimmed(s.prompt.data());
+    if (s.herText.empty() || text != s.herText) return "Your name is " + name + ".\n\n" + text;
+    const std::string_view own = default_character::name;
+    for (std::size_t at = 0; (at = text.find(own, at)) != std::string::npos; at += name.size()) text.replace(at, own.size(), name);
+    return text;
 }
 bool partsReady() { return s.checked >= 4 && std::ranges::all_of(s.partOk, std::identity{}) && s.parts && s.parts->voice.state == PartsCheck::State::Good; }
 
@@ -187,7 +219,7 @@ std::string line() {
     const std::string name = yourName(), her = herName();
     const bool fetching = s.download < 1;
     switch (s.step) {
-    case Step::Hello: return !own() ? "Zzz" : s.installed ? "So you're the one who called me" : "So you're the one who built me";
+    case Step::Hello: return !own() || asleep() ? "Zzz" : s.installed ? "So you're the one who called me" : "So you're the one who built me";
     case Step::Connect: return awake() ? "Mm... morning already?" : app.account.status().stage == Account::Stage::Waiting ? "Five more minutes" : "Zzz";
     case Step::You: return name.empty() ? "And you are?" : name + ". I like that";
     case Step::Parts: return s.checked >= 4 && !partsReady() ? "I think a piece is missing" : "Let me count my pieces";
@@ -382,10 +414,13 @@ private:
 
 // ----- Steps ---------------------------------------------------------------------------------------
 void hello(Page& p) {
-    if (own()) p.heading(s.installed ? "Let's bring her to life" : "You built it. Bring her to life", "This copy runs on your own keys and your own character. First a quick check that the parts are in place.");
+    if (own() && asleep()) {
+        static const std::string about = std::string(default_character::name) + " comes with compAInion and runs on your own keys. Wake her up, then we'll check that the parts are in place.";
+        p.heading("She's still asleep", about);
+    } else if (own()) p.heading(s.installed ? "Let's bring her to life" : "You built it. Bring her to life", "This copy runs on your own keys and your own character. First a quick check that the parts are in place.");
     else p.heading("She's still asleep", "Connect your account to wake her up. After that you choose how to talk, what she may do and where she sits.");
     p.beginFooter(false);
-    if (p.main(own() ? "Check the parts" : "Wake her up")) next(p.t);
+    if (p.main(own() && !asleep() ? "Check the parts" : "Wake her up")) next(p.t);
 }
 
 void connect(Page& p) {
@@ -650,25 +685,23 @@ void who(Page& p) {
     p.y = top + 44;
     if (!s.characterError.empty()) p.y += 6 + ui::paragraph(p.list, p.x + 4, p.y + 6, full - 8, s.characterError, ui::regular13, ui::dangerText);
     p.y += 16;
-    const float width = ui::segmentsWidth(personalityNames);
+    const float width = ui::segmentsWidth(starts());
     ui::textIn(p.list, {p.x + 4, p.y, 120, 36}, "Personality", ui::medium13, theme.fg);
-    if (ui::segments(ui::id("Start from"), {p.x + full - 4 - width, p.y, width, 36}, personalityNames, s.personality, false, "Start from") && s.personality >= 0)
-        put(s.prompt, personalities[static_cast<std::size_t>(s.personality)].text);
+    if (ui::segments(ui::id("Start from"), {p.x + full - 4 - width, p.y, width, 36}, starts(), s.personality, false, "Start from") && s.personality >= 0)
+        put(s.prompt, startText(s.personality));
     p.y += 44;
     const Rect area{p.x, p.y, full, 98};
     const Id key = ui::id("personality");
     ui::fill(p.list, area, lerp(theme.controlRest, theme.controlHover, ui::tween(ui::id(key, "lit"), s.writing || ui::pointerIn(area) ? 1.0f : 0.0f, 0.18f, ui::cssEase)), 14);
     ui::ring(p.list, area, theme.a.fade(ui::tween(ui::id(key, "ring"), s.writing ? 1.0f : 0.0f, 0.18f, ui::cssEase)), 14, 1.5f);
-    if (ui::inputArea(key, area, s.prompt.data(), s.prompt.size(), "How she talks and what she cares about", 14, 12)) {
-        const auto same = std::ranges::find_if(personalities, [](const Personality& one) { return std::string_view(one.text) == s.prompt.data(); });
-        s.personality = same == personalities.end() ? -1 : static_cast<int>(same - personalities.begin());
-    }
+    if (ui::inputArea(key, area, s.prompt.data(), s.prompt.size(), "How she talks and what she cares about", 14, 12)) s.personality = startOf(s.prompt.data());
     s.writing = ImGui::IsItemActive();
     p.y = area.b() + 16;
     Rows rows(p);
     const bool sample = s.body == Body::Sample;
     const float change = ui::buttonWidth("Change");
-    const Rect r = rows.row(sample ? "Sample figure" : utf8(s.model.filename()), sample ? "Swap it for your own model any time" : "Her model", change, 36);
+    const Rect r = rows.row(sample ? "Sample figure" : hersShown() ? std::string(default_character::name) + "'s own look" : utf8(s.model.filename()),
+                             sample || hersShown() ? "Swap it for your own model any time" : "Her model", change, 36);
     if (ui::button(ui::id("Change"), r, "Change")) s.body = Body::None;
     rows.end();
     p.beginFooter();
@@ -680,7 +713,7 @@ void who(Page& p) {
 void bodyStep(Page& p) {
     if (awake()) return who(p);
     const bool loading = s.body == Body::Loading;
-    p.heading("Give her a body", s.installed ? "compAInion comes without a character, so bring your own 3D model." : "The code comes without a character, so bring your own 3D model.");
+    p.heading("Give her a body", !s.options.hers.empty() ? "Use your own 3D model, or keep the one she came with." : s.installed ? "compAInion comes without a character, so bring your own 3D model." : "The code comes without a character, so bring your own 3D model.");
     const Rect box{p.x, p.y, full, 176};
     const Id key = ui::id("drop");
     const ui::Hit h = ui::hit(key, box, "Drop a model here, or choose one", !loading);
@@ -736,7 +769,8 @@ void bodyStep(Page& p) {
         p.problem("That file won't work", s.wrongFile + s.wrongWhy);
     }
     p.beginFooter();
-    if (p.quiet("Use the sample figure", !loading)) take(s.options.sample);
+    static const std::string keep = std::string("Keep ") + default_character::name;
+    if (p.quiet(s.options.hers.empty() ? "Use the sample figure" : keep.c_str(), !loading)) take(s.options.hers.empty() ? s.options.sample : s.options.hers);
     if (!loading && (h.clicked || std::exchange(s.enter, false))) choose();
 }
 
@@ -992,8 +1026,8 @@ struct FirstStartSteps {
         s.scene.screen = {follow("x", want.x), follow("y", want.y), follow("w", want.w), follow("h", want.h)};
         const bool home = s.step == Step::Home;
         s.scene.desk = ui::tween(ui::id(key, "desk"), home ? 1.0f : 0.0f, 0.4f);
-        s.scene.awake = ui::tween(ui::id(key, "awake"), awake() ? 1.0f : 0.0f, 1.6f);
-        const float light = ui::tween(ui::id(key, "light"), awake() ? 1.0f : 0.0f, 1.6f, ui::cssEase);
+        s.scene.awake = ui::tween(ui::id(key, "awake"), awake() && !asleep() ? 1.0f : 0.0f, 1.6f);
+        const float light = ui::tween(ui::id(key, "light"), awake() && !asleep() ? 1.0f : 0.0f, 1.6f, ui::cssEase);
         s.scene.brightness = own() ? 1 : 0.42f + 0.58f * light;
         s.scene.saturation = own() ? 1 : 0.6f + 0.4f * light;
 
@@ -1008,7 +1042,7 @@ struct FirstStartSteps {
         s.scene.canvas = s.place == Place::Room ? Rect{0, 0, W - 520, H} : s.scene.screen;
         const float m = want.w / 1440;
         const View view = s.place == Place::Figure ? View{0.15f, 0.02f, 1.3f, 0.5f, 0.55f, -1 + 1 / 1.3f + 2 * 58 * m / want.h}
-            : awake() ? View{0.18f, 0.03f, 0.82f, 0.69f, 0.02f, 0} : own() ? View{0.18f, 0.03f, 0.82f, 0.69f, 0.02f, 0} : View{0.18f, 0.05f, 0.72f, 0.24f, 0.02f, -0.1f};
+            : awake() && !asleep() ? View{0.18f, 0.03f, 0.82f, 0.69f, 0.02f, 0} : own() && !awake() ? View{0.18f, 0.03f, 0.82f, 0.69f, 0.02f, 0} : View{0.18f, 0.05f, 0.72f, 0.24f, 0.02f, -0.1f};
         const auto same = [](const View& a, const View& b) { return a.yaw == b.yaw && a.pitch == b.pitch && a.distance == b.distance && a.height == b.height && a.x == b.x && a.y == b.y; };
         if (!s.aimed || !same(*s.aimed, view)) {
             stage.aim(view, swapped || !s.aimed || (own() && there <= 0.01f));
@@ -1077,6 +1111,10 @@ void go(TuningPanel& t, Step step) {
     if (step == Step::Parts && s.checked >= 4 && !partsReady()) startParts();
     if (step == Step::Hands) s.handsAt = ui::now();
     if (step == Step::Ears && !s.preview && s.checked == 0 && !s.helper) startParts();
+    if (own() && awake() && !std::exchange(s.connected, true)) {
+        s.cue = FirstStartUi::Cue{FirstStartUi::Pose::Wake, 0.7f};
+        s.restAt = ui::now() + 2.6;
+    }
     if (awake() && step == Step::Ears) s.cue = FirstStartUi::Cue{FirstStartUi::Pose::Listen, 0.8f};
     if (awake() && step == Step::Ready) s.cue = FirstStartUi::Cue{FirstStartUi::Pose::Rest, 0.8f};
     rememberQuietly(t);
@@ -1202,7 +1240,7 @@ void FirstStartSteps::bubble(TuningPanel& t, bool portrait) {
         const Rect box = portraitBox(t, headroom);
         at = {box.cx(), box.y + 0.12f * box.h};
         away = 0.36f * box.w;
-    } else if (!awake()) at = {canvas.cx() + canvas.h * 0.17f, canvas.y + canvas.h * 0.24f}; // Curled up, her head is lower and to the side.
+    } else if (asleep()) at = {canvas.cx() + canvas.h * 0.17f, canvas.y + canvas.h * 0.24f}; // Curled up, her head is lower and to the side.
     const bool left = at.x >= 330;
     float x = std::min(W - 60, at.x + (left ? -away : away));
     const float y = std::max(136.0f, at.y + (s.place == Place::Figure && !blank ? 4.0f : 26.0f));
@@ -1465,6 +1503,13 @@ void FirstStartUi::begin(TuningPanel& t, const Options& options) {
     s.focusField = true;
     ui::smallest = {1240, 780};
     put(s.prompt, personalities[0].text);
+    if (!options.hers.empty()) {
+        std::error_code unreadable;
+        const auto text = options.project / "tools" / "default-personality.txt";
+        if (fs::is_regular_file(text, unreadable)) s.herText = trimmed(readPersonality(text).value_or(""));
+        std::erase(s.herText, '\r');
+        if (s.herText.size() >= s.prompt.size()) s.herText.clear(); // It wouldn't fit in the field.
+    }
     t.desktopDraft_ = t.desktopPresentation_;
     // Push to talk is the calmer start. Someone who chose already keeps it.
     if (VoiceControls* v = t.frame_.voice; v && (s.preview || !fs::exists(v->settingsFile))) v->talkMode = 1;
@@ -1483,24 +1528,29 @@ void FirstStartUi::begin(TuningPanel& t, const Options& options) {
         key.askAt = ui::now();
     }
     s.search = s.keys[2].text[0] != 0;
+    if (!options.hers.empty()) { // She is already there, and can be swapped later.
+        s.model = options.hers;
+        s.body = Body::File;
+        introduce();
+        s.cue = Cue{Pose::Sleep, 0};
+    }
     if (const auto saved = FirstStartProgress::load(options.progress); saved && !saved->done) {
         put(s.you, saved->you);
         put(s.her, saved->her);
-        if (!saved->personality.empty()) {
-            put(s.prompt, saved->personality);
-            const auto same = std::ranges::find_if(personalities, [&](const Personality& one) { return saved->personality == one.text; });
-            s.personality = same == personalities.end() ? -1 : static_cast<int>(same - personalities.begin());
-        }
+        if (!saved->personality.empty()) put(s.prompt, saved->personality);
         s.character = saved->character;
         std::error_code ignored;
         if (!saved->model.empty() && fs::is_regular_file(saved->model, ignored)) {
             s.model = saved->model;
             s.body = saved->sample ? Body::Sample : Body::File;
         }
+        introduce();
+        s.personality = startOf(s.prompt.data());
         const std::size_t last = awake() ? steps().size() - 1 : indexOf(Step::Body);
         s.reached = std::min(static_cast<std::size_t>(saved->reached), last);
         s.step = s.shown = steps()[std::min(static_cast<std::size_t>(saved->step), last)];
-        if (awake()) s.cue = Cue{s.step == Step::Ears ? Pose::Listen : Pose::Rest, 0};
+        s.connected = awake() && s.reached > 0;
+        if (s.connected) s.cue = Cue{s.step == Step::Ears ? Pose::Listen : Pose::Rest, 0};
     }
     if (s.reached >= indexOf(Step::Parts)) startParts();
 }
@@ -1527,6 +1577,8 @@ void FirstStartUi::modelOpened(const std::string& error) {
     }
     s.model = s.wanted;
     s.body = s.model == s.options.sample ? Body::Sample : Body::File;
+    introduce();
+    s.connected = true;
     s.cue = Cue{Pose::Rest, 0};
     s.aimed.reset();
     s.focusField = true;
@@ -1563,7 +1615,7 @@ void FirstStartUi::frame(TuningPanel& t) {
                 for (int i = 2; used(name); ++i) name = "Nova " + std::to_string(i);
                 put(s.her, name);
             }
-            t.characterRequest_ = CharacterRequest{CharacterAction::Create, s.character, name, "Your name is " + name + ".\n\n" + trimmed(s.prompt.data())};
+            t.characterRequest_ = CharacterRequest{CharacterAction::Create, s.character, name, personalityFor(name)};
         } else if (std::exchange(t.characterCreated_, false)) {
             t.status_.clear();
             characterSaved(t.activeCharacter_);

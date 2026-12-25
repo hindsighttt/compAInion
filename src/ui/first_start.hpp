@@ -22,6 +22,7 @@ struct FirstStartUi {
     struct Options {
         Flow flow = Flow::Own;
         std::filesystem::path project, voice, progress, sample;
+        std::filesystem::path hers; // The model of the character the app comes with, when it is there.
         bool trial = false; // Only to look at: leaves Windows alone and closes at the end.
     };
     struct Cue { Pose pose; float seconds; };

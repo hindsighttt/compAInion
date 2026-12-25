@@ -18,7 +18,7 @@ struct Known { const char *name, *label, *kind; };
 constexpr Known known[]{
     {"MC_Idle_Loop", "Idle", "Standing"}, {"MC_Stand_Idle01_Loop", "Idle, relaxed", "Standing"}, {"MC_Stand_Think_Loop", "Thinking", "Standing"},
     {"Gal_Idle", "Conversation idle", "Talking"}, {"Gal_Think_Start", "Pondering", "Talking"}, {"Gal_Surprise_Start", "Surprised", "Talking"},
-    {"Gal_Shy_Start", "Shy", "Talking"}, {"Gal_Sad_Start", "Sad", "Talking"}, {"Gal_Angry_Start", "Annoyed", "Talking"},
+    {"Gal_Happy_Start", "Happy", "Talking"}, {"Gal_Shy_Start", "Shy", "Talking"}, {"Gal_Sad_Start", "Sad", "Talking"}, {"Gal_Angry_Start", "Annoyed", "Talking"},
     {"Gal_Special_Start", "Special", "Talking"}, {"MC_Sit_BusLook01_Loop", "Sitting, looking around", "Resting"}, {"MC_Sleep_Loop", "Sleeping", "Resting"},
     {"MC_Kneel_Fear_Loop", "Kneeling, scared", "Resting"}, {"MC_CryingPose", "Crying", "Resting"}, {"MC_Walk_Start", "Starting to walk", "Moving"},
     {"MC_Run_Start", "Starting to run", "Moving"}, {"MC_Sprint_Loop", "Sprinting", "Moving"}};

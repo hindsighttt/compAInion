@@ -1,8 +1,8 @@
 {
-    "name": "Cissia",
-    "voice": "0fb05ca050cc458b975c322a2054084d",
-    "model": "Cissia-Animations.glb",
-    "clipPrefix": "Cissia_Ani_",
+    "name": "Koko",
+    "voice": "1766e5d5022a4ff294ff4840f960c9e9",
+    "model": "Koko.glb",
+    "clipPrefix": "Koko_Ani_",
     "startingLook": "cissia-studio-render.cfg",
     "looks": [
         { "name": "Cissia Web Toon (01:58:26)", "file": "cissia-render.cfg" },

@@ -438,7 +438,9 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         }
         if (!opened && !firstStart && modelPath.filename() == waifu::default_character::model) {
             const auto existing = characters.entries();
-            if (std::ranges::find(existing, waifu::default_character::name, &waifu::CharacterEntry::name) == existing.end()) {
+            // Someone whose own character couldn't be opened, such as after an update, keeps their choice.
+            const bool others = restoreCharacter && !existing.empty();
+            if (!others && std::ranges::find(existing, waifu::default_character::name, &waifu::CharacterEntry::name) == existing.end()) {
                 auto profile = snapshot();
                 const auto prompt = waifu::readPersonality(systemPromptPath);
                 if (prompt) {
@@ -1166,9 +1168,10 @@ void runFirstStart(const fs::path& executable, waifu::FirstStartUi::Options opti
     ui::assets = directory / "assets";
     options.project = waifu::projectFolder(executable);
     options.sample = fs::absolute(directory / "assets" / "CesiumMan.glb");
-    fs::path model = options.sample;
+    if (const auto hers = options.project / "models" / waifu::default_character::model; fs::is_regular_file(hers)) options.hers = hers;
+    fs::path model = options.hers.empty() ? options.sample : options.hers;
     if (options.flow == waifu::FirstStartUi::Flow::Account) {
-        if (const auto hers = options.project / "models" / waifu::default_character::model; fs::is_regular_file(hers)) model = hers;
+        // Always hers, or the sample without it.
     } else if (const auto progress = waifu::FirstStartProgress::load(options.progress);
                progress && !progress->model.empty() && fs::is_regular_file(progress->model)) model = progress->model;
     // The look a voice session starts with.

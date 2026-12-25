@@ -13,7 +13,7 @@ namespace waifu::known_models {
 inline bool contains(const auto& names, std::string_view name) { return std::ranges::find(names, name) != std::end(names); }
 
 // Face meshes whose mouth shapes follow her speech.
-inline constexpr std::string_view faces[]{"Cissia_Face", "Velina_Face", "JaneDoe_Face", "Pheony_Face"};
+inline constexpr std::string_view faces[]{"Cissia_Face", "Velina_Face", "JaneDoe_Face", "Pheony_Face", "Koko_Face"};
 // A mesh with this name has hair bones ("Ctr_...Hair...") that swing by themselves.
 inline constexpr std::string_view hair = "Cissia_Hair";
 // Meshes that stay hidden: the grapefruit is split across these two. Its animated bones still load.
@@ -23,7 +23,7 @@ inline constexpr std::string_view secondPalette[]{"MAT_Cissia_Hair_T_UI", "MAT_C
 
 // Animations. What follows the prefix says what a clip is for, such as "MC_Idle_Loop".
 inline constexpr std::string_view janeClips = "JaneDoe_Default_Ani_";
-inline constexpr std::string_view clipPrefixes[]{default_character::clipPrefix, "Velina_Ani_", janeClips};
+inline constexpr std::string_view clipPrefixes[]{default_character::clipPrefix, "Cissia_Ani_", "Velina_Ani_", janeClips};
 // Clips that don't follow those names.
 inline constexpr std::string_view idleClip = "JaneDoe_Nocturne_Ani_Maincity_Idle";
 inline constexpr std::string_view neutralFaceClip = "Pheony_Ani_Gal_Facial_Blink_Idle";

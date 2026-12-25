@@ -28,7 +28,7 @@ You need Windows 10 or 11 (64-bit) with an OpenGL 3.3 graphics driver, a microph
 1. Download `compAInion-Setup-<version>.exe` from the release and run it. It installs for your user only (no administrator prompt) and includes its own Python, Node.js and FFmpeg, so there is nothing else to install.
    Releases aren't signed yet, so a PC with Smart App Control turned on can block the installer or parts of the app. Windows has no way to allow a single app there.
 2. Click **Install**, or **Options** first to pick the folder, a desktop shortcut and starting with Windows.
-3. Start compAInion from the Start menu. The first time, a short setup checks that everything is there, asks for your DeepSeek and Fish Audio API keys if they are missing (see [API keys](#api-keys)), and lets you choose her model, name and personality, your microphone, what she may do and where she sits. It downloads the Parakeet speech model (about 650 MB) while you carry on. **Finish later** opens Studio, and the setup continues from the same step the next time.
+3. Start compAInion from the Start menu. The first time, a short setup checks that everything is there, asks for your DeepSeek and Fish Audio API keys if they are missing (see [API keys](#api-keys)), and introduces Koko, the character that comes with compAInion. Keep her as she is, or choose another model, name and personality. You also set your microphone, what she may do and where she sits. It downloads the Parakeet speech model (about 650 MB) while you carry on. **Finish later** opens Studio, and the setup continues from the same step the next time.
 
 An installed copy updates itself. It looks for a new version on GitHub once a day, downloads it in the background and installs it the next time compAInion starts. To install it right away, click **Restart to update** at the top of Studio. Every download is checked against the SHA-256 that GitHub lists, and the request says nothing about you beyond what any web request does. Turn this off with **Settings → General → Update automatically**; **Settings → About** can still check by hand. Copies built from source don't check, so update them with Git. Version 0.9.2 and older can't update themselves yet.
 
@@ -38,7 +38,7 @@ For scripts, `compAInion-Setup-<version>.exe --silent` installs or updates witho
 
 Licenses for everything bundled are in the `licenses` folder of the install and in `licenses/THIRD-PARTY-NOTICES.md`.
 
-Running from a source checkout instead? Install [Python 3.10+](https://www.python.org/downloads/windows/) (tick **Add python.exe to PATH**) and [Node.js 20+ LTS](https://nodejs.org), double-click **Setup.cmd** once (it installs speech-to-text, asks for the keys and offers a shortcut), then run `build\Release\compAInion.exe`. To build the installer yourself, run `.\tools\package.ps1 -Version <the version in CMakeLists.txt>` (needs Visual Studio C++ tools and Python with Jinja2). The installer itself is in `src/setup`, and `python tools/test_setup.py` tests it in a sandbox. It does not bundle `models\` unless you pass `-IncludeModels`, so only do that for models you are allowed to redistribute.
+Running from a source checkout instead? Install [Python 3.10+](https://www.python.org/downloads/windows/) (tick **Add python.exe to PATH**) and [Node.js 20+ LTS](https://nodejs.org), double-click **Setup.cmd** once (it installs speech-to-text, asks for the keys and offers a shortcut), then run `build\Release\compAInion.exe`. To build the installer yourself, run `.\tools\package.ps1 -Version <the version in CMakeLists.txt>` (needs Visual Studio C++ tools and Python with Jinja2). The installer itself is in `src/setup`, and `python tools/test_setup.py` tests it in a sandbox. From `models\` it bundles only the model named in `tools/default-character.json`, so other models in that folder stay on your PC.
 
 No console window appears. Talk to her with your push-to-talk key (**V** by default, set under **Settings → Shortcuts**), or set **Settings → Microphone → When to listen** to **Always**. Click **Go Live** in the top bar to put her on your desktop, and press **Ctrl+Shift+F4** to come back.
 
@@ -63,7 +63,7 @@ cmake -S . -B build
 cmake --build build --config Release --parallel
 ```
 
-The personality prompts and Cissia's look aren't in the repository. Without them everything still builds, and voice chat uses the starter prompts `tools/default-personality.txt` and `tools/default-operating-prompt.txt`. To write your own, copy them to the project folder as `cissia-system-prompt.txt` and `cissia-operating-prompt.txt`.
+Koko's model and the two looks aren't in the repository. Without them everything still builds, and Studio opens with the Cesium Man sample. Voice chat uses Koko's personality in `tools/default-personality.txt` and the instructions in `tools/default-operating-prompt.txt`. To write your own, copy them to the project folder as `cissia-system-prompt.txt` and `cissia-operating-prompt.txt`.
 
 Run all tests with `python tools/run_tests.py`. Add a name to run only some, such as `python tools/run_tests.py dictation`, or `--setup` to test the installer too. `updates` tests automatic updates with a server on this computer in GitHub's place, and `account` tests connecting to an account the same way.
 
@@ -81,13 +81,13 @@ Run all tests with `python tools/run_tests.py`. Add a name to run only some, suc
 | `--shader-dir folder` | Loads shaders from another folder |
 | `--restore-character` | Reopens the last saved character |
 
-Open Cissia's imported animations with the Studio lighting preset:
+Open a model with the Studio lighting preset:
 
 ```powershell
-.\build\Release\compAInion.exe --settings .\models\cissia-studio-render.cfg .\models\Cissia-Animations.glb
+.\build\Release\compAInion.exe --settings .\models\cissia-studio-render.cfg .\models\Koko.glb
 ```
 
-Use **Launch compAInion.cmd** to choose a character before opening Studio. With a single-config generator such as Ninja, set `-DCMAKE_BUILD_TYPE=Release` and look for the executable directly in `build`. Studio opens with the bundled Cesium Man sample. Drop a `.glb` or `.gltf` file onto the window to load a different model.
+Use **Launch compAInion.cmd** to choose a character before opening Studio. With a single-config generator such as Ninja, set `-DCMAKE_BUILD_TYPE=Release` and look for the executable directly in `build`. Studio reopens the last character, or shows the bundled Cesium Man sample when there is none. Drop a `.glb` or `.gltf` file onto the window to load a different model.
 
 ## API keys
 
@@ -230,7 +230,7 @@ Edit and save the GLSL files in `shaders/` while compAInion runs. Start with `li
 
 ### Toon data textures
 
-The Cissia GLB embeds normal maps, packed shading data and matcaps:
+A GLB can embed normal maps, packed shading data and matcaps:
 - `WaifuAI toon data v2/<material>` in the occlusion slot stores baked occlusion in red, toon ramp bias in green and matcap coverage in blue. Alpha holds the palette row times four plus the matcap slot.
 - `WaifuAI toon data v3/<material>` uses the same channels, with alpha holding the palette row times eight plus the slot.
 - `WaifuAI toon palette v1` holds the shallow and deep shadow colors.
@@ -247,7 +247,7 @@ The **Motion** workspace controls:
 
 Rigs without cloth bones use a simpler head-driven hair spring with frequency, damping and max bend, and a head sway test.
 
-`models/Cissia-Animations.glb` combines ten City clips, seven Story/Scenes clips and seven 0.52-second blink clips (Angry, Happy, Idle, Sad, Shy, Surprise, Think). The camera follows root motion in clips such as Run Start, and loose props stay out of the framing.
+The camera follows root motion in clips such as Run Start, and loose props stay out of the framing.
 
 ## Characters and personality
 
@@ -261,7 +261,7 @@ Edit the personality in **Character → Personality**. It can be up to 16 KiB an
 
 `cissia-operating-prompt.txt` holds compAInion's own instructions, added after the personality on every turn: speaking for text-to-speech, reply length, tools, web search, coding agents, emotion tags, animations, interruptions and agent reports. It is split into `[section]` blocks that are included only when they apply, for example `[emotions]` only while Emotions is on. Placeholders such as `{workspace}` and `{name}` are filled in, and lines starting with `#` are comments. It can be up to 64 KiB. If a save leaves either file unreadable, the session keeps the last valid version.
 
-The default personality draws on Cissia's official teaser and demo, her in-game agent profile, and her trust story. [Official teaser](https://www.youtube.com/watch?v=tN0ibny9Ans) · [Official demo](https://www.youtube.com/watch?v=7FbKuJv0e1I) · [In-game profile](https://zzz.gachabase.net/agents/1521/cissia/release/3.2.0/18404427?lang=en#profile) · [Miss Cissiboo trust dialogue](https://zenless-zone-zero.fandom.com/wiki/Miss_Cissiboo)
+Koko is compAInion's own character. Her default personality is `tools/default-personality.txt`.
 
 ## Voice chat
 
@@ -293,7 +293,7 @@ The microphone pauses while she talks. Close the viewer or press Ctrl+C to end t
 **Settings → Voice**
 - **Voice model** and **Quality:** High, Balanced or Fast trade quality against latency. Paid models use Fish Audio Developer API credits, and **S2.1 Pro (Free)** costs nothing.
 - **Speaking speed:** 0.5× to 2.0×.
-- **Voice ID:** paste a 32-character Fish Audio voice ID, or use **Use Cissia's voice** (`0fb05ca050cc458b975c322a2054084d`).
+- **Voice ID:** paste a 32-character Fish Audio voice ID, or use **Use Koko's voice** (`1766e5d5022a4ff294ff4840f960c9e9`).
 - **Playback:** volume, mute, a mute shortcut, reply delay, and whether to wait for the whole reply. Waiting is on by default: she starts once she has all the audio, so there are no gaps.
 
 **Settings → Microphone**
@@ -349,7 +349,7 @@ Under **Character → Abilities**, and in **Settings** under **Behavior**, **Per
 
 All are off by default except Emotions.
 
-With **See your screen** on, ask “Where’s the address bar on my screen?” or “Where’s the Go Live button in your Studio?” Cissia marks the visible item with a glowing white outline that expands and contracts for about five seconds. You can click through the outline and keep using the app normally. If Studio is closed or minimized, open or restore it before asking about its controls.
+With **See your screen** on, ask “Where’s the address bar on my screen?” or “Where’s the Go Live button in your Studio?” She marks the visible item with a glowing white outline that expands and contracts for about five seconds. You can click through the outline and keep using the app normally. If Studio is closed or minimized, open or restore it before asking about its controls.
 
 ## Desktop agent
 
@@ -431,7 +431,7 @@ $stt = '.\build\stt-venv\Scripts\python.exe'
 
 She has five speech morphs. The viewer classifies the audio with the bundled English HeadAudio model, maps vowels directly, approximates consonants, and blends those weights over the current clip.
 
-To test Cissia's voice and lip sync, build Release first, and make sure your Fish Audio key is set (see [API keys](#api-keys)):
+To test Koko's voice and lip sync, build Release first, and make sure your Fish Audio key is set (see [API keys](#api-keys)):
 
 ```powershell
 .\tools\test_cissia_voice.ps1          # free s2.1-pro-free model
@@ -442,7 +442,7 @@ To test Cissia's voice and lip sync, build Release first, and make sure your Fis
 To lip-sync a speech file (needs Node.js 20+ and FFmpeg):
 
 ```powershell
-node .\build\Release\play_lipsync.mjs "C:\path\to\speech.wav" --settings .\models\cissia-studio-render.cfg .\models\Cissia-Animations.glb
+node .\build\Release\play_lipsync.mjs "C:\path\to\speech.wav" --settings .\models\cissia-studio-render.cfg .\models\Koko.glb
 ```
 
 Pass `--pcm` instead of a file to stream mono 16 kHz 16-bit PCM through stdin.
