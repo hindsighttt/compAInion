@@ -19,6 +19,7 @@ RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
 kernel32 = ctypes.WinDLL("kernel32")
 kernel32.OpenProcess.restype = ctypes.c_void_p
 user32 = ctypes.WinDLL("user32")
+user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))  # Otherwise Windows moves the clicks on a scaled screen.
 user32.FindWindowExW.restype = ctypes.c_void_p
 user32.FindWindowExW.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_wchar_p]
 user32.GetWindow.restype = ctypes.c_void_p
