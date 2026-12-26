@@ -17,7 +17,8 @@ assert.deepEqual(manager.toolDefs(), []);
 
 // She adds a server: declined, then approved.
 let asked;
-const decline = async summary => { asked = summary; return false; };
+let prompted;
+const decline = async (summary, prompt) => { asked = summary; prompted = prompt; return false; };
 const approve = async () => true;
 const args = { name: "fake", command: process.execPath, args: [server] };
 assert.equal((await manager.handleManagement("add_mcp_server", args, decline)).approved, false);
@@ -32,6 +33,12 @@ assert.equal((await manager.handleManagement("add_mcp_server", args, approve)).e
 const names = manager.toolDefs().map(tool => tool.function.name);
 assert.deepEqual(names, ["mcp__fake__echo", "mcp__fake__add", "mcp__fake__fail"]);
 assert.ok(manager.needsApproval("mcp__fake__echo"));
+// Nothing is left out of what the app's prompt shows without saying so.
+assert.deepEqual(manager.promptCall("mcp__fake__echo", { text: "hi", n: 2 }),
+    { title: "Use \u201cecho\u201d from fake?", allow: "Use tool", block: ["values", [["text", "hi"], ["n", "2"]]] });
+const long = manager.promptCall("mcp__fake__echo", { text: "x".repeat(20005), after: "hidden" }).block[1];
+assert.match(long[0][1], /\[5 more characters\]$/);
+assert.equal(long[1][1], "\n[6 more characters]");
 assert.deepEqual(await manager.call("mcp__fake__echo", { text: "hi" }), { result: "hi" });
 assert.deepEqual(await manager.call("mcp__fake__add", { a: 2, b: 3 }), { result: "5" });
 assert.deepEqual(await manager.call("mcp__fake__fail", {}), { error: "nope" });
@@ -58,6 +65,7 @@ assert.equal(missing.state, "failed");
 
 // Removing.
 assert.equal((await manager.handleManagement("remove_mcp_server", { name: "missing" }, decline)).approved, false);
+assert.equal(prompted.title, "Remove the \u201cmissing\u201d server?");
 assert.equal((await manager.handleManagement("remove_mcp_server", { name: "missing" }, approve)).removed, "missing");
 assert.equal((await manager.handleManagement("remove_mcp_server", { name: "fake" }, approve)).removed, "fake");
 assert.deepEqual(manager.toolDefs(), []);

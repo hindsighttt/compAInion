@@ -111,6 +111,7 @@ constexpr ReplyStatus replyStatuses[]{
     {"Looking at your screen", "Looking at your screen...", false},
     {"Finding it on your screen", "Finding it on your screen...", false},
     {"Looking at your clipboard", "Checking the clipboard...", false},
+    {"Waiting for approval", "Waiting for your OK...", false},
     {"Generating audio", "Preparing to speak...", true},
     {"Waiting to speak", "Preparing to speak...", true},
     {"Speaking", {}, false},

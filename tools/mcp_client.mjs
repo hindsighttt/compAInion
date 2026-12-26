@@ -394,6 +394,19 @@ export class McpManager {
         return `${defaultCharacter.name} wants to use "${tool.name}" from the MCP server "${server.name}".\n\nArguments:\n${shown}`;
     }
 
+    // The same question for the app's own prompt, which has room for everything.
+    promptCall(name, args) {
+        const { server, tool } = this.toolMap.get(name);
+        let room = 20000;
+        const values = Object.entries(args && typeof args === "object" ? args : {}).map(([key, value]) => {
+            const text = typeof value === "string" ? value : JSON.stringify(value) ?? "";
+            const shown = text.slice(0, room);
+            room -= shown.length;
+            return [key, shown.length < text.length ? `${shown}\n[${text.length - shown.length} more characters]` : shown];
+        });
+        return { title: `Use \u201c${tool.name}\u201d from ${server.name}?`, allow: "Use tool", ...(values.length ? { block: ["values", values] } : {}) };
+    }
+
     needsApproval(name) {
         return !this.setting(this.toolMap.get(name).server.name).auto;
     }
@@ -479,7 +492,12 @@ export class McpManager {
             + `${[command.trim(), ...list].join(" ")}\n\n`
             + (envEntries.length ? `With environment variables: ${envEntries.map(([key]) => key).join(", ")}\n\n` : "")
             + "Only approve servers you trust. They can read and change what their tools can reach.";
-        if (!(await ask(summary))) return { error: "The user declined adding this server", approved: false };
+        const prompt = {
+            title: `Add the \u201c${name}\u201d server?`, allow: "Add server", block: ["code", [command.trim(), ...list].join(" ")],
+            ...(envEntries.length ? { facts: [["Is given", envEntries.map(([key]) => key).join(", ")]] } : {}),
+            caution: "This program runs on your PC. Only add servers you trust.",
+        };
+        if (!(await ask(summary, prompt))) return { error: "The user declined adding this server", approved: false };
         const definition = { command: command.trim(), args: list, ...(envEntries.length ? { env } : {}) };
         config.document.mcpServers = { ...config.servers, [name]: definition };
         await writeAtomic(this.configPath, JSON.stringify(config.document, null, 2) + "\n");
@@ -506,7 +524,8 @@ export class McpManager {
             return { error: error.message };
         }
         if (!(name in config.servers)) return { error: `No server named ${name}` };
-        if (!(await ask(`${defaultCharacter.name} wants to remove the MCP server "${name}" from her config.`))) {
+        if (!(await ask(`${defaultCharacter.name} wants to remove the MCP server "${name}" from her config.`,
+            { title: `Remove the \u201c${name}\u201d server?`, allow: "Remove server" }))) {
             return { error: "The user declined removing this server", approved: false };
         }
         const { [name]: removed, ...rest } = config.servers;

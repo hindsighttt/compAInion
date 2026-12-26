@@ -16,7 +16,8 @@ from typing import NamedTuple
 
 from common import DEFAULT_CHARACTER, character_directory, replace_file
 from coding_delegates import AGENTS, command_prefix
-from desktop_agent import DesktopTools, windows_approval
+from approvals import AppApproval
+from desktop_agent import DesktopTools
 from dictation import Dictation
 import gpu_speech
 from live_transcript import LiveTranscript, transcript_file
@@ -367,9 +368,10 @@ def run_session(args, session_directory):
         mode = args.permission_mode or ("automatic" if automatic_approval(permissions) else "ask")
         permissions.write_text(mode + "\n", encoding="ascii")
         environment["WAIFU_DESKTOP_PERMISSION_FILE"] = str(permissions)
+        ask = AppApproval(VOICE_DIR)
         desktop = DesktopTools(args.workspace, VOICE_DIR / "desktop-actions.jsonl", keys.values(),
-                               approval=(lambda summary, cancelled: bridge.approval(summary, cancelled, windows_approval))
-                               if bridge else windows_approval,
+                               approval=(lambda summary, cancelled: bridge.approval(summary, cancelled, ask))
+                               if bridge else ask,
                                auto_approve=lambda: automatic_approval(permissions),
                                on_agent_finished=finished_agents.put,
                                screen_allowed=lambda: bool(read_voice_settings().screen_access),

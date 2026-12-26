@@ -10,6 +10,7 @@ from threading import Event, RLock, Thread
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from approvals import ApprovalRequest, duration
 from common import replace_file
 from desktop_process import run_process
 
@@ -302,8 +303,14 @@ class CodingDelegates:
         description = ("Inspect and report using the CLI's review permissions" if access == "review" else
                        "Allow the CLI to edit files and run commands as permitted by its settings")
         model_text = f"Model: {model}\n" if model else ""
-        if not confirm(f"Send this task to {AGENTS[agent]}?\n\nFolder: {directory}\n"
-                       f"{description}\n{model_text}Timeout: {timeout_seconds} seconds\n\n{task}"):
+        if not confirm(ApprovalRequest(
+                f"Send this task to {AGENTS[agent]}?\n\nFolder: {directory}\n"
+                f"{description}\n{model_text}Timeout: {timeout_seconds} seconds\n\n{task}",
+                title=f"Send this task to {AGENTS[agent]}?", allow="Send task",
+                facts=[("Folder", directory),
+                       ("Access", "Look and report, by its review permissions" if access == "review" else "Edit files and run commands, as its settings allow"),
+                       *([("Model", model)] if model else []), ("Stops after", duration(timeout_seconds))],
+                block=("text", task))):
             return {"error": "User declined this delegation", "approved": False}
         if self.resolve(relative) != directory:
             raise ValueError("Agent working directory changed while approval was pending")
@@ -367,8 +374,10 @@ class CodingDelegates:
                 raise ValueError("That run is not in progress. If it just finished, wait for its report and "
                                  "resume it with delegate_coding_task.")
             agent = self.running[run_id]["agent"]
-        if follow_up and not confirm(f"Send this follow-up to {AGENTS[agent]}"
-                                     f"{' and interrupt it' if stop else ' once it finishes'}?\n\n{follow_up}"):
+        if follow_up and not confirm(ApprovalRequest(
+                f"Send this follow-up to {AGENTS[agent]}{' and interrupt it' if stop else ' once it finishes'}?\n\n{follow_up}",
+                title=f"Send this to {AGENTS[agent]}?", allow="Send it",
+                facts=[("When", "Now, interrupting its work" if stop else "Once it finishes")], block=("text", follow_up))):
             return {"error": "User declined this follow-up", "approved": False}
         with self.lock:
             control = self.controls.get(run_id)

@@ -663,6 +663,11 @@ void DesktopOverlay::restorePlacement(Placement placement) {
     // A saved spot on a monitor that is no longer connected moves onto the nearest one.
     impl_->keepReachable();
 }
+std::optional<DesktopOverlay::Area> DesktopOverlay::onScreen() const {
+    RECT area{};
+    if (!impl_->active || !impl_->window || !IsWindowVisible(impl_->window) || !GetWindowRect(impl_->window, &area)) return std::nullopt;
+    return Area{area.left, area.top, area.right, area.bottom};
+}
 DesktopOverlay::Surface DesktopOverlay::surface(float elapsed, bool replying) {
     return impl_->surface(elapsed, replying);
 }

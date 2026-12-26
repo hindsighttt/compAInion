@@ -360,7 +360,7 @@ With tools enabled, she can work in her workspace folder:
 - Run PowerShell commands such as builds and tests.
 - Open files and apps.
 
-By default, file edits show a diff for approval, and commands and launches ask first, in Studio and in Live. Under **Settings → Permissions**:
+By default, file edits show a diff for approval, and commands and launches ask first, in Studio and in Live. She asks in a small window next to her: click the button to allow it, or press Esc in it to say no. It never takes the keyboard by itself. Under **Settings → Permissions**:
 - **Approvals:** **Ask first** or **Automatic**. This is remembered in `build/voice-chat/desktop-permissions.txt`.
 - **Files on the whole computer:** lets her file tools accept paths anywhere on the computer, not just the workspace. Approvals still apply and coding agents stay in the workspace.
 - **Use apps in the background** lets her work in the app windows you’ve added under **Allowed apps**. Turn on **Allow every app** to include any supported app you open. Turn it off to use your saved list again. Your approval setting still applies.
@@ -495,4 +495,5 @@ The viewer supports skeletal and node animation, morph targets, vertex colors, 3
 | `tools/dictation.py`, `tools/speech_pauses.py`, `tools/paste_text.py`, `src/dictation_shortcut.hpp` | Dictation: recording and delivery, finding pauses, clipboard and paste, shortcut rules |
 | `tools/play_lipsync.mjs` | DeepSeek chat, Fish Audio speech and lip-sync streaming |
 | `tools/desktop_agent.py`, `tools/mcp_client.mjs`, `tools/coding_delegates.py` | Desktop tools, MCP client, coding-agent delegation |
+| `src/approval_prompt.*`, `tools/approvals.py` | The window that asks for approval, and the questions it shows |
 | `assets/` | Cesium Man sample (CC BY 4.0, [source](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CesiumMan)) and the interface fonts with their licenses |

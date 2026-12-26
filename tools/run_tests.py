@@ -19,7 +19,7 @@ import time
 
 PROJECT = Path(__file__).resolve().parents[1]
 MANUAL = {"test_background_chrome", "test_background_input", "test_setup"}
-BUILT = {"test_updates", "test_account"}  # These run the programs built below.
+BUILT = {"test_updates", "test_account", "test_approval_prompt"}  # These run the programs built below.
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -66,10 +66,11 @@ def main():
     viewer = args.name in "smoke_test"
     updates = args.name in "updates"
     account = args.name in "account"
+    prompt = args.name in "approval_prompt"
     setup = args.setup and args.name in "setup"
     results = []
 
-    targets = ["waifu_tests"] * bool(physics or updates or account) + ["waifu_setup_test", "waifu_setup_pack"] * setup
+    targets = ["waifu_tests"] * bool(physics or updates or account or prompt) + ["waifu_setup_test", "waifu_setup_pack"] * setup
     built = True
     if targets:
         if not (build / "CMakeCache.txt").is_file():
@@ -85,6 +86,8 @@ def main():
         results.append(run("updates", [sys.executable, PROJECT / "tools/test_updates.py"], {**quiet, "UPDATES_BUILD": str(build)}, timeout=600))
     if account and built:
         results.append(run("account", [sys.executable, PROJECT / "tools/test_account.py"], {**quiet, "ACCOUNT_BUILD": str(build)}))
+    if prompt and built:
+        results.append(run("approval_prompt", [python, PROJECT / "tools/test_approval_prompt.py"], {**quiet, "APPROVAL_PROMPT_BUILD": str(build)}))
     if viewer:
         # Settings and characters of its own, so the real ones are never touched.
         with tempfile.TemporaryDirectory() as folder:

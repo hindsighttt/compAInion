@@ -162,6 +162,11 @@ public:
     };
     [[nodiscard]] std::optional<Placement> placement() const;
     void restorePlacement(Placement placement);
+    // The part of the screen her window covers, in screen pixels, while she can be seen there.
+    struct Area {
+        long left, top, right, bottom;
+    };
+    [[nodiscard]] std::optional<Area> onScreen() const;
     // Keeps compAInion's windows (the Live overlay and Studio) out of screen captures while hidden is true, so
     // her own screenshots show what is behind her. Other apps' captures are unaffected otherwise.
     void setCaptureHidden(GLFWwindow* studioWindow, bool hidden);

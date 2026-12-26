@@ -18,6 +18,7 @@
 #include "window_frame.hpp"
 #endif
 #ifdef _WIN32
+#include "approval_prompt.hpp"
 #include "desktop_overlay.hpp"
 #include "dictation_shortcut.hpp"
 #include "speech_stream.hpp"
@@ -31,6 +32,11 @@
 
 #include <glad/gl.h>
 #include <GLFW/glfw3.h>
+#ifdef _WIN32
+#define GLFW_EXPOSE_NATIVE_WIN32
+#define GLFW_NATIVE_INCLUDE_NONE
+#include <GLFW/glfw3native.h>
+#endif
 #include <imgui.h>
 
 #include <algorithm>
@@ -515,6 +521,9 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
     if (voice && !firstStart) transcriptOverlay.emplace(voiceDirectory / "live-transcript.txt");
     std::optional<waifu::QuestionOverlay> questionOverlay;
     if (voice && !firstStart) questionOverlay.emplace();
+    // Asks for approval while she works. Without a voice folder nobody asks.
+    std::optional<waifu::ApprovalPrompt> approvalPrompt;
+    if (voice && !firstStart) approvalPrompt.emplace(voiceDirectory, ui::assets / "fonts");
     Camera liveCamera;
     double nextLiveFrame = 0.0;
     double hiddenFromCaptureAt = -1.0;
@@ -722,6 +731,18 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
                 std::cerr << "Dictation question: " << error.what() << '\n';
                 questionOverlay.reset();
             }
+        }
+        if (approvalPrompt) {
+            waifu::ApprovalScene scene;
+            scene.live = live;
+            if (const auto area = overlay.onScreen()) scene.her = {area->left, area->top, area->right, area->bottom};
+            scene.studio = live ? nullptr : glfwGetWin32Window(handle);
+            const auto color = [](const ui::Color& c) { return waifu::ApprovalColor{c.r, c.g, c.b, c.a}; };
+            const auto& t = ui::theme;
+            scene.look = {color(t.a), color(t.onA), color(t.bg), color(t.surface), color(t.panel),
+                          color(t.fg), color(t.dim), color(t.controlRest), color(t.controlHover)};
+            scene.captureHidden = hiddenFromCaptureAt >= 0.0;
+            approvalPrompt->update(std::move(scene));
         }
         if (live) {
             // Right-drag on her turns her (same feel as Studio); a double-click puts the camera back.

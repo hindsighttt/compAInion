@@ -76,10 +76,10 @@ if(WIN32)
     target_compile_definitions(waifu_audio PUBLIC MA_NO_DECODING MA_NO_ENCODING MA_NO_ENGINE)
     target_include_directories(waifu_audio SYSTEM PUBLIC "${miniaudio_SOURCE_DIR}")
     configure_file(src/app.rc.in generated/app.rc @ONLY)
-    target_sources(waifu_viewer PRIVATE src/speech_stream.cpp src/desktop_overlay.cpp src/desktop_settings.cpp src/overlay_drawing.cpp src/voice_overlays.cpp
+    target_sources(waifu_viewer PRIVATE src/speech_stream.cpp src/desktop_overlay.cpp src/desktop_settings.cpp src/overlay_drawing.cpp src/voice_overlays.cpp src/approval_prompt.cpp
         src/startup_entry.cpp src/gpu_preference.cpp src/app_ducking.cpp
         src/remote_view.cpp src/window_frame.cpp "${CMAKE_CURRENT_BINARY_DIR}/generated/app.rc")
-    target_link_libraries(waifu_viewer PRIVATE waifu_audio user32 gdi32 dwmapi shell32 winmm ole32 ws2_32 advapi32 opengl32 winhttp bcrypt crypt32 comdlg32)
+    target_link_libraries(waifu_viewer PRIVATE waifu_audio user32 gdi32 dwmapi shell32 winmm ole32 ws2_32 advapi32 opengl32 winhttp bcrypt crypt32 comdlg32 d2d1 dwrite)
     set(headaudio_modules processor.mjs parameters.mjs ringbuffer.mjs mfcc.mjs vadgate.mjs classifier.mjs training.mjs)
     list(TRANSFORM headaudio_modules PREPEND "${headaudio_SOURCE_DIR}/modules/")
     # The prompts are personal and not in Git, so a fresh clone builds without them.
@@ -206,4 +206,15 @@ if(WIN32)
     endif()
     set_target_properties(account_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests/$<CONFIG>")
     add_dependencies(waifu_tests account_test)
+    # The window that asks for approval, without the rest of the app. For tools/test_approval_prompt.py.
+    add_executable(approval_prompt_test EXCLUDE_FROM_ALL tests/approval_prompt_test.cpp src/approval_prompt.cpp)
+    target_include_directories(approval_prompt_test PRIVATE src)
+    target_compile_features(approval_prompt_test PRIVATE cxx_std_20)
+    target_compile_definitions(approval_prompt_test PRIVATE GLFW_INCLUDE_NONE)
+    target_link_libraries(approval_prompt_test PRIVATE glfw d2d1 dwrite user32 gdi32)
+    if(MSVC)
+        target_compile_options(approval_prompt_test PRIVATE /W4 /permissive- /utf-8)
+    endif()
+    set_target_properties(approval_prompt_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests/$<CONFIG>")
+    add_dependencies(waifu_tests approval_prompt_test)
 endif()

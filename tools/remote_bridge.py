@@ -519,8 +519,13 @@ class RemoteBridge:
             self.approvals[identifier] = {"summary": summary, "decide": decide}
         self.publish({"type": "approval", "id": identifier, "summary": summary})
 
+        def stop():
+            return cancelled() or decided.is_set()
+        # The app's prompt says what the phone answered before it closes.
+        stop.phone_answer = lambda: result.get("value") if result.get("by") == "phone" else None
+
         def ask_pc():
-            answer = fallback(summary, lambda: cancelled() or decided.is_set())
+            answer = fallback(summary, stop)
             if not decided.is_set() and not cancelled():
                 decide(answer, "pc")
 

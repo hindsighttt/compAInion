@@ -2,7 +2,6 @@
 
 import base64
 from contextlib import nullcontext
-import ctypes
 import difflib
 from fnmatch import fnmatch
 import json
@@ -11,11 +10,11 @@ from pathlib import Path
 import re
 import stat
 import tempfile
-from threading import Event, Thread
 from time import time
 from uuid import uuid4
 
-from common import APPROVAL_TITLE, DEFAULT_CHARACTER, replace_file
+from approvals import ApprovalRequest, duration, file_target, windows_approval
+from common import DEFAULT_CHARACTER, replace_file
 from coding_delegates import CodingDelegates
 from desktop_process import run_process
 from web_tools import WebTools
@@ -34,27 +33,6 @@ TOKEN = re.compile(
     r"\bgithub_pat_[A-Za-z0-9_]{16,}|\bAKIA[A-Z0-9]{16}\b)", re.ASCII)
 # A local drive path such as C:\Users\me. UNC and device paths stay rejected.
 ABSOLUTE = re.compile(r"[A-Za-z]:[\\/]")
-
-
-def windows_approval(summary, cancelled):
-    ready = Event()
-    accepted = False
-
-    def ask():
-        nonlocal accepted
-        # Yes/No, default No, foreground, topmost so it also works in Live mode.
-        try:
-            accepted = ctypes.windll.user32.MessageBoxW(
-                None, summary, APPROVAL_TITLE, 0x00040000 | 0x00010000 | 0x00000100 | 0x00000024
-            ) == 6
-        finally:
-            ready.set()
-
-    Thread(target=ask, daemon=True).start()
-    while not ready.wait(0.1):
-        if cancelled():
-            return False
-    return accepted and not cancelled()
 
 
 class DesktopTools:
@@ -135,8 +113,13 @@ class DesktopTools:
             raise ValueError("Say what the task should do")
         wording = "\nIt may also change files and run commands (each still needs approval unless automatic mode is on)." \
             if actions is True else ""
-        if not confirm(f"Let {DEFAULT_CHARACTER['name']} run this {describe_schedule(normalized)} while compAInion is open?{wording}\n\n"
-                       f"{prompt.strip()[:600]}"):
+        when = describe_schedule(normalized)
+        if not confirm(ApprovalRequest(
+                f"Let {DEFAULT_CHARACTER['name']} run this {when} while compAInion is open?{wording}\n\n{prompt.strip()[:600]}",
+                title=f"Do this {when}?", allow="Schedule it",
+                facts=[("Runs", "Only while compAInion is open")] +
+                      ([("Access", "May also change files and run commands, asking each time unless approvals are automatic")] if actions is True else []),
+                block=("text", prompt.strip()))):
             return {"error": "User declined this action", "approved": False}
         return {"task": self.task_summary(self.scheduler.add(name, prompt, normalized, actions)), "approved": True}
 
@@ -179,7 +162,10 @@ class DesktopTools:
     def background_click(self, confirm, _cancel, control, reason=""):
         background = self.background_input()
         name = self.control_name(background, control)
-        if not confirm(f"Let {DEFAULT_CHARACTER['name']} click \"{name}\" in the background?\n{str(reason)[:300]}"):
+        if not confirm(ApprovalRequest(
+                f"Let {DEFAULT_CHARACTER['name']} click \"{name}\" in the background?\n{str(reason)[:300]}",
+                title="Click this for you?", allow="Click it",
+                facts=[("Button", name)] + ([("Why", str(reason)[:300])] if str(reason).strip() else []))):
             return {"error": "User declined this action", "approved": False}
         return {**background.click(control), "approved": True}
 
@@ -189,21 +175,29 @@ class DesktopTools:
         if not isinstance(text, str):
             raise ValueError("Text must be a string")
         ending = "\nThen she presses Enter." if submit is True else ""
-        if not confirm(f"Let {DEFAULT_CHARACTER['name']} type into \"{name}\" in the background?{ending}\n\n{text[:600]}"):
+        if not confirm(ApprovalRequest(
+                f"Let {DEFAULT_CHARACTER['name']} type into \"{name}\" in the background?{ending}\n\n{text[:600]}",
+                title="Type this for you?", allow="Type it",
+                facts=[("Into", name)] + ([("Then", "Presses Enter")] if submit is True else []), block=("text", text))):
             return {"error": "User declined this action", "approved": False}
         return {**background.type_text(control, text, replace is not False, submit is True), "approved": True}
 
     def background_key(self, confirm, _cancel, window, key):
         background = self.background_input()
-        if not confirm(f"Let {DEFAULT_CHARACTER['name']} press \"{key}\" in \"{window}\"?\nThe window comes forward for a split "
-                       f"second so the app accepts the key, then your window gets focus back."):
+        if not confirm(ApprovalRequest(
+                f"Let {DEFAULT_CHARACTER['name']} press \"{key}\" in \"{window}\"?\nThe window comes forward for a split "
+                f"second so the app accepts the key, then your window gets focus back.",
+                title="Press this key for you?", allow="Press it",
+                facts=[("Key", key), ("Window", window), ("Note", "The window comes forward for a split second")])):
             return {"error": "User declined this action", "approved": False}
         return {**background.press_key(window, key), "approved": True}
 
     def background_scroll(self, confirm, _cancel, control, amount):
         background = self.background_input()
         name = self.control_name(background, control)
-        if not confirm(f"Let {DEFAULT_CHARACTER['name']} scroll \"{name}\" by {amount} in the background?"):
+        if not confirm(ApprovalRequest(
+                f"Let {DEFAULT_CHARACTER['name']} scroll \"{name}\" by {amount} in the background?",
+                title="Scroll this for you?", allow="Scroll it", facts=[("In", name), ("By", amount)])):
             return {"error": "User declined this action", "approved": False}
         return {**background.scroll(control, amount), "approved": True}
 
@@ -212,12 +206,16 @@ class DesktopTools:
         element, _ = background.element(control)
         return (element.CurrentName or "control")[:120]
 
-    def mcp_approval(self, confirm, _cancel, summary=""):
+    def mcp_approval(self, confirm, _cancel, summary="", prompt=None):
         # Asks before an MCP server call or a change to her MCP config. Always shows the prompt, even when
         # approvals are automatic: each server has its own Ask first / Automatic choice, checked by the caller.
         if not isinstance(summary, str) or not summary.strip():
             raise ValueError("Missing approval summary")
         summary = self.redact(summary.strip())[:1500]
+        if prompt is not None:  # The same question for the app's prompt, from tools/mcp_client.mjs.
+            def clean(value):
+                return self.redact(value) if isinstance(value, str) else [clean(part) for part in value]
+            summary = ApprovalRequest(summary, **{name: clean(value) for name, value in prompt.items()})
         return {"approved": bool(confirm(summary, always_ask=True))}
 
     def redact(self, text):
@@ -412,11 +410,17 @@ class DesktopTools:
         if len(replacement.encode("utf-8")) > TEXT_LIMIT:
             raise ValueError("The edited file would exceed 1 MiB")
         before = original.splitlines(keepends=True) if original is not None else []
-        diff = "".join(difflib.unified_diff(before, replacement.splitlines(keepends=True),
-                                            fromfile="Current", tofile="Proposed"))
+        # A last line without a line break would run into the next one.
+        diff = "".join(line if line.endswith("\n") else line + "\n" for line in difflib.unified_diff(
+            before, replacement.splitlines(keepends=True), fromfile="Current", tofile="Proposed"))
         if len(diff) > 10000:
             raise ValueError("Make this change in smaller edits so the approval can show the complete diff")
-        if not confirm(f"Apply this change?\n{path}\n\n{diff}"):
+        if not confirm(ApprovalRequest(
+                f"Apply this change?\n{path}\n\n{diff}", target=file_target(path),
+                title="Create this file?" if original is None else "Change this file?",
+                allow="Create file" if original is None else "Change file",
+                # Without the two lines that name the files.
+                block=("diff", diff.partition("@@")[1] + diff.partition("@@")[2].rstrip("\r\n")) if diff else None)):
             return {"error": "User declined this change", "approved": False}
         # Recheck after approval so a long-running dialog cannot overwrite a user's edit.
         if self.path(self.display(path)) != path or (
@@ -466,8 +470,12 @@ class DesktopTools:
         directory = self.path(cwd)
         if not directory.is_dir():
             raise ValueError("Command working directory must be a folder")
-        if not confirm(f"Run this PowerShell command with your Windows permissions?\n"
-                       f"Folder: {directory}\nTimeout: {timeout_seconds} seconds\n\n{command}"):
+        if not confirm(ApprovalRequest(
+                f"Run this PowerShell command with your Windows permissions?\n"
+                f"Folder: {directory}\nTimeout: {timeout_seconds} seconds\n\n{command}",
+                title="Run this command?", allow="Run command",
+                facts=[("Folder", directory), ("Stops after", duration(timeout_seconds))], block=("code", command),
+                caution="It can do anything your Windows account can.")):
             return {"error": "User declined this command", "approved": False}
         if self.path(cwd) != directory:
             raise ValueError("Command folder changed while approval was pending")
@@ -499,7 +507,10 @@ try {{
         target = self.path(path)
         if not target.exists():
             raise ValueError("Path does not exist")
-        if not confirm(f"Open this item in Windows?\n\n{target}"):
+        if not confirm(ApprovalRequest(
+                f"Open this item in Windows?\n\n{target}", target=file_target(target),
+                title="Open this folder?" if target.is_dir() else "Open this file?",
+                allow="Open folder" if target.is_dir() else "Open file")):
             return {"error": "User declined opening the item", "approved": False}
         if self.path(path) != target:
             raise ValueError("The item moved while approval was pending")
@@ -510,7 +521,7 @@ try {{
         apps = {"notepad": "notepad.exe", "calculator": "calc.exe", "file explorer": "explorer.exe"}
         if not isinstance(app, str) or app.lower() not in apps:
             raise ValueError("Choose Notepad, Calculator, or File Explorer")
-        if not confirm(f"Open {app} on this computer?"):
+        if not confirm(ApprovalRequest(f"Open {app} on this computer?", title=f"Open {app.title()}?", allow="Open app")):
             return {"error": "User declined opening the app", "approved": False}
         windows = Path(os.environ["SystemRoot"])
         os.startfile(windows / apps[app.lower()] if app.lower() == "file explorer"
