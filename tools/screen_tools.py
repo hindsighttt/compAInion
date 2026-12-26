@@ -68,6 +68,8 @@ VIEWER_CLASSES = OWN_WINDOW_CLASSES - {"WaifuAI.AgentCursor"}
 STUDIO_WINDOW_NAMES = {"compainion studio", "compainion"}
 MAX_IMAGE_SIDE = 1600
 WINDOW_LIMIT = 30
+# The second, closer look at something she points to: at least this much of the screenshot, with room around the target.
+ZOOM_WIDTH, ZOOM_HEIGHT, ZOOM_ROOM = 480, 270, 80
 
 
 class MONITORINFO(ctypes.Structure):
@@ -278,13 +280,34 @@ class PointingFrame:
     window: int | None
     window_bounds: tuple[int, int, int, int] | None
 
-    def desktop_box(self, box):
+    def check_box(self, box):
         height, width = self.rgb.shape[:2]
         if not isinstance(box, list) or len(box) != 4 or any(type(value) is not int for value in box):
             raise ValueError("The vision model did not return a valid highlight rectangle")
         x1, y1, x2, y2 = box
         if not (0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height):
             raise ValueError("The highlight rectangle is outside the screenshot")
+
+    def zoom(self, box):
+        """The part of the screenshot around box, enlarged. Returns the pixels, their left and top, and the scale.
+
+        The vision model can misplace a box by dozens of pixels in a whole screenshot, mostly vertically and most
+        often on wide screens. It is accurate in a small, enlarged part.
+        """
+        self.check_box(box)
+        x1, y1, x2, y2 = box
+        height, width = self.rgb.shape[:2]
+        zoom_width = min(width, max(ZOOM_WIDTH, x2 - x1 + 2 * ZOOM_ROOM))
+        zoom_height = min(height, max(ZOOM_HEIGHT, y2 - y1 + 2 * ZOOM_ROOM))
+        left = max(0, min(width - zoom_width, (x1 + x2 - zoom_width) // 2))
+        top = max(0, min(height - zoom_height, (y1 + y2 - zoom_height) // 2))
+        scale = 2 if 2 * max(zoom_width, zoom_height) <= MAX_IMAGE_SIDE else 1
+        part = self.rgb[top:top + zoom_height, left:left + zoom_width]
+        return np.ascontiguousarray(part.repeat(scale, axis=0).repeat(scale, axis=1)), left, top, scale
+
+    def desktop_box(self, box):
+        self.check_box(box)
+        x1, y1, x2, y2 = box
         left, top, _, _ = self.monitor or self.window_bounds
         return (left + x1 * self.factor, top + y1 * self.factor,
                 left + x2 * self.factor, top + y2 * self.factor)
