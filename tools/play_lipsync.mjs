@@ -2,7 +2,6 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { open, readFile, unlink } from "node:fs/promises";
 import { createInterface } from "node:readline";
-import { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,12 +10,9 @@ import { Training } from "./headaudio/modules/training.mjs";
 import { RECORD_LEN } from "./headaudio/modules/parameters.mjs";
 import { actionToolNames, desktopTools, locateOnScreen, pointingRequests, runDesktopTurn, schedulingToolNames } from "./desktop_agent.mjs";
 import { McpManager, defaultMcpConfigPath, mcpManagementTools } from "./mcp_client.mjs";
+import { AccountProblem, ownKeys, speechSampleRate, throughAccount } from "./providers.mjs";
 import { defaultCharacter, writeAtomic } from "./shared_files.mjs";
 
-const fishSampleRate = 44100;
-// Indexes are saved in controls.cfg; keep this order in sync with tuning_panel.cpp and append new models.
-const fishModels = ["s2.1-pro-free", "s2.1-pro", "drama-3", "s2-pro", "s1", "s3-pro"];
-const fishQualities = ["normal", "balanced", "low"];
 const fishTestText = `Hi, I'm ${defaultCharacter.name}. This is my voice and lip sync test. Pick a pair of purple peppers, then count to three. One, two, three.`;
 const packagedPrompt = new URL("./cissia-system-prompt.txt", import.meta.url);
 // How compAInion works (speech rules, tools, toggles), kept apart from her personality and added after it.
@@ -67,54 +63,12 @@ function systemPromptReader(path, fallback = packagedPrompt, limit = promptByteL
     };
 }
 
-// How long Fish Audio may take to start answering, and the longest pause allowed while it sends audio.
-// Neither limits how long the reply is: the body is never subject to a total deadline, because playback
-// reads it at speaking speed and a long reply would otherwise be cut off mid-sentence.
-const fishResponseTimeoutMs = 60000;
+// The longest pause allowed while the audio is sent. There is no limit on the whole reply, because playback reads
+// it at speaking speed and a long one would otherwise be cut off mid-sentence.
 const fishIdleTimeoutMs = 30000;
 // Long replies are sent to Fish Audio as several requests of about this many characters, split
 // between sentences, so no single request is huge or slow to generate.
 const speechSegmentCharacters = 600;
-
-async function fishAudio(text, apiKey, settings, signal) {
-    const model = fishModels[settings.fishModel] ?? fishModels[0];
-    const latency = fishQualities[settings.fishQuality] ?? fishQualities[0];
-    const speed = Number.isFinite(settings.fishSpeed) ? Math.max(0.5, Math.min(2.0, settings.fishSpeed)) : 1.0;
-    const voice = typeof settings.fishVoiceReference === "string" && /^[a-f0-9]{32}$/i.test(settings.fishVoiceReference)
-        ? settings.fishVoiceReference.toLowerCase() : defaultCharacter.voice;
-    const responseDeadline = new AbortController();
-    const timer = setTimeout(() => responseDeadline.abort(
-        new DOMException("Fish Audio did not answer in time", "TimeoutError")), fishResponseTimeoutMs);
-    let response;
-    try {
-        response = await fetch("https://api.fish.audio/v1/tts", {
-            method: "POST",
-            headers: {
-                Authorization: `Bearer ${apiKey}`,
-                "Content-Type": "application/json",
-                model,
-            },
-            body: JSON.stringify({
-                text,
-                reference_id: voice,
-                format: "pcm",
-                sample_rate: fishSampleRate,
-                latency,
-                prosody: { speed },
-            }),
-            redirect: "error",
-            signal: AbortSignal.any([signal, responseDeadline.signal]),
-        });
-    } finally {
-        clearTimeout(timer);
-    }
-    if (!response.ok || !response.body) {
-        await response.body?.cancel();
-        if (response.status === 402) throw new Error(`Fish Audio requires Developer API credits for ${model} (HTTP 402)`);
-        throw new Error(`Fish Audio did not return PCM audio for ${model} (HTTP ${response.status})`);
-    }
-    return Readable.fromWeb(response.body);
-}
 
 // Splits spoken text into pieces of at most `limit` characters, preferring sentence ends.
 // Bracketed tags such as [happy] are never split. A single word longer than the limit stays whole.
@@ -161,7 +115,7 @@ function splitSpeech(text, limit = speechSegmentCharacters) {
 // Downloads one segment's PCM as fast as Fish Audio sends it, independent of playback speed, so a
 // long reply is never mistaken for a stalled one. The audio can be read while the download continues.
 // Starts once `after` resolves true; `done` resolves to whether the download succeeded and never rejects.
-function downloadSpeech(text, apiKey, settings, signal, after = Promise.resolve(true)) {
+function downloadSpeech(text, services, settings, signal, after = Promise.resolve(true)) {
     const chunks = [];
     let finished = false;
     let failure;
@@ -180,7 +134,7 @@ function downloadSpeech(text, apiKey, settings, signal, after = Promise.resolve(
             timer = setTimeout(() => idle.abort(new Error("Fish Audio stopped sending audio")), fishIdleTimeoutMs);
         };
         try {
-            const body = await fishAudio(text, apiKey, settings, AbortSignal.any([signal, idle.signal]));
+            const body = await services.speech(text, settings, AbortSignal.any([signal, idle.signal]));
             arm();
             for await (const chunk of body) {
                 arm();
@@ -218,13 +172,13 @@ function downloadSpeech(text, apiKey, settings, signal, after = Promise.resolve(
 
 // The whole reply's PCM, in order. Segments download one after another, ahead of playback, so the
 // next one is usually ready before the current one finishes. Reply buffering applies to the first segment.
-async function* replyAudio(text, apiKey, settings, signal, onDelay) {
+async function* replyAudio(text, services, settings, signal, onDelay) {
     const stop = new AbortController();
     const fetchSignal = AbortSignal.any([signal, stop.signal]);
     const downloads = [];
     let after = Promise.resolve(true);
     for (const segment of splitSpeech(text)) {
-        const download = downloadSpeech(segment, apiKey, settings, fetchSignal, after);
+        const download = downloadSpeech(segment, services, settings, fetchSignal, after);
         downloads.push(download);
         after = download.done;
     }
@@ -244,39 +198,9 @@ async function* replyAudio(text, apiKey, settings, signal, onDelay) {
     }
 }
 
-async function deepseekCompletion(messages, tools, apiKey, signal, maxTokens = 4096, responseFormat) {
-    const response = await fetch("https://api.deepseek.com/chat/completions", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-        body: JSON.stringify({
-            model: "deepseek-flash",
-            thinking: { type: "disabled" },
-            messages,
-            max_tokens: maxTokens,
-            ...(responseFormat ? { response_format: responseFormat } : {}),
-            ...(tools.length ? { tools, tool_choice: "auto" } : {}),
-        }),
-        redirect: "error",
-        signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
-    });
-    if (!response.ok) {
-        await response.body?.cancel();
-        const details = { 401: "check the DeepSeek API key", 402: "check the DeepSeek API balance",
-            429: "the DeepSeek API rate limit was reached" };
-        throw new Error(`DeepSeek HTTP ${response.status}${details[response.status] ? `: ${details[response.status]}` : ""}`);
-    }
-    const result = await response.json();
-    const message = result.choices?.[0]?.message;
-    if (!message) throw new Error("DeepSeek returned an empty response");
-    if (result.choices[0].finish_reason === "length") {
-        console.error(`DeepSeek stopped at its ${maxTokens}-token limit, so this reply ends early`);
-    }
-    return message;
-}
-
 async function* bufferReplyAudio(audio, { bufferReply, replyDelayMs }, signal, onDelay) {
     const queued = [];
-    const minimumBytes = Math.ceil(fishSampleRate * replyDelayMs / 1000) * 2;
+    const minimumBytes = Math.ceil(speechSampleRate * replyDelayMs / 1000) * 2;
     let bytes = 0;
     let playing = false;
     for await (const chunk of audio) {
@@ -360,11 +284,15 @@ async function main() {
     const fishTest = input === "--fish-test" || paidFishTest;
     const chat = input === "--deepseek-chat";
     const { FISH_API_KEY: apiKey, DEEPSEEK_API_KEY: deepseekKey,
+        WAIFU_ACCOUNT_TOKEN: accountToken, WAIFU_ACCOUNT_TEST_PORT: testPort,
         WAIFU_SYSTEM_PROMPT_FILE: promptFile, WAIFU_OPERATING_PROMPT_FILE: operatingFile,
         WAIFU_VIEWER_EXECUTABLE: viewerExecutable,
         ...viewerEnvironment } = process.env;
-    if ((fishTest || chat) && !apiKey?.trim()) throw new Error("Set FISH_API_KEY to use Fish Audio");
-    if (chat && !deepseekKey?.trim()) throw new Error("Set DEEPSEEK_API_KEY to use DeepSeek");
+    const account = chat && accountToken?.trim();
+    if ((fishTest || (chat && !account)) && !apiKey?.trim()) throw new Error("Set FISH_API_KEY to use Fish Audio");
+    if (chat && !account && !deepseekKey?.trim()) throw new Error("Set DEEPSEEK_API_KEY to use DeepSeek");
+    const services = account ? throughAccount({ token: account, testPort })
+        : ownKeys({ deepseekKey: deepseekKey?.trim(), fishKey: apiKey?.trim() });
     const fishRequest = new AbortController();
     const speechFlag = fishTest || chat ? "--speech-stream-44100" : "--speech-stream";
     if (chat) viewerEnvironment.WAIFU_SYSTEM_PROMPT_FILE = promptFile || fileURLToPath(packagedPrompt);
@@ -386,7 +314,7 @@ async function main() {
         if (chat) {
             const controls = viewerArgs[viewerArgs.indexOf("--voice-controls") + 1];
             const controlsDirectory = viewerArgs.includes("--voice-controls") && controls ? controls : null;
-            await runChat(viewer, viewerClosed, apiKey.trim(), deepseekKey.trim(), fishRequest.signal,
+            await runChat(viewer, viewerClosed, services, fishRequest.signal,
                 systemPromptReader(promptFile || packagedPrompt), controlsDirectory,
                 systemPromptReader(operatingFile || packagedOperatingPrompt, packagedOperatingPrompt,
                                    operatingPromptByteLimit));
@@ -396,7 +324,7 @@ async function main() {
         let decoderClosed;
         let decoderError = "";
         if (fishTest) {
-            source = await fishAudio(fishTestText, apiKey.trim(), { fishModel: paidFishTest ? 1 : 0 }, fishRequest.signal).catch(error => {
+            source = await services.speech(fishTestText, { fishModel: paidFishTest ? 1 : 0 }, fishRequest.signal).catch(error => {
                 if (!closing) throw error;
             });
             if (closing) {
@@ -419,7 +347,7 @@ async function main() {
         }
         const send = async () => {
             try {
-                for await (const packet of speechPackets(source, fishTest ? fishSampleRate : 16000)) {
+                for await (const packet of speechPackets(source, fishTest ? speechSampleRate : 16000)) {
                     if (closing || viewer.stdin.destroyed) return;
                     if (!viewer.stdin.write(packet)) await once(viewer.stdin, "drain");
                 }
@@ -760,7 +688,7 @@ function cancelGesture() {
 function heardPart(text, speech, speed) {
     if (!speech.startedAt) return "";
     const seconds = (Date.now() - speech.startedAt) / 1000;
-    const total = speech.packets * 256 / fishSampleRate;
+    const total = speech.packets * 256 / speechSampleRate;
     const fraction = speech.complete && total > 0
         ? seconds / total : seconds * spokenCharactersPerSecond * speed / text.length;
     if (fraction >= 1) return text;
@@ -798,7 +726,7 @@ function watchTalkKey(talkFile, onPress) {
     };
 }
 
-async function runChat(viewer, viewerClosed, fishKey, deepseekKey, signal, readPrompt, controlsDirectory,
+async function runChat(viewer, viewerClosed, services, signal, readPrompt, controlsDirectory,
     readOperatingPrompt) {
     const talkFile = controlsDirectory ? join(controlsDirectory, "talk.txt") : null;
     const memory = memoryStore(controlsDirectory);
@@ -871,7 +799,7 @@ async function runChat(viewer, viewerClosed, fishKey, deepseekKey, signal, readP
     };
     const say = async (text, settings, signal, cues = [], shownLength = text.length) => {
         sendStatus("Generating audio");
-        const audio = replyAudio(text, fishKey, settings, signal, () => sendStatus("Waiting to speak"));
+        const audio = replyAudio(text, services, settings, signal, () => sendStatus("Waiting to speak"));
         const write = async packet => {
             if (viewer.stdin.destroyed) throw new Error("compAInion closed during playback");
             if (!viewer.stdin.write(packet)) {
@@ -904,11 +832,11 @@ async function runChat(viewer, viewerClosed, fishKey, deepseekKey, signal, readP
             } else await write(packet);
         };
         // Place each emotion where its sentence should be heard, estimated from the speaking rate.
-        const packetsPerCharacter = fishSampleRate / 256 / (spokenCharactersPerSecond * (Number(settings.fishSpeed) || 1));
+        const packetsPerCharacter = speechSampleRate / 256 / (spokenCharactersPerSecond * (Number(settings.fishSpeed) || 1));
         const pending = cues.map(cue => ({ emotion: cue.emotion,
             packet: Math.floor(Math.min(cue.at, shownLength) * packetsPerCharacter) }));
         try {
-            for await (const packet of speechPackets(audio, fishSampleRate)) {
+            for await (const packet of speechPackets(audio, speechSampleRate)) {
                 signal.throwIfAborted();
                 while (pending.length && pending[0].packet <= speech.packets) await forward(emotionCue(pending.shift().emotion));
                 if (!speaking) {
@@ -968,14 +896,14 @@ async function runChat(viewer, viewerClosed, fishKey, deepseekKey, signal, readP
         } finally {
             await unlink(file).catch(() => {});
         }
-        const seen = await deepseekCompletion([
+        const seen = await services.chat([
             { role: "system", content: instructions },
             { role: "user", content: [
                 { type: "text", text: `${context}\nQuestion: ${question}` },
                 { type: "image_url", image_url: { url: `data:image/png;base64,${image.toString("base64")}`,
                     ...(structured ? { detail: "high" } : {}) } },
             ] },
-        ], [], deepseekKey, turnSignal, 500, structured ? { type: "json_object" } : undefined);
+        ], [], turnSignal, { image: true, json: structured });
         return (seen.content ?? "").trim();
     };
     const describeImage = async (...args) => await inspectImage(...args) || "Nothing could be made out.";
@@ -1003,7 +931,7 @@ async function runChat(viewer, viewerClosed, fishKey, deepseekKey, signal, readP
     };
     const complete = (messages, tools) => {
         sendStatus("Waiting for DeepSeek");
-        return deepseekCompletion(messages, tools, deepseekKey, turnSignal);
+        return services.chat(messages, tools, turnSignal);
     };
     const interruptAck = Buffer.alloc(514);
     interruptAck.writeInt16LE(-2);
@@ -1101,6 +1029,7 @@ async function runChat(viewer, viewerClosed, fishKey, deepseekKey, signal, readP
                 };
                 let reply;
                 let speechError;
+                let unspoken; // The plan has no voice time left, so the reply is shown instead.
                 try {
                     // A finished agent's report is untrusted and nobody asked for this turn, so it gets no tools.
                     // The memory tool runs here in Node; everything else goes to the Python desktop tools.
@@ -1217,14 +1146,17 @@ async function runChat(viewer, viewerClosed, fishKey, deepseekKey, signal, readP
                         if (highlight?.reason === "overlay_unavailable") reply = `${highlight.error} ${reply}`;
                         else if (highlight?.shown !== true) reply = highlight?.error || "I couldn't show the highlight.";
                     }
-                    const model = fishModels[settings.fishModel] ?? fishModels[0];
+                    const model = services.voiceModel(settings);
                     const performance = parseEmotions(reply, model, settings.emotions);
                     process.stdout.write(JSON.stringify({ reply: performance.shown }) + "\n");
                     pendingGestures = await planGestures(controlsDirectory, performance.cues, settings);
                     try {
                         await say(performance.spoken, settings, turnSignal, performance.cues, performance.length);
                     } catch (error) {
-                        if (!turnAbort.signal.aborted) speechError = error.message;
+                        if (!turnAbort.signal.aborted) {
+                            speechError = error.message;
+                            if (error.problem === "voice_used_up") unspoken = performance.shown;
+                        }
                     } finally {
                         cancelGesture();
                         waitingForPlayback = false;
@@ -1250,9 +1182,10 @@ async function runChat(viewer, viewerClosed, fishKey, deepseekKey, signal, readP
                     continue;
                 }
                 remember([...context.slice(start), { role: "assistant", content: reply }]);
-                process.stdout.write(JSON.stringify({ done: true, speechError }) + "\n");
+                process.stdout.write(JSON.stringify({ done: true, speechError, unspoken }) + "\n");
             } catch (error) {
-                if (!signal.aborted) process.stdout.write(JSON.stringify({ error: error.message }) + "\n");
+                if (!signal.aborted) process.stdout.write(JSON.stringify({ error: error.message,
+                    ...(error instanceof AccountProblem ? { problem: error.problem } : {}) }) + "\n");
             }
         }
     } finally {

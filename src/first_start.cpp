@@ -2,6 +2,7 @@
 
 #include "first_start.hpp"
 
+#include "account.hpp"
 #include "files.hpp"
 
 #define NOMINMAX
@@ -74,7 +75,7 @@ void FirstStartProgress::save(const fs::path& file) const {
     }, std::ios::binary);
 }
 
-FirstStartNeed firstStartNeed(const fs::path& progress, const fs::path& characters, const fs::path& voice) {
+FirstStartNeed firstStartNeed(const fs::path& progress, const fs::path& characters, const fs::path& voice, bool website) {
     if (const auto saved = FirstStartProgress::load(progress); saved && !saved->done) return FirstStartNeed::Setup;
     else if (!saved) {
         std::error_code ignored;
@@ -82,6 +83,7 @@ FirstStartNeed firstStartNeed(const fs::path& progress, const fs::path& characte
                           fs::directory_iterator(characters, ignored) != fs::directory_iterator{};
         if (!used) return FirstStartNeed::Setup;
     }
+    if (website) return loadAccountToken(voice / "account.key").empty() ? FirstStartNeed::SignIn : FirstStartNeed::No;
     for (const auto& key : keyInfo)
         if (key.required && !keyFromEnvironment(key) && readKeyFile(voice / key.file).empty()) return FirstStartNeed::KeysMissing;
     return FirstStartNeed::No;

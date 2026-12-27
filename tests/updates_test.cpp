@@ -97,6 +97,23 @@ void releases() {
     check(read(std::string(100000, '[')) == Unusable, "an endless list");
 }
 
+void twoVersions(const fs::path& folder) {
+    Release release;
+    Answer website;
+    website.url = "https://github.com/hindsighttt/compAInion-releases/releases/download/v0.10.0/compAInion-Setup-0.10.0.exe";
+    using enum LatestRelease;
+    check(waifu::readLatestRelease(website.json(), "0.9.2", release, true) == Newer, "the website's version takes its own releases");
+    check(waifu::readLatestRelease(Answer{}.json(), "0.9.2", release, true) == Unusable, "and never GitHub's");
+    check(read(website.json()) == Unusable, "GitHub's version never takes the website's");
+    const auto project = folder / "copy";
+    fs::create_directories(project);
+    const auto github = waifu::updatePlace(project);
+    std::ofstream(project / waifu::websiteMark) << "x";
+    const auto marked = waifu::updatePlace(project);
+    check(!github.website && marked.website, "the mark makes it the website's version");
+    check(github.folder != marked.folder && github.options == marked.options, "they keep their downloads apart");
+}
+
 void commands() {
     // The same rules every program's own arguments are split by.
     for (const wchar_t* folder : {L"C:\\Apps\\compAInion", L"C:\\My Apps\\comp AI nion", L"C:\\with space\\", L"C:\\", L"C:\\caf\u00e9 \u4e2d", L"a\\\"b c\\\\"}) {
@@ -128,7 +145,7 @@ void notes(const fs::path& folder) {
 
 waifu::UpdatePlace placeOf(wchar_t** arguments) {
     const fs::path home = arguments[0];
-    return {home / "updates", arguments[1], home / "options.cfg", waifu::utf8(arguments[2])};
+    return {home / "updates", arguments[1], home / "options.cfg", waifu::utf8(arguments[2]), waifu::websiteCopy(arguments[1])};
 }
 
 int run(int count, wchar_t** steps) {
@@ -210,6 +227,7 @@ int wmain(int count, wchar_t** arguments) {
     versions();
     releases();
     commands();
+    twoVersions(arguments[2]);
     notes(arguments[2]);
     if (!failures) std::printf("All good\n");
     return failures != 0;

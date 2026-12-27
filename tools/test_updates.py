@@ -19,6 +19,8 @@ import time
 import unittest
 import winreg
 
+from test_services import protect
+
 BUILD = Path(os.environ.get("UPDATES_BUILD", Path(__file__).resolve().parents[1] / "build"))
 TOOL = BUILD / "tests/Release/updates_test.exe"
 APP = BUILD / "Release/compAInion.exe"
@@ -36,6 +38,7 @@ class GitHub:
 
     def __init__(self):
         self.asked = []  # (path, Range header)
+        self.repository = "compAInion"
         self.agents = set()
         self.status = 200
         self.version, self.data, self.digest = "0.10.0", INSTALLER, sha256(INSTALLER)
@@ -57,11 +60,11 @@ class GitHub:
     def answer(self, request):
         self.asked.append((request.path, request.headers.get("Range")))
         self.agents.add(request.headers.get("User-Agent"))
-        if request.path == "/repos/hindsighttt/compAInion/releases/latest":
+        if request.path == f"/repos/hindsighttt/{self.repository}/releases/latest":
             name = f"compAInion-Setup-{self.version}.exe"
             body = json.dumps({"tag_name": f"v{self.version}", "draft": False, "prerelease": False, "assets": [{
                 "name": name, "size": len(self.data), "digest": f"sha256:{self.digest}",
-                "browser_download_url": f"https://github.com/hindsighttt/compAInion/releases/download/v{self.version}/{name}"}]}).encode()
+                "browser_download_url": f"https://github.com/hindsighttt/{self.repository}/releases/download/v{self.version}/{name}"}]}).encode()
             request.send_response(self.status)
             request.send_header("Content-Length", str(len(body)))
             request.end_headers()
@@ -154,6 +157,13 @@ class Updater(Base):
         self.assertEqual((self.updates / "compAInion-Setup-0.10.0.exe").read_bytes(), INSTALLER)
         self.assertEqual(self.github.agents, {"compAInion"})
         self.assertIn((PAGE, None), self.github.asked)
+
+    def test_the_website_version_only_updates_from_its_own_releases(self):
+        (self.project / "website-version.txt").touch()
+        self.github.repository = "compAInion-releases"
+        self.assertEqual(self.run_updater("open", "for:ready 0.10.0")[-1], "ready 0.10.0")
+        self.assertIn((PAGE.replace("compAInion/", "compAInion-releases/", 1), None), self.github.asked)
+        self.assertFalse([path for path, _ in self.github.asked if "/compAInion/" in path])
 
     def test_waits_before_it_connects(self):
         self.assertEqual(self.run_updater("open-later", "wait:400"), ["unknown"])
@@ -413,6 +423,18 @@ class App(Base):
             self.assertEqual((installs, len(sessions)), ([], before + 1))
             if (self.project / "Uninstall.exe").exists():
                 (self.home / "WaifuAI/studio-options.cfg").unlink(missing_ok=True)
+
+    def test_the_website_version_leaves_an_installer_with_own_keys_alone(self):
+        (self.project / "website-version.txt").touch()
+        voice = self.project / "build/voice-chat"
+        voice.mkdir(parents=True)
+        (voice / "account.key").write_bytes(protect(b"cpd_" + b"2" * 64))  # Without it, it would ask to sign in.
+        installs, sessions = self.start()
+        self.assertEqual((installs, len(sessions)), ([], 1))
+        self.updates = self.home / "WaifuAI/updates-website"
+        self.updates.mkdir()
+        self.put_installer("99.0.0", self.installer)
+        self.assertEqual(self.start()[0], [self.expected()])
 
     def test_not_while_another_one_is_open(self):
         hold = self.project / "runtime/python/hold"

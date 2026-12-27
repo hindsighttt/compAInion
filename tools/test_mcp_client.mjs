@@ -73,7 +73,7 @@ assert.deepEqual(JSON.parse(await readFile(configPath, "utf8")), { mcpServers: {
 
 // A server gets the PC's environment, but none of the app's own keys, unless mcp.json gives it one.
 const saved = join(directory, "environment.json");
-const ours = ["DEEPSEEK_API_KEY", "Fish_Api_Key", "TAVILY_API_KEY", "BRAVE_SEARCH_API_KEY", "EXA_API_KEY", "WAIFU_REMOTE_VIEW"];
+const ours = ["DEEPSEEK_API_KEY", "Fish_Api_Key", "TAVILY_API_KEY", "BRAVE_SEARCH_API_KEY", "EXA_API_KEY", "WAIFU_REMOTE_VIEW", "WAIFU_ACCOUNT_TOKEN"];
 for (const name of ours) process.env[name] = "private-value";
 process.env.SOMETHING_ELSE = "kept";
 await writeFile(configPath, JSON.stringify({ mcpServers: { fake: { ...args, env: { SAVE_ENVIRONMENT: saved, TAVILY_API_KEY: "its-own" } } } }));

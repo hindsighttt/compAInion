@@ -30,8 +30,13 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr const char* latestAddress = "https://api.github.com/repos/hindsighttt/compAInion/releases/latest";
-constexpr std::string_view downloadAddress = "https://github.com/hindsighttt/compAInion/releases/download/";
+// The website's version has releases of its own, in a repository with nothing else. The files have the same names.
+std::string latestAddress(bool website) {
+    return std::string("https://api.github.com/repos/hindsighttt/") + (website ? "compAInion-releases" : "compAInion") + "/releases/latest";
+}
+std::string downloadAddress(bool website) {
+    return std::string("https://github.com/hindsighttt/") + (website ? "compAInion-releases" : "compAInion") + "/releases/download/";
+}
 constexpr std::uint64_t smallestInstaller = 5ull << 20, largestInstaller = 1ull << 30;
 constexpr std::size_t largestAnswer = 2u << 20; // Of the question about the latest version.
 constexpr std::uint64_t spareRoom = 256ull << 20; // Left free on the disk.
@@ -132,7 +137,7 @@ bool newerVersion(std::string_view version, std::string_view than) {
     return left && right && *left > *right;
 }
 
-LatestRelease readLatestRelease(std::string_view json, std::string_view running, Release& release) {
+LatestRelease readLatestRelease(std::string_view json, std::string_view running, Release& release, bool website) {
     const auto answer = JsonReader(json).read();
     if (!answer) return LatestRelease::Unusable;
     const auto *tag = answer->find("tag_name", Json::Kind::Text), *draft = answer->find("draft", Json::Kind::Bool),
@@ -147,7 +152,7 @@ LatestRelease readLatestRelease(std::string_view json, std::string_view running,
                    *digest = asset.find("digest", Json::Kind::Text), *size = asset.find("size", Json::Kind::Number);
         if (!name || name->text != found.installer()) continue;
         // The whole address, not only its start: nothing in it may lead anywhere else.
-        if (!address || address->text != std::string(downloadAddress) + tag->text + "/" + found.installer()) return LatestRelease::Unusable;
+        if (!address || address->text != downloadAddress(website) + tag->text + "/" + found.installer()) return LatestRelease::Unusable;
         if (!digest || !digest->text.starts_with("sha256:") || !size || size->text.size() > 12 ||
             size->text.find_first_not_of("0123456789") != std::string::npos) return LatestRelease::Unusable;
         found.sha256 = lower(digest->text.substr(7));
@@ -186,6 +191,10 @@ void UpdateState::save(const fs::path& folder) const {
     }, std::ios::binary);
 }
 
+bool websiteCopy(const fs::path& project) {
+    std::error_code ignored;
+    return fs::is_regular_file(project / websiteMark, ignored);
+}
 bool installedCopy(const fs::path& project) {
     std::error_code ignored;
     return fs::is_regular_file(project / "runtime" / "python" / "python.exe", ignored) && fs::is_regular_file(project / "Uninstall.exe", ignored);
@@ -201,7 +210,9 @@ UpdatePlace updatePlace(const fs::path& project) {
     std::wstring local(32768, L'\0');
     local.resize(GetEnvironmentVariableW(L"LOCALAPPDATA", local.data(), static_cast<DWORD>(local.size())));
     const auto home = fs::path(local) / "WaifuAI";
-    return {local.empty() ? fs::path() : home / "updates", project, home / "studio-options.cfg", WAIFU_VERSION};
+    const bool website = websiteCopy(project);
+    // Apart, so an installer that one version downloaded is never started by the other.
+    return {local.empty() ? fs::path() : home / (website ? "updates-website" : "updates"), project, home / "studio-options.cfg", WAIFU_VERSION, website};
 }
 
 // ----- Installing ----------------------------------------------------------------------------------
@@ -436,7 +447,7 @@ Updates::Work::Ending Updates::Work::fetch(const Release& release) {
         percent();
         if (have < release.size) {
             int code = 0;
-            auto ending = get(std::string(downloadAddress) + "v" + release.version + "/" + release.installer(), have, code, begin, data);
+            auto ending = get(downloadAddress(place.website) + "v" + release.version + "/" + release.installer(), have, code, begin, data);
             if (!written) return Ending::Full;
             if (ending == Ending::Done && have != release.size) ending = Ending::Cut;
             if (ending != Ending::Done) return ending;
@@ -510,7 +521,7 @@ void Updates::Work::turn(Asked wanted, bool mayConnect) {
         did = true;
         std::string answer;
         int code = 0;
-        const auto ending = get(latestAddress, 0, code, [](std::uint64_t, std::optional<std::uint64_t> length) { return length.value_or(0) <= largestAnswer; },
+        const auto ending = get(latestAddress(place.website), 0, code, [](std::uint64_t, std::optional<std::uint64_t> length) { return length.value_or(0) <= largestAnswer; },
                                 [&](const char* bytes, DWORD count) {
                                     answer.append(bytes, count);
                                     return answer.size() <= largestAnswer;
@@ -518,7 +529,7 @@ void Updates::Work::turn(Asked wanted, bool mayConnect) {
         if (stopping) return;
         if (code) state.asked = now;
         Release found;
-        const auto latest = ending == Ending::Done ? readLatestRelease(answer, place.running, found) : LatestRelease::Unusable;
+        const auto latest = ending == Ending::Done ? readLatestRelease(answer, place.running, found, place.website) : LatestRelease::Unusable;
         if (latest == LatestRelease::Unusable) {
             failed = ending != Ending::Stopped;
             retryAt = now + 60 * 60;

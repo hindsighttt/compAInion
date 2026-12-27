@@ -33,10 +33,11 @@ struct FirstStartProgress {
     void save(const std::filesystem::path& file) const;
 };
 
-enum class FirstStartNeed { No, Setup, KeysMissing };
+enum class FirstStartNeed { No, Setup, KeysMissing, SignIn };
 // Whether a plain start should open the first start. A copy that has been used before never gets it, only Studio
-// without voice when its keys are missing.
-FirstStartNeed firstStartNeed(const std::filesystem::path& progress, const std::filesystem::path& characters, const std::filesystem::path& voice);
+// without voice when its keys are missing. The website's version only talks through an account, so it asks to sign in instead.
+FirstStartNeed firstStartNeed(const std::filesystem::path& progress, const std::filesystem::path& characters, const std::filesystem::path& voice,
+                              bool website = false);
 
 struct KeyInfo {
     const char *name, *file, *variable, *purpose;

@@ -224,11 +224,12 @@ public:
 
     explicit TranscriptOverlay(std::filesystem::path textFile);
     ~TranscriptOverlay();
-    // aboveMeter leaves room for the microphone overlay underneath.
-    void update(double now, bool enabled, bool aboveMeter, GLFWwindow* studioWindow);
+    // onDesktop: Studio is closed, so words she can't say out loud are shown here. aboveMeter leaves room for the
+    // microphone overlay underneath.
+    void update(double now, bool enabled, bool onDesktop, bool aboveMeter, GLFWwindow* studioWindow);
     // Reads the file and returns whether there is something to show. update does this itself. A message from the
     // app shows even when not enabled.
-    bool advance(double now, bool enabled);
+    bool advance(double now, bool enabled, bool onDesktop = false);
     [[nodiscard]] bool showing() const;
     void setCaptureHidden(bool hidden);
     // Draws the captions for this text off screen. Returns bottom-up premultiplied pixels and the line count.

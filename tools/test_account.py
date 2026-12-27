@@ -16,6 +16,8 @@ import threading
 import time
 import unittest
 
+from account import account_token
+
 BUILD = Path(os.environ.get("ACCOUNT_BUILD", Path(__file__).resolve().parents[1] / "build"))
 TOOL = BUILD / "tests/Release/account_test.exe"
 SECRET, TOKEN, CODE = "cpl_" + "1" * 64, "cpd_" + "2" * 64, "KMPT4827"
@@ -104,6 +106,7 @@ class AccountTest(unittest.TestCase):
         self.assertEqual(poll, ("POST /device/poll", {"device_code": SECRET}, None))
         self.assertEqual(me[2], f"Bearer {TOKEN}")
         self.assertNotIn(TOKEN.encode(), self.file.read_bytes())
+        self.assertEqual(account_token(self.file.parent), TOKEN, "the voice session can read it")
 
     def test_stays_connected_after_a_restart(self):
         self.connected()

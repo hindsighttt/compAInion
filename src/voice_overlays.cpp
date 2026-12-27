@@ -227,6 +227,8 @@ struct TranscriptOverlay::Impl {
     static constexpr float margin = 4.0f; // Room for the shadow around the box.
     static constexpr double finalSeconds = 1.5;
     static constexpr double noticeSeconds = 4.0;
+    // Her own words appear at a pace to read along with, and stay a while after the last one.
+    static constexpr double readWordSeconds = 0.25, replySeconds = 5.0;
     // The voice process refreshes a preview about once a second. Without news for this long it is gone or stuck.
     static constexpr double staleSeconds = 12.0;
     // New words appear one after another, but never lag this far behind the recognizer.
@@ -244,6 +246,7 @@ struct TranscriptOverlay::Impl {
     double lastFrame{}, updatedAt{}, nextWord{}, revealBy{};
     float dpiScale = 1.0f, opacity = 0.0f;
     int lines = 1;
+    double replyFor = 0; // How long her words take, or 0 when these aren't hers.
     bool active = false, final = false, notice = false, captureHidden = false, repaint = true, fading = false;
 
     explicit Impl(std::filesystem::path file) : textFile(std::move(file)) {
@@ -273,32 +276,36 @@ struct TranscriptOverlay::Impl {
         if (!std::getline(input, text) || input.eof()) return;
         lastSequence = sequence;
         if (!text.empty() && text.back() == '\r') text.pop_back();
-        if (kind != "live" && kind != "final" && kind != "notice") {
+        const bool reply = kind == "reply";
+        if (kind != "live" && kind != "final" && kind != "notice" && !reply) {
             // A final text and a message fade out by their own clocks.
             if (!final && !notice) active = false;
             return;
         }
         auto next = wide(text);
         if (next.empty()) return;
-        if (!active || final || notice || kind == "notice") shown = 0, lines = 1, wordShownAt.clear();
+        if (!active || final || notice || kind == "notice" || reply) shown = 0, lines = 1, wordShownAt.clear();
         active = true;
         final = kind == "final";
-        notice = kind == "notice";
+        notice = kind == "notice" || reply;
         updatedAt = now;
+        replyFor = reply ? readWordSeconds * static_cast<double>(1 + std::ranges::count(next, L' ')) : 0;
         if (next == target && shown) return;
         const bool waiting = shown < target.size();
         target = std::move(next);
         // Corrections replace the words already on screen at once, without cutting a word in half.
         if (shown) shown = shown >= target.size() ? target.size() : wordEnd(shown - 1);
         if (!waiting) revealBy = now + revealSeconds;
+        if (reply) revealBy = now + replyFor;
     }
 
     void reveal(double now) {
         if (shown >= target.size() || now < nextWord) return;
-        nextWord = now + wordSeconds;
+        const double pace = replyFor > 0 ? readWordSeconds : wordSeconds;
+        nextWord = now + pace;
         std::size_t words = 0;
         for (auto at = shown; at < target.size(); at = wordEnd(at)) ++words;
-        const double steps = std::max(1.0, std::ceil((revealBy - now) / wordSeconds));
+        const double steps = std::max(1.0, std::ceil((revealBy - now) / pace));
         for (auto count = static_cast<std::size_t>(std::ceil(static_cast<double>(words) / steps)); count && shown < target.size(); --count)
             shown = wordEnd(shown);
     }
@@ -401,18 +408,18 @@ struct TranscriptOverlay::Impl {
         wordShownAt.resize(count, now);
     }
 
-    bool advance(double now, bool enabled) {
+    bool advance(double now, bool enabled, bool onDesktop) {
         read(now); // Also while turned off, so old words do not appear when it is turned on.
-        const double seconds = notice ? noticeSeconds : final ? finalSeconds : staleSeconds;
-        if ((!enabled && !notice) || (active && now - updatedAt > seconds)) active = false;
+        const double seconds = replyFor > 0 ? replyFor + replySeconds : notice ? noticeSeconds : final ? finalSeconds : staleSeconds;
+        if ((replyFor > 0 ? !onDesktop : !enabled && !notice) || (active && now - updatedAt > seconds)) active = false;
         return active;
     }
 
-    void update(double now, bool enabled, bool aboveMeter, GLFWwindow* studio) {
+    void update(double now, bool enabled, bool onDesktop, bool aboveMeter, GLFWwindow* studio) {
         const double elapsed = now - lastFrame;
         if (elapsed < 1.0 / 60.0) return;
         lastFrame = now;
-        advance(now, enabled);
+        advance(now, enabled, onDesktop);
         if (active && opacity == 0.0f) {
             auto foreground = GetForegroundWindow();
             if (!foreground) foreground = glfwGetWin32Window(studio);
@@ -459,10 +466,10 @@ struct TranscriptOverlay::Impl {
 
 TranscriptOverlay::TranscriptOverlay(std::filesystem::path file) : impl_(std::make_unique<Impl>(std::move(file))) {}
 TranscriptOverlay::~TranscriptOverlay() = default;
-void TranscriptOverlay::update(double now, bool enabled, bool aboveMeter, GLFWwindow* studioWindow) {
-    impl_->update(now, enabled, aboveMeter, studioWindow);
+void TranscriptOverlay::update(double now, bool enabled, bool onDesktop, bool aboveMeter, GLFWwindow* studioWindow) {
+    impl_->update(now, enabled, onDesktop, aboveMeter, studioWindow);
 }
-bool TranscriptOverlay::advance(double now, bool enabled) { return impl_->advance(now, enabled); }
+bool TranscriptOverlay::advance(double now, bool enabled, bool onDesktop) { return impl_->advance(now, enabled, onDesktop); }
 bool TranscriptOverlay::showing() const { return impl_->opacity > 0.0f; }
 void TranscriptOverlay::setCaptureHidden(bool hidden) { impl_->setCaptureHidden(hidden); }
 TranscriptOverlay::Picture TranscriptOverlay::draw(std::string_view text, float scale) {

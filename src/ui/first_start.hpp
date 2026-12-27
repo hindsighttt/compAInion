@@ -24,6 +24,9 @@ struct FirstStartUi {
         std::filesystem::path project, voice, progress, sample;
         std::filesystem::path hers; // The model of the character the app comes with, when it is there.
         bool trial = false; // Only to look at: leaves Windows alone and closes at the end.
+        bool website = false; // The website's version: signing in comes first and can't be skipped, and there are no keys.
+        bool signIn = false;  // Only that step, for a website copy that was used before.
+        bool live = false;    // After signing in, open on the desktop.
     };
     struct Cue { Pose pose; float seconds; };
 

@@ -2,8 +2,9 @@
 
 // The person's compAInion account: connecting this PC to it, what its plan allows, and signing out again.
 // The server's side is the website's api function. Everything slow happens on a thread of its own. The interface only
-// reads status() and asks for things. The token that proves which PC this is never leaves this file and account.cpp:
-// it is encrypted for this Windows user in account.key, and only ever sent to our own server.
+// reads status() and asks for things. The token that proves which PC this is is encrypted for this Windows user in
+// account.key, and only ever sent to our own server: from here, and from the voice session, which reads it with
+// tools/account.py.
 
 #include <cstdint>
 #include <filesystem>

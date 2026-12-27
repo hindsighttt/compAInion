@@ -667,8 +667,9 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
             studio::app.account.stop();
         }
     } stopThreads;
+    studio::app.website = waifu::websiteCopy(waifu::projectFolder(runningExecutable()));
     if (!firstStart && !studio::capturing()) studio::app.updates.start(waifu::updatePlace(waifu::projectFolder(runningExecutable())));
-    if (!testing && (!firstStart || firstStart->flow == FirstStartUi::Flow::Account))
+    if (!testing && (!firstStart || firstStart->website || firstStart->flow == FirstStartUi::Flow::Account))
         studio::app.account.start((voiceDirectory.empty() ? waifu::projectFolder(runningExecutable()) / "build" / "voice-chat" : voiceDirectory) / "account.key", WAIFU_VERSION);
 #endif
     while (!studio::app.quit) {
@@ -712,7 +713,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         }
         if (transcriptOverlay) {
             try {
-                transcriptOverlay->update(clock(), voice->showTranscript, voice->microphoneOverlay, handle);
+                transcriptOverlay->update(clock(), voice->showTranscript, live, voice->microphoneOverlay, handle);
             } catch (const std::exception& error) {
                 std::cerr << "Transcript overlay: " << error.what() << '\n';
                 transcriptOverlay.reset();
@@ -1147,6 +1148,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
     }
 }
 
+const char* const withoutVoiceWebsite = "Sign in to your compAInion account in Settings, then start compAInion again to talk to her.";
 const char* const withoutVoice = "Add your DeepSeek and Fish Audio keys in Settings, then start compAInion again to talk to her.";
 
 // The shaders of the project folder this executable belongs to, so an installed copy edits its own files. Without
@@ -1189,7 +1191,10 @@ int startCompanion(const fs::path& executable, bool startup) {
     options.voice = waifu::projectFolder(executable) / "build" / "voice-chat";
     const auto local = environmentPath("LOCALAPPDATA");
     options.progress = (local.empty() ? directory : local / "WaifuAI") / "first-start.cfg";
-    const auto need = waifu::firstStartNeed(options.progress, characterDirectory(directory), options.voice);
+    options.website = waifu::websiteCopy(waifu::projectFolder(executable));
+    const auto need = waifu::firstStartNeed(options.progress, characterDirectory(directory), options.voice, options.website);
+    options.signIn = need == waifu::FirstStartNeed::SignIn;
+    options.live = startup;
     // Someone in the middle of the first start finishes that first.
     if (need != waifu::FirstStartNeed::Setup && waifu::updateAtStart(executable, startup)) return 0;
     int result = 0;
@@ -1198,7 +1203,7 @@ int startCompanion(const fs::path& executable, bool startup) {
         if (session) result = startVoiceSession(executable, live, update);
         else waifu::openWithoutVoice(executable, live);
     };
-    if (need == waifu::FirstStartNeed::Setup) runFirstStart(executable, options, {}, open);
+    if (need == waifu::FirstStartNeed::Setup || options.signIn) runFirstStart(executable, options, {}, open);
     else open(need == waifu::FirstStartNeed::No, startup);
     // The session has ended, so nothing of it is left that the installer would have to wait for.
     while (std::exchange(update, false) && !waifu::startInstaller(waifu::updatePlace(waifu::projectFolder(executable)), false)) open(true, false);
@@ -1247,7 +1252,7 @@ int main(int argc, char** argv) {
         for (int i = 1; i < argc; ++i) {
             const std::string_view arg(argv[i]);
             if (arg == "--help" || arg == "-h") {
-                std::cout << "Usage: compAInion [--viewer-only] [--startup] [--studio|--live] [--first-start [own|account]] [--smoke-test] [--capture script folder] [--restore-character] [--settings file] [--shader-dir folder] [model.glb|model.gltf]\n"
+                std::cout << "Usage: compAInion [--viewer-only] [--startup] [--studio|--live] [--first-start [own|account|website|sign-in]] [--smoke-test] [--capture script folder] [--restore-character] [--settings file] [--shader-dir folder] [model.glb|model.gltf]\n"
 #ifdef _WIN32
                              "Run with no arguments to start voice chat with the last-used character.\n"
 #endif
@@ -1269,11 +1274,14 @@ int main(int argc, char** argv) {
             else if (arg == "--restore-character") restoreCharacter = true;
             else if (arg == "--studio") startLive = false;
             else if (arg == "--viewer-only") continue;
-            else if (arg == "--without-voice") opening = withoutVoice;
+            else if (arg == "--without-voice") opening = waifu::websiteCopy(waifu::projectFolder(executable)) ? withoutVoiceWebsite : withoutVoice;
             else if (arg == "--first-start") {
                 firstStart.emplace();
-                if (i + 1 < argc && std::string_view(argv[i + 1]) == "account") firstStart->flow = waifu::FirstStartUi::Flow::Account;
-                if (i + 1 < argc && (firstStart->flow == waifu::FirstStartUi::Flow::Account || std::string_view(argv[i + 1]) == "own")) ++i;
+                const std::string_view which = i + 1 < argc ? argv[i + 1] : "";
+                if (which == "account") firstStart->flow = waifu::FirstStartUi::Flow::Account;
+                firstStart->signIn = which == "sign-in";
+                firstStart->website = which == "website" || firstStart->signIn;
+                if (firstStart->website || which == "account" || which == "own") ++i;
             }
             else if (arg == "--speech-stream") speechSampleRate = 16000;
             else if (arg == "--speech-stream-44100") speechSampleRate = 44100;

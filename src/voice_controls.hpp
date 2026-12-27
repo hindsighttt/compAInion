@@ -21,7 +21,7 @@ struct GLFWwindow;
 namespace waifu {
 
 // Order matches play_lipsync.mjs. Append new models so saved selections keep their index.
-inline constexpr const char* fishModels[]{"S2.1 Pro (Free)", "S2.1 Pro (Paid)", "Drama 3", "S2 Pro", "S1", "S3 Pro"};
+inline constexpr const char* fishModels[]{"S2.1 Pro (Free)", "S2.1 Pro (Paid)", "Drama 3", "S2 Pro", "S1", "S3 Pro", "S3 Pro (Free)"};
 inline constexpr const char* fishQualities[]{"High", "Balanced", "Fast"};
 bool validFishVoice(std::string_view value);
 // Everything Studio and Live tell the voice processes, and hear back, through small files in the voice folder.

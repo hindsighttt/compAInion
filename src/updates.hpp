@@ -1,6 +1,6 @@
 #pragma once
 
-// New versions of an installed copy: looking for them on GitHub, downloading them, and starting their installer.
+// Which version of compAInion this copy is, and new versions of an installed copy: looking for them on GitHub, downloading them, and starting their installer.
 // Everything slow happens on a thread of its own. The interface only reads status() and asks for things.
 
 #include <cstdint>
@@ -10,6 +10,12 @@
 #include <string_view>
 
 namespace waifu {
+
+// There are two versions with the same program. The one on GitHub runs with the person's own keys, or an account. The
+// one on the website only runs with an account: its installer adds this file (tools/package.ps1 -Website), so installing
+// one version over the other changes the copy.
+inline constexpr const char* websiteMark = "website-version.txt";
+bool websiteCopy(const std::filesystem::path& project);
 
 struct Release {
     std::string version, sha256; // Empty when there is none.
@@ -21,7 +27,7 @@ struct Release {
 bool newerVersion(std::string_view version, std::string_view than);
 // Reads GitHub's answer about the latest release. Unusable: it can't be read, or it is newer but not what we expect.
 enum class LatestRelease { Newer, NothingNewer, Unusable };
-LatestRelease readLatestRelease(std::string_view json, std::string_view running, Release& release);
+LatestRelease readLatestRelease(std::string_view json, std::string_view running, Release& release, bool website = false);
 
 // What is remembered in <updates folder>/state.cfg.
 struct UpdateState {
@@ -45,6 +51,7 @@ struct UpdatePlace {
     std::filesystem::path project; // The installed copy.
     std::filesystem::path options; // Studio's options file.
     std::string running;           // This version.
+    bool website = false;          // Its updates come from the website's releases, never from the ones with own keys.
 };
 UpdatePlace updatePlace(const std::filesystem::path& project);
 

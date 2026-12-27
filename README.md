@@ -493,7 +493,8 @@ The viewer supports skeletal and node animation, morph targets, vertex colors, 3
 | `tools/voice_chat.py`, `tools/speech_to_text.py` | Voice session and local recognizers |
 | `tools/dictation_words.py`, `tools/correction_watch.py` | Dictation words: replacing them, and learning them from corrections |
 | `tools/dictation.py`, `tools/speech_pauses.py`, `tools/paste_text.py`, `src/dictation_shortcut.hpp` | Dictation: recording and delivery, finding pauses, clipboard and paste, shortcut rules |
-| `tools/play_lipsync.mjs` | DeepSeek chat, Fish Audio speech and lip-sync streaming |
+| `tools/play_lipsync.mjs` | The conversation, her speech and lip-sync streaming |
+| `tools/providers.mjs`, `tools/account.py` | DeepSeek and Fish Audio through your own keys, or through an account in the website's version |
 | `tools/desktop_agent.py`, `tools/mcp_client.mjs`, `tools/coding_delegates.py` | Desktop tools, MCP client, coding-agent delegation |
 | `src/approval_prompt.*`, `tools/approvals.py` | The window that asks for approval, and the questions it shows |
 | `assets/` | Cesium Man sample (CC BY 4.0, [source](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CesiumMan)) and the interface fonts with their licenses |

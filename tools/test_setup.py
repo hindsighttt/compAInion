@@ -182,6 +182,21 @@ def update_keeps_what_people_made(s):
 
 
 @test
+def one_version_over_the_other(s):
+    """The website's installer has one more file, which decides whether she needs an account."""
+    github, files = with_app(s, "1.0.0", name="GitHub.exe")
+    website, marked = with_app(s, "1.0.0", {"website-version.txt": b"mark"}, "Website.exe")
+    mine = {"build/voice-chat/deepseek.key": b"mine", "build/voice-chat/account.key": b"token"}
+    same(s.silent(github).returncode, 0)
+    for name, content in mine.items():
+        (s.default / name).parent.mkdir(parents=True, exist_ok=True)
+        (s.default / name).write_bytes(content)
+    for installer, expected in ((website, marked), (github, files), (website, marked)):
+        same(s.silent(installer).returncode, 0)
+        same(app_files(s), expected | mine)
+
+
+@test
 def update_from_the_earlier_installer(s):
     new, files = with_app(s, "1.1.0")
     make_app(s.default, "0.8.0", {"unins000.exe": b"x", "unins000.dat": b"x"})

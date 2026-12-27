@@ -102,6 +102,7 @@ if(WIN32)
             "${CMAKE_CURRENT_SOURCE_DIR}/tools/play_lipsync.mjs"
             "${CMAKE_CURRENT_SOURCE_DIR}/tools/desktop_agent.mjs"
             "${CMAKE_CURRENT_SOURCE_DIR}/tools/mcp_client.mjs"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/providers.mjs"
             "${CMAKE_CURRENT_SOURCE_DIR}/tools/shared_files.mjs"
             "${character_file}"
             ${prompt_files} "$<TARGET_FILE_DIR:waifu_viewer>"

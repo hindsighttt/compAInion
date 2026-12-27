@@ -13,6 +13,7 @@
 #include <cmath>
 #include <fstream>
 #include <map>
+#include <span>
 #include <imgui_internal.h>
 
 namespace studio {
@@ -202,7 +203,21 @@ void voiceModel(Settings& s) {
     static const std::vector<std::string> models(std::begin(waifu::fishModels), std::end(waifu::fishModels));
     static const std::vector<std::string> qualities(std::begin(waifu::fishQualities), std::end(waifu::fishQualities));
     static constexpr const char* help[]{"Best sound, slowest to start.", "A mix of sound and speed.", "Quickest to start speaking."};
-    edited.voiceEdited |= s.select("Voice model", "S2.1 Pro (Free) costs nothing. The others use Fish Audio credits.", models, voice->fishModel);
+    if (app.website) {
+        // What each plan has, its own first. The server uses that one when another is saved.
+        static constexpr std::array all{6, 0, 5, 1, 3};
+        const auto plan = app.account.status().plan;
+        const auto included = !plan ? std::span<const int>(all) : plan->id == "free" ? std::span<const int>(all).first(2) : std::span<const int>(all).last(3);
+        std::vector<std::string> names;
+        for (const int model : included) names.push_back(models[static_cast<std::size_t>(model)]);
+        for (auto& name : names) name = name.substr(0, name.find(" (")); // Nothing here costs extra.
+        const auto saved = std::ranges::find(included, voice->fishModel);
+        int chosen = saved == included.end() ? 0 : static_cast<int>(saved - included.begin());
+        if (s.select("Voice model", "The ones your plan includes.", names, chosen)) {
+            voice->fishModel = included[static_cast<std::size_t>(chosen)];
+            edited.voiceEdited = true;
+        }
+    } else edited.voiceEdited |= s.select("Voice model", "The free ones cost nothing. The others use Fish Audio credits.", models, voice->fishModel);
     edited.voiceEdited |= s.segments("Quality", help[std::clamp(voice->fishQuality, 0, 2)], qualities, voice->fishQuality);
 }
 void herVoice(Settings& s) {

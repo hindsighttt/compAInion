@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic_ns, sleep
 from typing import NamedTuple
 
+from account import KEYS, own_keys, services
 from common import DEFAULT_CHARACTER, character_directory, replace_file
 from coding_delegates import AGENTS, command_prefix
 from approvals import AppApproval
@@ -215,23 +216,6 @@ def microphone_meter(directory):
     return publish
 
 
-def provider_keys():
-    deepseek = os.environ.get("DEEPSEEK_API_KEY", "").strip()
-    if not deepseek:
-        local = VOICE_DIR / "deepseek.key"
-        if local.is_file():
-            deepseek = local.read_text(encoding="utf-8-sig").strip()
-    fish = os.environ.get("FISH_API_KEY", "").strip()
-    if not fish:
-        local = VOICE_DIR / "fish.key"
-        if local.is_file():
-            fish = local.read_text(encoding="utf-8-sig").strip()
-    if not deepseek or not fish:
-        raise RuntimeError("Missing API keys. Save your DeepSeek key as build\\voice-chat\\deepseek.key and your Fish Audio key as "
-                           "fish.key in the compAInion folder (or set DEEPSEEK_API_KEY and FISH_API_KEY), then start again.")
-    return dict(DEEPSEEK_API_KEY=deepseek, FISH_API_KEY=fish)
-
-
 def first_file(*candidates):
     """The first file that exists. An installer without the character models falls back to the bundled sample."""
     return next((path for path in candidates if path.is_file()), candidates[0])
@@ -321,10 +305,11 @@ def run_session(args, session_directory):
                str(first_file(PROJECT / "models" / DEFAULT_CHARACTER["model"], RELEASE / "assets" / "CesiumMan.glb"))]
     if args.live:
         command.append("--live")
-    keys = provider_keys()
-    # Studio never gets these two keys. It only needs to know which ones its own settings can't change.
-    from_environment = ",".join(name for name in keys if os.environ.get(name, "").strip())
-    environment = {**os.environ, **keys, "WAIFU_ENVIRONMENT_KEYS": from_environment,
+    service = services(VOICE_DIR)
+    # Studio never gets these keys. It only needs to know which ones its own settings can't change.
+    from_environment = ",".join(name for name in KEYS if os.environ.get(name, "").strip())
+    environment = {**{name: value for name, value in os.environ.items() if name not in KEYS and name != "WAIFU_ACCOUNT_TOKEN"},
+                   **service, "WAIFU_ENVIRONMENT_KEYS": from_environment,
                    "WAIFU_SYSTEM_PROMPT_FILE": str(prompt_file),
                    "WAIFU_OPERATING_PROMPT_FILE": str(OPERATING_PROMPT),
                    "WAIFU_RESTORE_CHARACTER": "1" if prompt_file == SYSTEM_PROMPT else "0"}
@@ -369,7 +354,8 @@ def run_session(args, session_directory):
         permissions.write_text(mode + "\n", encoding="ascii")
         environment["WAIFU_DESKTOP_PERMISSION_FILE"] = str(permissions)
         ask = AppApproval(VOICE_DIR)
-        desktop = DesktopTools(args.workspace, VOICE_DIR / "desktop-actions.jsonl", keys.values(),
+        desktop = DesktopTools(args.workspace, VOICE_DIR / "desktop-actions.jsonl",
+                               filter(None, [*service.values(), *own_keys(VOICE_DIR).values()]),
                                approval=(lambda summary, cancelled: bridge.approval(summary, cancelled, ask))
                                if bridge else ask,
                                auto_approve=lambda: automatic_approval(permissions),
@@ -389,6 +375,14 @@ def run_session(args, session_directory):
 
 
 def converse(args, command, environment, desktop, finished_agents, microphones, publish_meter, talk_state, bridge, share):
+    live = None
+    told = set()
+
+    def on_screen(text):
+        """While she's on the desktop there is no conversation to read, so what she can't say appears next to her."""
+        if live:
+            live.reply(text)
+
     def publish(event):
         share(event)
         if bridge:
@@ -475,11 +469,25 @@ def converse(args, command, environment, desktop, finished_agents, microphones, 
                 if event.get("error"):
                     print(event["error"], file=sys.stderr, flush=True)
                     publish({"type": "error", "message": event["error"]})
+                    # A schedule would repeat the same problem all day.
+                    if event.get("problem") and source == "pc" and not (scheduled and event["error"] in told):
+                        on_screen(event["error"])
+                        told.add(event["error"])
                     return False
+                if event.get("unspoken"):
+                    why = event["speechError"]
+                    if source == "pc":
+                        on_screen(event["unspoken"] if why in told else f"{event['unspoken']} ({why})")
+                    if why not in told:
+                        told.add(why)
+                        print(why, file=sys.stderr, flush=True)
+                        publish({"type": "notice", "text": why})
                 if event.get("done"):
                     publish({"type": "done", "interrupted": bool(event.get("interrupted"))})
                     if event.get("interrupted"):
                         print("[Interrupted by you]", flush=True)
+                        return True
+                    if event.get("unspoken"):
                         return True
                     if event.get("speechError"):
                         print(event["speechError"], file=sys.stderr, flush=True)

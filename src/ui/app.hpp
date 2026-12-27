@@ -52,6 +52,7 @@ struct App {
     waifu::Updates updates;
     waifu::Account account;
     bool updating = false;  // It quits to install an update.
+    bool website = false;   // The website's version: she talks through the account, and otherwise with the person's own keys.
     bool automaticUpdates = true;
     std::string spotlight;  // A setting to point out, by its key.
     std::string spotlightGroup; // The card it is on, which opens for it.

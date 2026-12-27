@@ -5,7 +5,9 @@
 #include "ui/capture.hpp"
 #ifdef _WIN32
 #include "desktop_overlay.hpp"
+#include "account.hpp"
 #include "dictation_shortcut.hpp"
+#include "first_start.hpp"
 #include "microphone_meter.hpp"
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -234,7 +236,44 @@ void verifyTranscript() {
     overlay.advance(27.0, true);
     write("not a transcript");
     if (!overlay.advance(28.0, true)) fail("a malformed file was not ignored");
+    // Her own words, when she can't say them. Studio shows the conversation itself.
+    write("7 reply\nFour words from her\n");
+    if (overlay.advance(29.0, true, false)) fail("her words showed over Studio");
+    write("8 reply\nFour words from her\n");
+    if (!overlay.advance(30.0, false, true)) fail("her words did not show on the desktop");
+    write("9 clear\n\n");
+    if (!overlay.advance(35.9, false, true)) fail("her words left before they could be read");
+    if (overlay.advance(36.1, false, true)) fail("her words stayed too long");
     std::filesystem::remove(file);
+}
+// Checks what opening the app asks for first, in both versions.
+void verifyFirstNeed() {
+    const auto folder = std::filesystem::temp_directory_path() / ("compAInion need test " + std::to_string(GetCurrentProcessId()));
+    struct Remove {
+        std::filesystem::path folder;
+        ~Remove() { std::error_code ignored; std::filesystem::remove_all(folder, ignored); }
+    } remove{folder};
+    std::filesystem::create_directories(folder / "characters");
+    const auto expect = [&](FirstStartNeed github, FirstStartNeed website, const char* when) {
+        for (const bool second : {false, true})
+            if (firstStartNeed(folder / "first.cfg", folder / "characters", folder / "voice", second) != (second ? website : github))
+                throw std::runtime_error(std::string("Wrong first window ") + when + (second ? " on the website's version" : " on GitHub's version"));
+    };
+    expect(FirstStartNeed::Setup, FirstStartNeed::Setup, "on a new computer");
+    FirstStartProgress progress;
+    progress.done = true;
+    progress.save(folder / "first.cfg");
+    const auto token = folder / "voice" / "account.key";
+    if (std::ranges::none_of(keyInfo, [](const KeyInfo& key) { return key.required && keyFromEnvironment(key); })) {
+        expect(FirstStartNeed::KeysMissing, FirstStartNeed::SignIn, "without keys or an account");
+        saveAccountToken(token, "cpd_test");
+        expect(FirstStartNeed::KeysMissing, FirstStartNeed::No, "with an account only");
+        std::filesystem::remove(token);
+    }
+    for (const auto& key : keyInfo) writeSmallFile(folder / "voice" / key.file, "x");
+    expect(FirstStartNeed::No, FirstStartNeed::SignIn, "with keys only");
+    saveAccountToken(token, "cpd_test");
+    expect(FirstStartNeed::No, FirstStartNeed::No, "with both");
 }
 // Checks the word list, and that the question about a word can be answered with the mouse.
 void verifyDictationWords(GLFWwindow* studio) {
@@ -461,6 +500,7 @@ void verifyRendering(GLFWwindow* window, Renderer& renderer, Avatar& avatar, con
         }
         verifyThoughtBubble(window);
         verifyMicrophoneMeter();
+        verifyFirstNeed();
         verifyTranscript();
         verifyDictation();
         verifyDictationWords(window);

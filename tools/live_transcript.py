@@ -39,7 +39,7 @@ def latest_samples(chunks, total, start):
 
 
 def transcript_file(path):
-    """Returns publish(kind, text), which replaces the file the overlay reads. Kinds: live, final, notice, clear."""
+    """Returns publish(kind, text), which replaces the file the overlay reads. Kinds: live, final, notice, reply, clear."""
     def publish(kind, text=""):
         try:
             # The overlay may be reading it.
@@ -132,11 +132,18 @@ class LiveTranscript:
 
     def notice(self, text):
         """Show a message from the app. It appears even with the preview turned off."""
+        self._say("notice", text)
+
+    def reply(self, text):
+        """Show words she can't say out loud. Only while she is on the desktop: Studio has the conversation itself."""
+        self._say("reply", text)
+
+    def _say(self, kind, text):
         with self._changed:
             self._reset()
             self._shown = ""  # So clear() leaves it on screen.
             self._clear_at = perf_counter() + CLEAR_FINAL_SECONDS
-            self.publish("notice", text)
+            self.publish(kind, text)
             self._changed.notify()
 
     def clear(self):

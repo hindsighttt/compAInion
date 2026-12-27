@@ -4,10 +4,13 @@
 #   .\tools\package.ps1 -Version 1.0.0
 #
 # Output: build\package\compAInion-Setup-<version>.exe (and the staged folder in build\package\stage).
+# With -Website also build\package\website\compAInion-Setup-<version>.exe: the same files and one more, which makes
+# signing in to a compAInion account required. It belongs in the website's own releases, never next to the other one.
 # Needs: Visual Studio C++ tools, Python 3 with Jinja2 and pip, and internet access.
 param(
     [string]$Version = '0.12.0',
     [switch]$SkipBuild,        # Reuse build\package\cmake from an earlier run.
+    [switch]$Website,          # Also make the website's installer.
     [string]$AzureSigningMetadata, # Opt in to signing with an Azure Artifact Signing metadata JSON file.
     [string]$SignToolPath,
     [string]$ArtifactSigningDlibPath
@@ -174,7 +177,7 @@ git -C $project ls-files -- 'tools/*' | Where-Object { $_ -notmatch '^tools/.*/'
 # The phone bridge serves the stage and shader sources from the install folder.
 Copy-Item (Join-Path $project 'tools/remote_stage') $tools -Recurse
 Copy-Item (Join-Path $project 'shaders') $stage -Recurse
-# play_lipsync.mjs imports desktop_agent.mjs, mcp_client.mjs and shared_files.mjs from its own folder (build\Release) as well.
+# play_lipsync.mjs imports desktop_agent.mjs, mcp_client.mjs, providers.mjs and shared_files.mjs from its own folder (build\Release) as well.
 # voice_chat.py reads the prompt from the install root; the viewer's copy stays in build\Release.
 # Her personality is tools\default-personality.txt: a cissia-system-prompt.txt is somebody's own and stays here.
 Copy-Item (Join-Path $project 'cissia-operating-prompt.txt') $stage
@@ -209,6 +212,9 @@ python -m pip install --disable-pip-version-check --no-compile --only-binary=:al
     --python-version $shortDotted --implementation cp --target $packages --no-deps 'onnxruntime-directml==1.24.4'
 if ($LASTEXITCODE) { throw 'Installing the graphics card support failed.' }
 Remove-UnusedBinaries $packages
+# Only scripts in Git are staged, so a new one that wasn't added yet would leave her without a voice.
+& (Join-Path $python 'python.exe') -B -c 'import voice_chat, first_start'
+if ($LASTEXITCODE) { throw 'The staged voice scripts do not load. Is a new file in tools missing from Git?' }
 
 # 4. Node.js.
 Step "Bundling Node.js $nodeVersion"
@@ -264,18 +270,31 @@ if ($AzureSigningMetadata) {
     Write-Host "Not signing: $(@(Get-UnsignedBinaries $stage).Count) programs and libraries, and the installer. Smart App Control may block them." -ForegroundColor Yellow
 }
 
-Step 'Packing the installer'
-$installer = Join-Path $work "compAInion-Setup-$Version.exe"
-$pending = Join-Path $work "compAInion-Setup-$Version-$([guid]::NewGuid().ToString('N')).exe"
-try {
-    & (Join-Path $setup 'waifu_setup_pack.exe') $setupProgram $stage $Version $pending
-    if ($LASTEXITCODE) { throw 'Packing the installer failed.' }
-    if ($AzureSigningMetadata) {
-        Step 'Signing the installer'
-        Sign-ReleaseFile $pending
+function New-Installer($folder) {
+    New-Item -ItemType Directory -Force $folder | Out-Null
+    $installer = Join-Path $folder "compAInion-Setup-$Version.exe"
+    $pending = Join-Path $folder "compAInion-Setup-$Version-$([guid]::NewGuid().ToString('N')).exe"
+    try {
+        & (Join-Path $setup 'waifu_setup_pack.exe') $setupProgram $stage $Version $pending
+        if ($LASTEXITCODE) { throw 'Packing the installer failed.' }
+        if ($AzureSigningMetadata) {
+            Step 'Signing the installer'
+            Sign-ReleaseFile $pending
+        }
+        Move-Item -LiteralPath $pending -Destination $installer -Force
+    } finally {
+        if (Test-Path -LiteralPath $pending) { Remove-Item -LiteralPath $pending -Force }
     }
-    Move-Item -LiteralPath $pending -Destination $installer -Force
-} finally {
-    if (Test-Path -LiteralPath $pending) { Remove-Item -LiteralPath $pending -Force }
+    Write-Host "Installer: $installer" -ForegroundColor Green
 }
-Write-Host "Installer: $installer" -ForegroundColor Green
+
+# The one for GitHub first, while the mark can't be there yet.
+$mark = Join-Path $stage 'website-version.txt'
+if (Test-Path -LiteralPath $mark) { throw 'The staged files already have the mark of the website version.' }
+Step 'Packing the installer'
+New-Installer $work
+if ($Website) {
+    Step "Packing the website's installer"
+    'This is the version from compainion.cc. It runs with a compAInion account.' | Set-Content -LiteralPath $mark -Encoding ascii
+    try { New-Installer (Join-Path $work 'website') } finally { Remove-Item -LiteralPath $mark -Force }
+}

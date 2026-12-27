@@ -250,10 +250,14 @@ struct SettingsUi::Pages {
             if (s.button("Your plan", name + ".", "Manage account")) openWithWindows(L"https://compainion.cc/account");
             const auto minutes = [](int amount) { return std::to_string(amount / 60); };
             usage("Her voice", {}, plan.voiceSecondsUsed, plan.voiceSeconds, minutes(plan.voiceSecondsUsed) + " of " + minutes(plan.voiceSeconds) + " min");
-            usage("Replies", {}, plan.repliesUsed, plan.replies, std::to_string(plan.repliesUsed) + " of " + std::to_string(plan.replies));
+            // Long tasks use more of it than short chats, so a number of replies would promise too much.
+            const auto percent = plan.replies > 0 ? std::min<long long>(100, plan.repliesUsed * 100LL / plan.replies) : 0;
+            usage("Usage", "Longer tasks use more.", plan.repliesUsed, plan.replies, std::to_string(percent) + "% used");
         }
         s.section("Talking to her");
-        s.note("She still talks with your own API keys. Your account doesn't replace them yet.");
+        if (app.website) s.note(connected ? "Her replies and voice come from your account. If you just connected, restart compAInion."
+                                          : "She can't talk without your account. Connect it here, then restart compAInion.");
+        else s.note("This version always talks with your own API keys. The one from our website talks through your account.");
     }
 
     void themeCards() {
@@ -471,7 +475,7 @@ struct SettingsUi::Pages {
     void voicePage() {
         s.section("Playback");
         voicePlayback(s);
-        s.section("Fish Audio");
+        s.section(app.website ? "Voice quality" : "Fish Audio");
         voiceModel(s);
         s.section("Her voice", owner());
         herVoice(s);
@@ -558,9 +562,11 @@ struct SettingsUi::Pages {
         c.y += 2;
     }
     void apiKeys() {
-        s.section("Voice chat", "Both are needed for her to answer out loud.");
-        apiKey(0);
-        apiKey(1);
+        if (!app.website) {
+            s.section("Voice chat", "Both are needed for her to answer out loud.");
+            apiKey(0);
+            apiKey(1);
+        }
         s.section("Web search", "Optional. Without a key she searches with Exa, which is free.");
         apiKey(2);
         apiKey(3);
@@ -679,7 +685,7 @@ struct SettingsUi::Pages {
             }
         }
         if (!status.version.empty() && s.button("What's new", "What changed in " + version + ".", "Open release page"))
-            openWithWindows((L"https://github.com/hindsighttt/compAInion/releases/tag/v" + std::wstring(status.version.begin(), status.version.end())).c_str());
+            openWithWindows(((app.website ? L"https://github.com/hindsighttt/compAInion-releases/releases/tag/v" : L"https://github.com/hindsighttt/compAInion/releases/tag/v") + std::wstring(status.version.begin(), status.version.end())).c_str());
     }
 
     void about() {
@@ -688,7 +694,9 @@ struct SettingsUi::Pages {
         s.section("compAInion");
         s.value("Version", std::string(WAIFU_VERSION) + " (new design)");
         updates();
-        if (s.button("Project page", "Guides, releases and source.", "Open GitHub")) openWithWindows(L"https://github.com/hindsighttt/compAInion");
+        if (app.website) {
+            if (s.button("Website", "Help, plans and your account.", "Open website")) openWithWindows(L"https://compainion.cc");
+        } else if (s.button("Project page", "Guides, releases and source.", "Open GitHub")) openWithWindows(L"https://github.com/hindsighttt/compAInion");
         s.section("Graphics");
         if (s.row("Frame time")) {
             Column& c = s.at();
