@@ -8,7 +8,7 @@
 # signing in to a compAInion account required. It belongs in the website's own releases, never next to the other one.
 # Needs: Visual Studio C++ tools, Python 3 with Jinja2 and pip, and internet access.
 param(
-    [string]$Version = '0.12.0',
+    [string]$Version = '0.13.0',
     [switch]$SkipBuild,        # Reuse build\package\cmake from an earlier run.
     [switch]$Website,          # Also make the website's installer.
     [string]$AzureSigningMetadata, # Opt in to signing with an Azure Artifact Signing metadata JSON file.
