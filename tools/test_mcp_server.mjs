@@ -1,8 +1,10 @@
-// A tiny stdio MCP server used by test_mcp_client.mjs.
+// A tiny stdio MCP server used by test_mcp_client.mjs and test_voice_exit.mjs.
 import { writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 if (process.env.SAVE_ENVIRONMENT) writeFileSync(process.env.SAVE_ENVIRONMENT, JSON.stringify(process.env));
+if (process.env.SAVE_PID) writeFileSync(process.env.SAVE_PID, String(process.pid));
+if (process.env.STAY_OPEN) setInterval(() => {}, 1000); // Closing its input is not enough to end it.
 
 const send = message => process.stdout.write(JSON.stringify(message) + "\n");
 const tools = [

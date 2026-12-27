@@ -228,7 +228,12 @@ class McpServer {
             // Already closed.
         }
         const child = this.child;
-        if (child) setTimeout(() => child.kill(), 400).unref();
+        if (child) setTimeout(() => {
+            child.kill();
+            // A program the server started can still hold these, and an open pipe keeps this process running.
+            child.stdout?.destroy();
+            child.stderr?.destroy();
+        }, 400).unref();
     }
 }
 
@@ -275,6 +280,7 @@ export class McpManager {
         this.toolMap = new Map();
         this.lastStatus = "";
         this.configError = "";
+        this.closed = false;
     }
 
     async readConfig() {
@@ -330,6 +336,7 @@ export class McpManager {
             this.configError = error.message;
         }
         await this.readSettings();
+        if (this.closed) return; // Closed while the files were read: a server started now would never be stopped.
         const wanted = new Map();
         if (master) {
             for (const [name, definition] of Object.entries(servers)) {
@@ -556,6 +563,7 @@ export class McpManager {
     }
 
     async close() {
+        this.closed = true;
         for (const server of this.servers.values()) server.close();
         this.servers.clear();
         this.toolMap = new Map();

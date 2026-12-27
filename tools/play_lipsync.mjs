@@ -830,6 +830,9 @@ async function runChat(viewer, viewerClosed, fishKey, deepseekKey, signal, readP
     }
     const commands = createInterface({ input: process.stdin, crlfDelay: Infinity });
     const lines = commands[Symbol.asyncIterator]();
+    // Destroying stdin does not end the loop that reads these lines; only this does.
+    if (signal.aborted) commands.close();
+    else signal.addEventListener("abort", () => commands.close(), { once: true });
     const playback = createInterface({ input: viewer.stdout, crlfDelay: Infinity });
     const personalityPrefix = "Personality prompt ";
     let personalityPath;
@@ -1258,6 +1261,9 @@ async function runChat(viewer, viewerClosed, fishKey, deepseekKey, signal, readP
     } finally {
         commands.close();
         playback.close();
+        // A running server keeps this process alive, and with it the voice process, which would go on listening for
+        // the dictation shortcut and paste everything a second time once compAInion is opened again.
+        await mcp?.close();
     }
     if (signal.aborted) {
         const [code] = await viewerClosed;

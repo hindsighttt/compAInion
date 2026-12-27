@@ -4,6 +4,7 @@ The app writes the control files; only flags go back, and words the user correct
 The dictated text stays in this process and is never logged.
 """
 
+import msvcrt
 from pathlib import Path
 from queue import Queue
 import sys
@@ -92,6 +93,33 @@ def join_parts(texts):
     return joined
 
 
+class SessionLock:
+    """Held by the one voice session that dictates. All of them read the same files, so each would paste the words.
+
+    Windows lets go of it when the process ends, however it ends."""
+
+    def __init__(self, path):
+        self.path = path
+        self.file = None
+        self.held = False
+
+    def acquire(self):
+        if not self.held:
+            try:
+                self.file = self.file or open(self.path, "ab")
+                self.file.seek(1 << 30)  # A locked byte can't be read, so not one a program reading the file would reach.
+                msvcrt.locking(self.file.fileno(), msvcrt.LK_NBLCK, 1)
+                self.held = True
+            except OSError:  # Another session has it.
+                pass
+        return self.held
+
+    def release(self):
+        if self.file:
+            self.file.close()
+        self.file, self.held = None, False
+
+
 class Dictation:
     def __init__(self, directory: Path, device, on_meter, paster=None, open_stream=None, corrections=None):
         """`device()` returns the microphone index, or None for the default one."""
@@ -102,6 +130,7 @@ class Dictation:
         self.open_stream = open_stream or open_microphone
         self.words = DictationWords(self.directory / "dictation-words.txt")
         self.corrections = corrections or CorrectionWatch(self.directory)
+        self._session = SessionLock(self.directory / "dictation.lock")
         self._active = False
         self._closed = Event()
         self._pasting = Lock()
@@ -113,10 +142,9 @@ class Dictation:
     def start(self, decode, live) -> None:
         """`decode` must be safe to call from several threads. `live` may be None."""
         self._decode, self._live = decode, live
-        self._set_available(False)
-        # Whatever the files already say was meant for an earlier session.
-        self._seen = self._command()[0]
-        self._seen_copy = self._copy_request()
+        if self._session.acquire():
+            self._set_available(False)
+        self._skip_requests()
         self._threads = [Thread(target=self._capture, name="dictation-capture", daemon=True),
                          Thread(target=self._deliver, name="dictation-delivery", daemon=True)]
         for thread in self._threads:
@@ -145,6 +173,11 @@ class Dictation:
         except (OSError, ValueError):  # Missing, being replaced, or half a character.
             return []
 
+    def _skip_requests(self):
+        """Whatever the files already say was meant for another session."""
+        self._seen = self._command()[0]
+        self._seen_copy = self._copy_request()
+
     def _command(self):
         fields = self._read("dictation.txt")
         if len(fields) == 2 and fields[0].isdecimal():
@@ -164,12 +197,18 @@ class Dictation:
 
     def _capture(self):
         while not self._closed.wait(POLL_SECONDS):
+            if not self._session.held:
+                if not self._session.acquire():
+                    continue
+                self._skip_requests()  # The session that had it has ended, and did these.
+                self._set_available(False)
             try:
                 self._poll()
             except Exception as error:
                 print(f"Dictation recording failed: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
                 self._discard()
         self._discard()
+        self._session.release()
 
     def _poll(self):
         copy = self._copy_request()
