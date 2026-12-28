@@ -1,6 +1,7 @@
 #include "capture.hpp"
 
 #include "app.hpp"
+#include "files.hpp"
 
 #pragma warning(push, 0)
 #define STBI_WRITE_NO_STDIO // As in remote_view.cpp, which has the implementation.
@@ -234,6 +235,14 @@ bool stepCapture(GLFWwindow* window) {
         if (status.stage == Stage::Waiting) status.code = detail;
         else if (!detail.empty()) status.plan = waifu::AccountPlan{detail, 1200, 12 * used, 100, used, std::time(nullptr) + 14 * 24 * 60 * 60};
         app.account.show(status);
+    } else if (step.verb == "drop") { // A file dropped on the window.
+        app.scriptedDrop = waifu::pathFromUtf8(step.rest);
+        waitFrames = 2;
+    } else if (step.verb == "saveto") { // What Windows' save dialog would answer.
+        app.scriptedFile = waifu::pathFromUtf8(step.rest);
+    } else if (step.verb == "finish") { // Until a character is in her file, or added.
+        if (app.transfer) steps.push_front(step);
+        waitFrames = 1;
     } else if (step.verb == "shot") {
         picture = step.rest;
     } else if (step.verb == "film") { // The next press starts it.
@@ -261,6 +270,7 @@ void takePicture(GLFWwindow* window) {
     std::ofstream out(folder / (picture + ".png"), std::ios::binary);
     stbi_write_png_to_func([](void* to, void* data, int size) { static_cast<std::ofstream*>(to)->write(static_cast<const char*>(data), size); },
                            &out, w, h, 3, pixels.data(), w * 3);
+    stbi_flip_vertically_on_write(0); // The app's own pictures are the right way up already.
     picture.clear();
 }
 

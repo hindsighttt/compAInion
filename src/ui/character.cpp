@@ -18,6 +18,8 @@ void StudioUi::character(TuningPanel& t, bool open) {
     const Rect title = panelTitle(p, "Character");
     const float copy = buttonWidth("Save as new");
     if (button(id("Save as new"), {title.r() - copy, box.y + 14, copy, 36}, "Save as new")) openSaveAs(t);
+    const float share = buttonWidth("Export");
+    if (button(id("Export"), {title.r() - copy - 8 - share, box.y + 14, share, 36}, "Export", Tone::Quiet, Icon::None, !t.activeCharacter_.empty())) askExport(t);
 
     // Everyone, side by side.
     const Rect people{box.x + 1, box.y + 64, box.w - 2, 4 + 96 + 8 + 19.5f + 20};

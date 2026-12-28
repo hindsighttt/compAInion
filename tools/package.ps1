@@ -171,7 +171,9 @@ robocopy $release $app /E /NFL /NDL /NJH /NJS /XF *.lib *.exp *.pdb *.ilk waifu_
 if ($LASTEXITCODE -ge 8) { throw 'Copying the build output failed.' }
 $tools = New-Item -ItemType Directory -Force (Join-Path $stage 'tools')
 # Only files in Git: the folder may also hold scripts for a character that is still being made.
-git -C $project ls-files -- 'tools/*' | Where-Object { $_ -notmatch '^tools/.*/' } | ForEach-Object { Get-Item -LiteralPath (Join-Path $project $_) } |
+$tracked = git -C $project ls-files -- 'tools/*'
+if ($LASTEXITCODE -or -not $tracked) { throw 'Git could not list the files in tools\. Without them the installer would have no voice chat.' }
+$tracked | Where-Object { $_ -notmatch '^tools/.*/' } | ForEach-Object { Get-Item -LiteralPath (Join-Path $project $_) } |
     Where-Object { $_.Extension -in '.py', '.mjs', '.json', '.txt' -and $_.Name -notmatch '^(test_|run_tests|setup_harness|apply_|import_|make_|patch_|merge-|zzz_)' } |
     Copy-Item -Destination $tools
 # The phone bridge serves the stage and shader sources from the install folder.

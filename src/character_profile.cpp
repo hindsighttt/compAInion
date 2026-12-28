@@ -141,6 +141,16 @@ std::vector<CharacterEntry> CharacterLibrary::entries() const {
 CharacterProfile CharacterLibrary::load(std::string_view id) const {
     if (!validId(id)) throw std::runtime_error("Invalid character preset ID.");
     std::ifstream in(directory_ / id / "profile.cfg", std::ios::binary);
+    auto profile = readProfile(in, id);
+    const auto prompt = readPersonality(personalityPath(id));
+    validatePersonality(prompt.value_or(""));
+#ifdef _WIN32
+    profile.cornerPeek = CornerPeekSettings::load(cornerPeekPath(id));
+#endif
+    return profile;
+}
+
+CharacterProfile readProfile(std::istream& in, std::string_view id) {
     in.imbue(std::locale::classic());
     CharacterProfile profile;
     std::string version;
@@ -168,11 +178,6 @@ CharacterProfile CharacterLibrary::load(std::string_view id) const {
     }
     in.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
     profile.rendering = readRenderSettings(in);
-    const auto prompt = readPersonality(personalityPath(id));
-    validatePersonality(prompt.value_or(""));
-#ifdef _WIN32
-    profile.cornerPeek = CornerPeekSettings::load(cornerPeekPath(id));
-#endif
     return profile;
 }
 
@@ -194,12 +199,16 @@ std::string CharacterLibrary::lastSelected() const {
     return in >> id && validId(id) ? id : std::string{};
 }
 
-std::string CharacterLibrary::usableName(std::string name, std::string_view id) const {
+std::string validName(std::string name) {
     const auto start = name.find_first_not_of(" \t");
     if (start == std::string::npos || name.size() > 80 || name.find_first_of("\r\n") != std::string::npos ||
         name.find("##") != std::string::npos)
         throw std::runtime_error("Enter a character name of up to 80 bytes on one line, without ##.");
-    name = name.substr(start, name.find_last_not_of(" \t") - start + 1);
+    return name.substr(start, name.find_last_not_of(" \t") - start + 1);
+}
+
+std::string CharacterLibrary::usableName(std::string name, std::string_view id) const {
+    name = validName(std::move(name));
     if (std::ranges::any_of(entries(), [&](const CharacterEntry& entry) { return entry.name == name && entry.id != id; }))
         throw std::runtime_error("A character already has that name.");
     return name;
@@ -213,7 +222,7 @@ void CharacterLibrary::rename(CharacterProfile& profile, std::string name, std::
     save(profile);
 }
 
-CharacterEntry CharacterLibrary::create(CharacterProfile profile, std::string name, std::string_view personality) {
+CharacterEntry CharacterLibrary::create(CharacterProfile profile, std::string name, std::string_view personality, const fs::path& modelFile) {
     name = usableName(std::move(name));
     validatePersonality(personality);
     fs::create_directories(directory_);
@@ -221,33 +230,64 @@ CharacterEntry CharacterLibrary::create(CharacterProfile profile, std::string na
     const auto folder = directory_ / profile.entry.id;
     if (!fs::create_directory(folder)) throw std::runtime_error("Could not create the character directory.");
     try {
+        if (!modelFile.empty()) {
+            profile.model = fs::absolute(folder / ("model" + utf8(modelFile.extension())));
+            fs::rename(modelFile, profile.model);
+        }
         writePersonality(personalityPath(profile.entry.id), personality);
         save(profile);
     } catch (...) {
-        std::error_code ignored;
-        fs::remove(folder / "personality.txt", ignored);
-        fs::remove(folder / "profile.cfg", ignored);
-#ifdef _WIN32
-        fs::remove(cornerPeekPath(profile.entry.id), ignored);
-#endif
-        fs::remove(folder, ignored);
+        discard(profile.entry.id);
         throw;
     }
     return profile.entry;
 }
 
+void CharacterLibrary::discard(std::string_view id) const {
+    if (!validId(id)) return;
+    const auto folder = directory_ / id;
+    std::error_code ignored;
+    std::vector<fs::path> made;
+    for (const auto& file : fs::directory_iterator(folder, ignored)) {
+        const auto name = utf8(file.path().filename());
+        if (name == "personality.txt" || name == "profile.cfg" || name == "corner-peek.cfg" || utf8(file.path().stem()) == "model" ||
+            isHeadshot(file.path())) made.push_back(file.path());
+    }
+    for (const auto& file : made) fs::remove(file, ignored);
+    fs::remove(folder, ignored); // Only when nothing else is in it.
+}
+
+std::string CharacterLibrary::freeName(const std::string& name) const {
+    const auto known = entries();
+    const auto taken = [&](const std::string& other) {
+        return std::ranges::any_of(known, [&](const CharacterEntry& entry) { return lower(entry.name) == lower(other); });
+    };
+    std::string result = name;
+    for (int number = 2; taken(result); ++number) {
+        const std::string suffix = " " + std::to_string(number);
+        std::size_t length = std::min(name.size(), 80 - suffix.size());
+        while (length < name.size() && length && (static_cast<unsigned char>(name[length]) & 0xc0) == 0x80) --length; // Whole letters.
+        result = name.substr(0, length) + suffix;
+    }
+    return result;
+}
+
+void writeProfile(std::ostream& out, const CharacterProfile& profile) {
+    out << "waifu-character-2\n" << std::quoted(profile.entry.name) << '\n' << std::quoted(utf8(profile.model))
+        << '\n' << std::quoted(profile.clip) << '\n' << std::quoted(profile.idle) << '\n'
+        << std::quoted(profile.thinking) << '\n' << std::setprecision(std::numeric_limits<float>::max_digits10)
+        << profile.time << ' ' << profile.paused << ' ' << profile.looping << ' ' << profile.renderView
+        << ' ' << profile.voice.has_value() << '\n';
+    if (profile.voice) writeVoice(out, *profile.voice);
+    out << profile.clipIndex << ' ' << profile.clips.size() << '\n';
+    for (const auto& clip : profile.clips) out << std::quoted(clip) << '\n';
+    writeRenderSettings(out, profile.rendering);
+}
+
 void CharacterLibrary::save(const CharacterProfile& profile) const {
     if (!validId(profile.entry.id)) throw std::runtime_error("Invalid character preset ID.");
     writeFile(directory_ / profile.entry.id / "profile.cfg", [&](auto& out) {
-        out << "waifu-character-2\n" << std::quoted(profile.entry.name) << '\n' << std::quoted(utf8(profile.model))
-            << '\n' << std::quoted(profile.clip) << '\n' << std::quoted(profile.idle) << '\n'
-            << std::quoted(profile.thinking) << '\n' << std::setprecision(std::numeric_limits<float>::max_digits10)
-            << profile.time << ' ' << profile.paused << ' ' << profile.looping << ' ' << profile.renderView
-            << ' ' << profile.voice.has_value() << '\n';
-        if (profile.voice) writeVoice(out, *profile.voice);
-        out << profile.clipIndex << ' ' << profile.clips.size() << '\n';
-        for (const auto& clip : profile.clips) out << std::quoted(clip) << '\n';
-        writeRenderSettings(out, profile.rendering);
+        writeProfile(out, profile);
     });
 #ifdef _WIN32
     if (profile.cornerPeek) profile.cornerPeek->save(cornerPeekPath(profile.entry.id));

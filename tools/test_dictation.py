@@ -167,6 +167,27 @@ class DictationTest(unittest.TestCase):
         self.assertAlmostEqual(self.levels[0], 0.1, places=5)
         self.assertIsNone(self.levels[-1])
 
+    def test_two_sessions_paste_once(self):
+        self.start()
+        first, other = self.dictation, FakePaster()
+        second = Dictation(self.folder, lambda: None, lambda level: None, other, self.open_stream)
+        second.start(self.decode, None)
+        self.addCleanup(second.close)
+        self.dictate(1)
+        wait_for(lambda: self.paster.pasted)
+        settle()
+        self.assertEqual((self.paster.pasted, other.pasted), (["hello"], []))
+        self.assertEqual(len(self.streams), 1)
+        # The one left takes over, without repeating what the first already did.
+        first.close()
+        settle()
+        self.assertEqual(other.pasted, [])
+        self.command("2 recording")
+        wait_for(lambda: len(self.streams) == 2)
+        self.command("2 stop")
+        wait_for(lambda: other.pasted)
+        self.assertEqual((self.paster.pasted, other.pasted), (["hello"], ["hello"]))
+
     def test_keeps_tail_after_stop(self):
         self.start()
         with patch.object(dictation, "TAIL_SECONDS", 0.2):

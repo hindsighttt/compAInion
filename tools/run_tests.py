@@ -59,10 +59,10 @@ def main():
 
     together = [(file.stem.removeprefix("test_"), [python, file], quiet)
                 for file in sorted((PROJECT / "tools").glob("test_*.py")) if file.stem not in MANUAL | BUILT]
-    together += [(name, ["node", "--test", PROJECT / f"tools/test_{name}.mjs"], None) for name in ("mcp_client", "locate_on_screen", "providers")]
+    together += [(name, ["node", "--test", PROJECT / f"tools/test_{name}.mjs"], {"VOICE_EXIT_BUILD": str(build)}) for name in ("mcp_client", "locate_on_screen", "voice_exit", "providers")]
     together = [test for test in together if args.name in test[0]]
 
-    physics = [name for name in ("keyed_motion", "loop_momentum") if args.name in name]
+    physics = [name for name in ("keyed_motion", "loop_momentum", "character_file") if args.name in name]
     viewer = args.name in "smoke_test"
     updates = args.name in "updates"
     account = args.name in "account"

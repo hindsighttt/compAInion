@@ -183,11 +183,11 @@ CompanionClips companionClips(const Avatar& avatar) {
     constexpr std::array<std::string_view, 7> faces{"", "Happy", "Angry", "Sad", "Shy", "Surprise", "Think"};
     for (std::size_t index = 0; index < avatar.clipCount(); ++index) {
         auto name = avatar.clipName(index);
-        if (name == known_models::neutralFaceClip) {
+        if (known_models::contains(known_models::neutralFaceClips, name)) {
             result.faces[0] = index;
             continue;
         }
-        if (name == known_models::idleClip) {
+        if (known_models::contains(known_models::idleClips, name)) {
             result.roles.idle = index;
             continue;
         }

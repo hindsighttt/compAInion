@@ -483,7 +483,7 @@ async function readAnimations(directory) {
 // "Cissia_Ani_MC_Sit_BusLook01_Loop" -> "sit bus look 01". The model sees both the label and the exact name.
 function animationLabel(name) {
     const own = name.startsWith(defaultCharacter.clipPrefix) ? name.slice(defaultCharacter.clipPrefix.length).replace(/^(MC_|Gal_)/, "") : name;
-    return own.replace(/^JaneDoe_(Default|Nocturne)_Ani_(MainCity_|Galgame_|UI_)?/i, "")
+    return own.replace(/^(JaneDoe|YiXuan)_((Default|Nocturne|TrailsofInk)_)?Ani_(MainCity_|Galgame_|UI_)?/i, "")
         .replace(/_(Loop|Start)$/, "")
         .replace(/([a-z])([A-Z0-9])/g, "$1 $2").replace(/_/g, " ").toLowerCase();
 }
@@ -758,6 +758,9 @@ async function runChat(viewer, viewerClosed, services, signal, readPrompt, contr
     }
     const commands = createInterface({ input: process.stdin, crlfDelay: Infinity });
     const lines = commands[Symbol.asyncIterator]();
+    // Destroying stdin does not end the loop that reads these lines; only this does.
+    if (signal.aborted) commands.close();
+    else signal.addEventListener("abort", () => commands.close(), { once: true });
     const playback = createInterface({ input: viewer.stdout, crlfDelay: Infinity });
     const personalityPrefix = "Personality prompt ";
     let personalityPath;
@@ -1191,6 +1194,9 @@ async function runChat(viewer, viewerClosed, services, signal, readPrompt, contr
     } finally {
         commands.close();
         playback.close();
+        // A running server keeps this process alive, and with it the voice process, which would go on listening for
+        // the dictation shortcut and paste everything a second time once compAInion is opened again.
+        await mcp?.close();
     }
     if (signal.aborted) {
         const [code] = await viewerClosed;
