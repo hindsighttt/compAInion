@@ -555,7 +555,7 @@ async function readAnimations(directory) {
 // "Cissia_Ani_MC_Sit_BusLook01_Loop" -> "sit bus look 01". The model sees both the label and the exact name.
 function animationLabel(name) {
     const own = name.startsWith(defaultCharacter.clipPrefix) ? name.slice(defaultCharacter.clipPrefix.length).replace(/^(MC_|Gal_)/, "") : name;
-    return own.replace(/^JaneDoe_(Default|Nocturne)_Ani_(MainCity_|Galgame_|UI_)?/i, "")
+    return own.replace(/^(JaneDoe|YiXuan)_((Default|Nocturne|TrailsofInk)_)?Ani_(MainCity_|Galgame_|UI_)?/i, "")
         .replace(/_(Loop|Start)$/, "")
         .replace(/([a-z])([A-Z0-9])/g, "$1 $2").replace(/_/g, " ").toLowerCase();
 }
