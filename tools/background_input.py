@@ -4,24 +4,32 @@ Two ways in, tried in this order:
 1. UI Automation (UIA): read an app's controls and invoke/set/toggle them directly. Needs no focus.
 2. Posted window messages (WM_LBUTTON*, WM_CHAR, WM_KEYDOWN) sent to one window handle only. Fallback.
 
+On macOS it is Accessibility and events for one app (mac_input.py), behind the same rules.
+
 The user can permit specific apps or every app. Background control must be enabled in either case.
 """
 
 from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes
+import sys
 import threading
 import time
 
-from screen_tools import user32, window_text, process_name, top_windows
+from screen_tools import window_text, process_name, top_windows
 
-user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
-user32.ChildWindowFromPointEx.restype = wintypes.HWND
-user32.ChildWindowFromPointEx.argtypes = [wintypes.HWND, wintypes.POINT, wintypes.UINT]
-user32.ScreenToClient.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
-user32.MapVirtualKeyW.argtypes = [wintypes.UINT, wintypes.UINT]
-user32.SetForegroundWindow.argtypes = [wintypes.HWND]
-user32.IsIconic.argtypes = [wintypes.HWND]
+if sys.platform == "darwin":
+    from mac_input import MacInput, user32
+else:
+    from screen_tools import user32
+
+    user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.ChildWindowFromPointEx.restype = wintypes.HWND
+    user32.ChildWindowFromPointEx.argtypes = [wintypes.HWND, wintypes.POINT, wintypes.UINT]
+    user32.ScreenToClient.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+    user32.MapVirtualKeyW.argtypes = [wintypes.UINT, wintypes.UINT]
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.IsIconic.argtypes = [wintypes.HWND]
 
 WM_KEYDOWN, WM_KEYUP, WM_CHAR = 0x0100, 0x0101, 0x0102
 WM_LBUTTONDOWN, WM_LBUTTONUP = 0x0201, 0x0202
@@ -323,3 +331,8 @@ class BackgroundInput:
         for _ in range(abs(amount)):
             pattern.Scroll(2, step)  # vertical only; horizontal NoAmount
         return {"scrolled": amount, "method": "uia"}
+
+
+if sys.platform == "darwin":
+    class BackgroundInput(MacInput, BackgroundInput):
+        """The same rules, with macOS's ways into an app."""

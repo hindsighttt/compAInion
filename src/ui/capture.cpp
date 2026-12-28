@@ -1,4 +1,7 @@
 #include "capture.hpp"
+#ifdef __APPLE__
+#include "mac/window.hpp"
+#endif
 
 #include "app.hpp"
 #include "files.hpp"
@@ -139,7 +142,11 @@ bool stepCapture(GLFWwindow* window) {
     if (step.verb == "size") {
         int w = 1440, h = 900;
         words >> w >> h;
+#ifdef __APPLE__
+        waifu::mac::setPixelSize(window, static_cast<int>(w * forcedScale), static_cast<int>(h * forcedScale));
+#else
         glfwSetWindowSize(window, static_cast<int>(w * forcedScale), static_cast<int>(h * forcedScale));
+#endif
         waitFrames = 3;
     } else if (step.verb == "scale") {
         words >> forcedScale;

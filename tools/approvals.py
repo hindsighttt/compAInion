@@ -1,13 +1,16 @@
-"""Asks the user before she does something: in compAInion's own prompt, or in Windows' message box without it.
+"""Asks the user before she does something: in compAInion's own prompt, or in a message box of the system without it.
 
 The app shows approval-request.json from the voice folder and answers in approval-answer.txt with the request's id:
 "shown" once it is on screen, then "yes" or "no" (src/approval_prompt.cpp). If no app takes the question, or its
-window goes away without an answer, Windows' own message box asks instead. Nothing but a clear yes allows anything.
+window goes away without an answer, the system's own message box asks instead. Nothing but a clear yes allows anything.
 """
 
 import ctypes
 import json
 import os
+from pathlib import Path
+import subprocess
+import sys
 from threading import Event, Thread
 from time import monotonic, sleep
 import unicodedata
@@ -35,7 +38,7 @@ def duration(seconds):
 
 
 class ApprovalRequest(str):
-    """The question in plain words, for the phone and Windows' message box, with the parts the app's prompt lays out."""
+    """The question in plain words, for the phone and the message box, with the parts the app's prompt lays out."""
 
     def __new__(cls, summary, *, title, allow, target=None, facts=(), block=None, caution=""):
         self = super().__new__(cls, summary)
@@ -89,6 +92,64 @@ def windows_approval(summary, cancelled):
     return accepted and not cancelled()
 
 
+# The text comes in as arguments, so nothing in it is ever run as a script. Return and Escape both mean No.
+MAC_DIALOG = """on run argv
+    activate
+    set answer to display dialog (item 1 of argv) with title (item 2 of argv) buttons {"No", "Yes"} \u00ac
+        default button "No" cancel button "No" with icon caution
+    return button returned of answer
+end run"""
+mac_dialogs = set()  # The ones on screen, to close them once the phone has answered.
+
+
+def mac_approval(summary, cancelled):
+    """Like windows_approval, with macOS' own dialog. Only a click on Yes is a yes."""
+    try:
+        dialog = subprocess.Popen(["/usr/bin/osascript", "-e", MAC_DIALOG, visible(summary), APPROVAL_TITLE],
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except (OSError, ValueError):
+        return False
+    mac_dialogs.add(dialog)
+    try:
+        while True:
+            try:
+                answer, _ = dialog.communicate(timeout=0.1)
+                break
+            except subprocess.TimeoutExpired:
+                if cancelled():
+                    return False
+        return dialog.returncode == 0 and answer.strip() == b"Yes" and not cancelled()
+    finally:
+        mac_dialogs.discard(dialog)
+        if dialog.poll() is None:
+            dialog.kill()
+        dialog.communicate()
+
+
+def close_mac_dialogs():
+    for dialog in list(mac_dialogs):
+        dialog.kill()
+
+
+system_approval = windows_approval if sys.platform == "win32" else mac_approval
+
+
+def prompt_visible(directory):
+    """Whether the app has its prompt on screen. On a Mac it says so in a file, with its process ID, while it does."""
+    if sys.platform == "win32":
+        return prompt_open()
+    try:
+        process = int((Path(directory) / "approval-visible.txt").read_text(encoding="ascii"))
+        if process <= 0:
+            return False
+        os.kill(process, 0)  # Only asks whether it is still running.
+        return True
+    except PermissionError:
+        return True
+    except (OSError, ValueError, OverflowError):
+        return False
+
+
 def prompt_open():
     user32 = ctypes.windll.user32
     window = user32.FindWindowW(APPROVAL_WINDOW, None)
@@ -100,11 +161,11 @@ class AppApproval:
 
     That function may have phone_answer, another one that gives the phone's yes or no once there is one."""
 
-    def __init__(self, directory, fallback=windows_approval, is_open=prompt_open):
+    def __init__(self, directory, fallback=system_approval, is_open=None):
         self.request_file = directory / "approval-request.json"
         self.answer_file = directory / "approval-answer.txt"
         self.fallback = fallback
-        self.is_open = is_open
+        self.is_open = is_open or (lambda: prompt_visible(directory))
 
     def __call__(self, summary, cancelled):
         request = ApprovalRequest.of(summary)

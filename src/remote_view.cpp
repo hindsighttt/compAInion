@@ -4,10 +4,19 @@
 #include "render_settings.hpp"
 #include "renderer.hpp"
 
+#ifdef _WIN32
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #define STBI_WRITE_NO_STDIO
@@ -35,13 +44,24 @@
 namespace waifu {
 namespace {
 
+#ifndef _WIN32
+using SOCKET = int;
+constexpr SOCKET INVALID_SOCKET = -1;
+int closesocket(SOCKET socket) { return close(socket); }
+#endif
+
 std::string environment(const char* name) {
+#ifdef _WIN32
     char* value = nullptr;
     std::size_t length = 0;
     if (_dupenv_s(&value, &length, name) || !value) return {};
     std::string result(value);
     std::free(value);
     return result;
+#else
+    const char* value = std::getenv(name);
+    return value ? value : "";
+#endif
 }
 
 // A one-shot picture from this PC's renderer, so the phone's own drawing can be compared with it pixel for pixel.
@@ -75,7 +95,7 @@ SceneCamera phoneCamera(const Avatar& avatar, const Snapshot& request) {
 bool sendAll(SOCKET socket, const void* data, std::size_t size) {
     const auto* bytes = static_cast<const char*>(data);
     while (size) {
-        const int sent = send(socket, bytes, static_cast<int>(std::min<std::size_t>(size, 1 << 20)), 0);
+        const auto sent = send(socket, bytes, static_cast<int>(std::min<std::size_t>(size, 1 << 20)), 0);
         if (sent <= 0) return false;
         bytes += sent;
         size -= static_cast<std::size_t>(sent);
@@ -151,8 +171,10 @@ struct RemoteView::Impl {
     }
 
     void run() {
+#ifdef _WIN32
         WSADATA data{};
         if (WSAStartup(MAKEWORD(2, 2), &data) != 0) return;
+#endif
         std::string inbox;
         while (!stopping) {
             const SOCKET link = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -166,9 +188,15 @@ struct RemoteView::Impl {
                 wake.wait_for(lock, std::chrono::seconds(2), [this] { return stopping.load(); });
                 continue;
             }
+#ifdef _WIN32
             const DWORD timeout = 3000;
-            setsockopt(link, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
             const BOOL noDelay = TRUE;
+#else
+            const timeval timeout{3, 0};
+            const int noDelay = 1;
+            setsockopt(link, SOL_SOCKET, SO_NOSIGPIPE, &noDelay, sizeof(noDelay)); // A closed bridge must not end the app.
+#endif
+            setsockopt(link, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
             setsockopt(link, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&noDelay), sizeof(noDelay));
             const std::string hello = "compAInion-view " + key + "\n";
             if (!sendAll(link, hello.data(), hello.size())) {
@@ -190,9 +218,9 @@ struct RemoteView::Impl {
                 FD_ZERO(&readable);
                 FD_SET(link, &readable);
                 timeval none{};
-                if (select(0, &readable, nullptr, nullptr, &none) > 0) {
+                if (select(static_cast<int>(link) + 1, &readable, nullptr, nullptr, &none) > 0) {
                     char buffer[1024];
-                    const int received = recv(link, buffer, sizeof(buffer), 0);
+                    const auto received = recv(link, buffer, sizeof(buffer), 0);
                     if (received <= 0) break;
                     inbox.append(buffer, static_cast<std::size_t>(received));
                     for (auto end = inbox.find('\n'); end != std::string::npos; end = inbox.find('\n')) {
@@ -216,7 +244,9 @@ struct RemoteView::Impl {
             watching = false;
             closesocket(link);
         }
+#ifdef _WIN32
         WSACleanup();
+#endif
     }
 };
 

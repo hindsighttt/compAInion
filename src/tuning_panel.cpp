@@ -4,14 +4,16 @@
 #include "avatar.hpp"
 #include "ui/app.hpp"
 #include "ui/capture.hpp"
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
 #include "startup_entry.hpp"
 #endif
 #include "render_settings.hpp"
 #include "render_settings_fields.hpp"
 #include "renderer.hpp"
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
 #include "desktop_overlay.hpp"
+#endif
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -25,6 +27,7 @@
 #include <glad/gl.h>
 #include <GLFW/glfw3.h>
 #include <imgui.h>
+#include <imgui_internal.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl3.h>
 #include <glm/gtc/type_ptr.hpp>
@@ -73,12 +76,18 @@ TuningPanel::TuningPanel(GLFWwindow* window, const std::filesystem::path& config
     }
     auto& io = ImGui::GetIO();
     io.IniFilename = nullptr; // Every layer is placed anew each frame.
+#ifdef __APPLE__
+    // Studio's shortcuts use Ctrl, as on Windows. ImGui would swap it with Cmd here. beforeFrame in ui/kit.cpp lets Cmd do the same.
+    io.ConfigMacOSXBehaviors = false;
+    ImGui::GetCurrentContext()->ConfigNavWindowingKeyNext = ImGuiMod_Ctrl | ImGuiKey_Tab;
+    ImGui::GetCurrentContext()->ConfigNavWindowingKeyPrev = ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Tab;
+#endif
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     ui::setup();
     ui::applyTheme(ui::themePreset(0));
     loadTheme();
     loadViewOptions();
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     // Keeps the sign-in entry pointing at this executable, and moves one saved under the old project name.
     // Tests leave it alone.
     startWithWindows_ = startupRegistered(!configDirectory.empty() && !studio::capturing());
@@ -218,7 +227,7 @@ bool TuningPanel::recordShortcut(int id, const char* label, Shortcut& binding, s
     if (std::ranges::any_of(conflicts, [&](Shortcut other) { return sameShortcut(chord, other); })) {
         status_ = "That shortcut is already in use.";
     } else if (frame_.voice && &binding == &frame_.voice->dictationShortcut && !validDictationShortcut(chord)) {
-        status_ = chord == pasteShortcut ? "Ctrl+V is used to paste your words. Choose another shortcut."
+        status_ = chord == pasteShortcut ? studio::forSystem("Ctrl+V is used to paste your words. Choose another shortcut.", "Ctrl+V can't be used for this. Choose another shortcut.")
                                          : "Use a function key, a single Ctrl, Shift or Alt, or a combination with Ctrl or Alt.";
     } else if (!validShortcut(chord, optional)) {
         status_ = "That key can't be used as a shortcut.";
@@ -243,7 +252,7 @@ std::vector<Shortcut> TuningPanel::voiceConflicts(int which) const {
     }
     if (which != 2) conflicts.push_back(voice->systemAudioShortcut);
     if (which != 3) conflicts.push_back(voice->dictationShortcut);
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     conflicts.push_back(desktopPresentation_.peek);
     conflicts.push_back(desktopPresentation_.openStudio);
 #endif
@@ -251,7 +260,7 @@ std::vector<Shortcut> TuningPanel::voiceConflicts(int which) const {
 }
 
 void TuningPanel::beginFrame() {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     cornerPreviewRequest_.reset();
 #endif
     shortcutEditorDrawn_ = false;
@@ -260,7 +269,15 @@ void TuningPanel::beginFrame() {
         capturedKey_ = GLFW_KEY_UNKNOWN;
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplGlfw_NewFrame();
+#ifdef __APPLE__
+    // The backend says 1 on macOS. Studio counts in pixels, so its scale is how many make a point.
+    int points{}, pixels{}, ignored{};
+    glfwGetWindowSize(window_, &points, &ignored);
+    glfwGetFramebufferSize(window_, &pixels, &ignored);
+    const float scale = points > 0 ? static_cast<float>(pixels) / static_cast<float>(points) : 0.0f;
+#else
     const float scale = ImGui_ImplGlfw_GetContentScaleForWindow(window_);
+#endif
     if (scale > 0.0f && scale != uiScale_) {
         uiScale_ = scale;
         ui::setScale(studio::forcedScale > 0 ? studio::forcedScale : scale);
@@ -307,7 +324,7 @@ bool TuningPanel::captureShortcutKey(int key, int action, int modifiers) {
     return action != GLFW_RELEASE;
 }
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
 void TuningPanel::setDesktopSettingsFile(std::filesystem::path path) {
     desktopSettingsFile_ = std::move(path);
     desktopDefaults_ = DesktopPresentation::load(desktopSettingsFile_);

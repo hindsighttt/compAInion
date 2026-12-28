@@ -10,10 +10,14 @@
 #include "microphone_meter.hpp"
 #include "startup_entry.hpp"
 
+#ifdef _WIN32
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <commdlg.h>
+#else
+#include "mac/system.hpp"
+#endif
 
 #include <GLFW/glfw3.h>
 #include <glad/gl.h>
@@ -435,7 +439,7 @@ void connect(Page& p) {
     } else if (!connected && std::exchange(s.connected, false)) s.cue = FirstStartUi::Cue{FirstStartUi::Pose::Sleep, 0.8f};
     if (connected) {
         account.refresh();
-        p.heading("You're connected", "This PC stays signed in until you disconnect it, here or on the website.");
+        p.heading("You're connected", forSystem("This PC stays signed in until you disconnect it, here or on the website.", "This Mac stays signed in until you disconnect it, here or on the website."));
         Rows rows(p);
         const float width = ui::buttonWidth("Sign out");
         std::string plan = status.plan ? status.plan->id + " plan" : status.problem == Problem::Offline ? "Can't reach the server right now" : "Looking up your plan";
@@ -459,7 +463,7 @@ void connect(Page& p) {
         return;
     }
     if (status.stage == Stage::Waiting) {
-        p.heading("Over to your browser", "Sign in there, check that it shows this code, and approve this PC.");
+        p.heading("Over to your browser", forSystem("Sign in there, check that it shows this code, and approve this PC.", "Sign in there, check that it shows this code, and approve this Mac."));
         ui::codeBoxes(p.list, p.x, p.y, status.code);
         p.y += 56 + 16;
         spinner(p.list, p.x + 12, p.y + 9.75f, 16, theme.dim);
@@ -478,9 +482,9 @@ void connect(Page& p) {
     if (status.problem == Problem::Offline) p.problem("Can't reach the server", "Check your internet connection, then try again.");
     if (status.problem == Problem::Busy) p.problem("Too many tries", "Too many codes were asked for. Wait ten minutes, then try again.");
     if (status.problem == Problem::Expired) p.problem("The code ran out", "Codes work for ten minutes. Get a new one and approve it in your browser.");
-    if (status.problem == Problem::Removed) p.problem("This PC was signed out", "Someone signed it out on the website. Connect it again if that was a mistake.");
+    if (status.problem == Problem::Removed) p.problem(forSystem("This PC was signed out", "This Mac was signed out"), "Someone signed it out on the website. Connect it again if that was a mistake.");
     if (status.problem == Problem::NotSaved) p.problem("The sign-in couldn't be saved", "compAInion can't write to its own folder. Check that the disk isn't full, then try again.");
-    if (status.problem == Problem::StillListed) p.problem("The website couldn't be told", "You're signed out here. If this PC is still in the list on the website, sign it out there too.");
+    if (status.problem == Problem::StillListed) p.problem("The website couldn't be told", forSystem("You're signed out here. If this PC is still in the list on the website, sign it out there too.", "You're signed out here. If this Mac is still in the list on the website, sign it out there too."));
     p.beginFooter();
     if (p.main(status.problem == Problem::Offline ? "Try again" : status.problem == Problem::Expired ? "Get a new code" : "Open browser", status.stage == Stage::SignedOut)) account.connect();
 }
@@ -496,7 +500,7 @@ void you(Page& p) {
 
 void parts(Page& p) {
     struct Part { const char *name, *need; };
-    static constexpr std::array<Part, 4> all{{{"Graphics", "OpenGL 3.3"}, {"Python", "3.10 or newer"}, {"Voice packages", "Installed by Setup.cmd"}, {"Node.js", "20 or newer"}}};
+    static constexpr std::array<Part, 4> all{{{"Graphics", "OpenGL 3.3"}, {"Python", "3.10 or newer"}, {"Voice packages", forSystem("Installed by Setup.cmd", "Installed by Setup.command")}, {"Node.js", "20 or newer"}}};
     if (!s.parts) startParts();
     // One at a time, but never before the answer is there.
     using Part_ = PartsCheck::State;
@@ -541,12 +545,18 @@ void parts(Page& p) {
     if (done && !fine) {
         p.y += 12;
         if (s.packagesBlocked || s.parts->python.blocked || s.parts->node.blocked)
-            p.problem("Windows blocked some of her files", "Most likely with Smart App Control. Windows Security shows which ones. Installing again doesn't change that.");
+            p.problem(forSystem("Windows blocked some of her files", "macOS blocked some of her files"), forSystem("Most likely with Smart App Control. Windows Security shows which ones. Installing again doesn't change that.", "System Settings, Privacy & Security shows which ones and can allow them. Installing again doesn't change that."));
         else if (s.installed) p.problem("Some of the app's files are missing", "Run the compAInion installer again and choose Repair, then check again.");
-        else if (!s.partOk[1]) p.problem("Python is missing", "She listens with it. Install version 3.10 or newer from python.org, then run Setup.cmd in the compAInion folder.", "Open python.org", [] { openWithWindows(L"https://www.python.org/downloads/windows/"); });
+        else if (!s.partOk[1]) p.problem("Python is missing", forSystem("She listens with it. Install version 3.10 or newer from python.org, then run Setup.cmd in the compAInion folder.", "She listens with it. Install version 3.10 or newer from python.org, then run Setup.command in the compAInion folder."), "Open python.org", [] { openWithWindows(
+#ifdef __APPLE__
+            L"https://www.python.org/downloads/macos/"
+#else
+            L"https://www.python.org/downloads/windows/"
+#endif
+            ); });
         else if (!s.partOk[3]) p.problem("Node.js is missing", "Her replies run on it. Install version 20 or newer from nodejs.org, then check again.", "Open nodejs.org", [] { openWithWindows(L"https://nodejs.org/en/download"); });
-        else if (!s.partOk[2]) p.problem("The voice packages are missing", "Run Setup.cmd in the compAInion folder. It can take a few minutes. Then check again.", "Open the folder", folder);
-        else p.problem("The Release build is missing", "Her voice runs from build\\Release. Build compAInion with --config Release, then check again.");
+        else if (!s.partOk[2]) p.problem("The voice packages are missing", forSystem("Run Setup.cmd in the compAInion folder. It can take a few minutes. Then check again.", "Run Setup.command in the compAInion folder. It can take a few minutes. Then check again."), "Open the folder", folder);
+        else p.problem("The Release build is missing", forSystem("Her voice runs from build\\Release. Build compAInion with --config Release, then check again.", "Her voice runs from build/Release. Build compAInion there, then check again."));
     }
     p.beginFooter();
     if (done && !fine) {
@@ -628,7 +638,7 @@ void keyField(Page& p, std::size_t i, std::string_view purpose, float width, flo
     if (!note.empty()) p.y += 6 + ui::paragraph(p.list, x + 4, p.y + 6, width - 8, note, ui::regular13, bad ? ui::dangerText : theme.dim);
 }
 void keysStep(Page& p) {
-    p.heading("Give her a voice", "Two services do the work, and each bills you directly. Your keys are saved on this PC only.");
+    p.heading("Give her a voice", forSystem("Two services do the work, and each bills you directly. Your keys are saved on this PC only.", "Two services do the work, and each bills you directly. Your keys are saved on this Mac only."));
     keyField(p, 0, "writes her replies", full, p.x);
     p.y += 16;
     keyField(p, 1, "speaks them", full, p.x);
@@ -662,6 +672,9 @@ void take(const fs::path& file) {
 }
 void choose() {
     if (studio::capturing()) return;
+#ifdef __APPLE__
+    if (const auto file = waifu::mac::chooseFile("Choose her model", {"glb", "gltf", "vrm"})) take(*file);
+#else
     wchar_t file[4096]{};
     OPENFILENAMEW dialog{};
     dialog.lStructSize = sizeof(dialog);
@@ -672,6 +685,7 @@ void choose() {
     dialog.lpstrTitle = L"Choose her model";
     dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER | OFN_HIDEREADONLY;
     if (GetOpenFileNameW(&dialog)) take(file);
+#endif
 }
 void who(Page& p) {
     p.heading("Who is she?", "A name and a few lines are enough. She fills in the rest.");
@@ -799,7 +813,7 @@ struct FirstStartSteps {
     static void ears(Page& p) {
         TuningPanel& t = p.t;
         VoiceControls* v = voice(t);
-        p.heading("Let her hear you", "Your voice is turned into text here, on this PC.");
+        p.heading("Let her hear you", forSystem("Your voice is turned into text here, on this PC.", "Your voice is turned into text here, on this Mac."));
         if (!v) return;
         const bool always = v->talkMode == 0;
         const std::string chord = talkKey(t), here = chord.substr(0, chord.find(" / ")); // The default has another one for Live.
@@ -810,7 +824,7 @@ struct FirstStartSteps {
                 tell("ears 0");
                 tell("ears 1");
             };
-            if (s.blocked == "privacy") p.problem("Windows is blocking the microphone", "In Windows, open Settings, Privacy & security, Microphone, and turn on “Let desktop apps access your microphone”.", "Check again", again);
+            if (s.blocked == "privacy") p.problem(forSystem("Windows is blocking the microphone", "macOS is blocking the microphone"), forSystem("In Windows, open Settings, Privacy & security, Microphone, and turn on “Let desktop apps access your microphone”.", "Open System Settings, Privacy & Security, Microphone, and turn on compAInion, or the terminal you started it from."), "Check again", again);
             else p.problem("The microphone didn't open", "It may be unplugged or used by another app. Plug it in or choose another one below, then check again.", "Check again", again);
         } else {
             const Rect box{p.x, p.y, full, 12 + 84 + 4 + 20 + 14};
@@ -925,7 +939,7 @@ struct FirstStartSteps {
 
     static int look(TuningPanel& t) { return desktop(t).card.enabled ? 2 : desktop(t).cornerPeek ? 1 : 0; }
     static void home(Page& p) {
-        static constexpr const char* notes[]{"She stands on your taskbar.", "Her portrait sits in a corner, with no window around it.", "A small framed window you can drag anywhere."};
+        static constexpr const char* notes[]{forSystem("She stands on your taskbar.", "She stands on your Dock."), "Her portrait sits in a corner, with no window around it.", "A small framed window you can drag anywhere."};
         auto& d = desktop(p.t);
         int now = look(p.t);
         p.heading("Where should she live?", notes[now]);
@@ -951,7 +965,7 @@ struct FirstStartSteps {
             }
         }
         p.y = ui::endFold(fold, p.y);
-        rows.toggle("Start with Windows", "She's there when you sign in", s.startup);
+        rows.toggle(forSystem("Start with Windows", "Start with your Mac"), "She's there when you sign in", s.startup);
         rows.end();
         p.beginFooter();
         if (p.main("Continue")) next(p.t);

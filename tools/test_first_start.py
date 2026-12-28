@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import re
+import sys
 from tempfile import TemporaryDirectory
 from threading import Event
 import unittest
@@ -61,6 +62,7 @@ class FirstStart(unittest.TestCase):
             first_start.Helper(self.voice, self.voice).blocked()
         self.assertEqual(out.getvalue(), "blocked\tprivacy\n")
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows only")
     def test_tells_a_blocked_library_from_a_missing_one(self):
         reason = ctypes.FormatError(4551).strip()
         for error in (ImportError(f"DLL load failed while importing _sherpa_onnx: {reason}"), OSError(22, "x", "a.dll", 4551),

@@ -125,6 +125,7 @@ public:
         int width;
         int height;
         void* pixels;
+        float pixelScale = 1.0f; // How many of these pixels one in the settings is.
     };
     struct CornerLayout {
         int workWidth;

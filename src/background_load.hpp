@@ -20,6 +20,9 @@ public:
     // Without a second context, work simply runs first.
     void run(const std::function<void()>& work, const std::function<void()>& draw);
 
+    // Puts what was just drawn on the window, whichever context drew it.
+    static void present(GLFWwindow* window);
+
 private:
     GLFWwindow* window_;
     GLFWwindow* spare_ = nullptr;

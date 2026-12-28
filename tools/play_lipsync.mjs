@@ -46,6 +46,13 @@ async function readSystemPrompt(path, limit = promptByteLimit) {
     }
 }
 
+const defaultOutput = process.platform === "darwin" ? "the sound output in System Settings" : "the Windows default output device";
+
+// The instructions are written for Windows, where most copies run.
+function forThisComputer(prompt) {
+    return process.platform === "darwin" ? prompt.replace("the user's own Windows computer", "the user's own Mac") : prompt;
+}
+
 function systemPromptReader(path, fallback = packagedPrompt, limit = promptByteLimit) {
     let current;
     let lastError;
@@ -368,7 +375,7 @@ async function main() {
     const fishRequest = new AbortController();
     const speechFlag = fishTest || chat ? "--speech-stream-44100" : "--speech-stream";
     if (chat) viewerEnvironment.WAIFU_SYSTEM_PROMPT_FILE = promptFile || fileURLToPath(packagedPrompt);
-    const viewer = spawn(viewerExecutable || fileURLToPath(new URL("./compAInion.exe", import.meta.url)),
+    const viewer = spawn(viewerExecutable || fileURLToPath(new URL(process.platform === "win32" ? "./compAInion.exe" : "./compAInion", import.meta.url)),
         [speechFlag, ...viewerArgs], { stdio: ["pipe", chat ? "pipe" : "inherit", "inherit"], env: viewerEnvironment });
     const viewerClosed = once(viewer, "close");
     let decoder;
@@ -378,6 +385,11 @@ async function main() {
         fishRequest.abort();
         decoder?.kill();
         if (input === "--pcm" || chat) process.stdin.destroy();
+    });
+    // Ended from outside, such as by a voice session that waited long enough. Studio must not be left behind.
+    if (process.platform !== "win32") process.once("SIGTERM", () => {
+        viewer.kill();
+        process.exit(143);
     });
     viewer.stdin.on("error", error => {
         if (!["EPIPE", "EOF", "ERR_STREAM_DESTROYED"].includes(error.code)) console.error(error.message);
@@ -638,7 +650,7 @@ const clipboardTool = {
     type: "function",
     function: {
         name: "read_clipboard",
-        description: "Read what the user copied: text, an image (described for you), or files copied in Explorer.",
+        description: "Read what the user copied: text, an image (described for you), or files copied in " + (process.platform === "darwin" ? "Finder." : "Explorer."),
         parameters: {
             type: "object",
             properties: {
@@ -882,7 +894,7 @@ async function runChat(viewer, viewerClosed, fishKey, deepseekKey, signal, readP
                 try {
                     await once(viewer.stdin, "drain", { signal: AbortSignal.any([signal, playbackDeadline]) });
                 } catch (error) {
-                    if (playbackDeadline.aborted) throw new Error("Audio playback stalled. Check the Windows default output device.");
+                    if (playbackDeadline.aborted) throw new Error("Audio playback stalled. Check " + defaultOutput + ".");
                     throw error;
                 }
             }
@@ -944,7 +956,7 @@ async function runChat(viewer, viewerClosed, fishKey, deepseekKey, signal, readP
             await Promise.race([
                 drained,
                 delay(8000, undefined, { signal: AbortSignal.any([signal, timer.signal]), ref: false }).then(() => {
-                    throw new Error("Audio playback did not finish. Check the Windows default output device.");
+                    throw new Error("Audio playback did not finish. Check " + defaultOutput + ".");
                 }),
             ]);
         } finally {
@@ -1026,7 +1038,7 @@ async function runChat(viewer, viewerClosed, fishKey, deepseekKey, signal, readP
                     }
                     if (runId) reportedRuns.add(runId);
                 }
-                const operating = parseOperatingPrompt(await readOperatingPrompt());
+                const operating = parseOperatingPrompt(forThisComputer(await readOperatingPrompt()));
                 // A due scheduled task: she does it with tools (no one is waiting), then speaks the summary.
                 const scheduled = !agentReport && command?.scheduledTask && typeof command.scheduledTask === "object"
                     && typeof command.scheduledTask.prompt === "string" && command.scheduledTask.prompt.trim()

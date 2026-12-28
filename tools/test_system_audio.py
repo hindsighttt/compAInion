@@ -48,6 +48,63 @@ class SystemAudioTest(unittest.TestCase):
         peak_freq = freqs[int(np.argmax(spectrum))]
         self.assertAlmostEqual(peak_freq, 440.0, delta=2.0)
 
+    def capture_on_macos(self, permissions, blocks=3):
+        """Runs the macOS capture with a made-up tap. Returns what arrived and how many taps were opened."""
+        from threading import Event
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import system_audio
+
+        taps, heard, enough = [], [], Event()
+        left = iter(permissions)
+        last = permissions[-1]
+
+        class FakeTap:
+            format = SimpleNamespace(mSampleRate=48000.0, mChannelsPerFrame=2, mBytesPerFrame=8, mBitsPerChannel=32)
+
+            def __init__(self, receive):
+                self.receive, self.closed = receive, False
+                taps.append(self)
+
+            def start(self):
+                if len(taps) == len(set(permissions)):  # Sound only comes once it is allowed.
+                    for _ in range(blocks):
+                        self.receive(np.full(512 * 3 * 2, 0.25, dtype="<f4").tobytes())
+
+            def close(self):
+                self.closed = True
+
+        def callback(block, frames, _time, _status):
+            heard.append((block.copy(), frames))
+            if len(heard) == blocks:
+                enough.set()
+
+        with patch.object(system_audio, "_Tap", FakeTap), patch.object(system_audio.sys, "platform", "darwin"), \
+             patch.object(system_audio, "_audio_capture_permission", lambda: next(left, last)):
+            with system_audio.SystemAudioStream(callback=callback):
+                self.assertTrue(enough.wait(5))
+        self.assertTrue(all(tap.closed for tap in taps))
+        return heard, len(taps)
+
+    def test_macos_delivers_blocks(self):
+        heard, taps = self.capture_on_macos([0])
+        self.assertEqual(taps, 1)
+        for block, frames in heard:
+            self.assertEqual((block.shape, frames), ((512, 1), 512))
+            np.testing.assert_allclose(block, 0.25)
+
+    def test_macos_opens_the_tap_again_once_allowed(self):
+        self.assertEqual(self.capture_on_macos([2, 0])[1], 2)
+
+    def test_macos_refused(self):
+        from unittest.mock import patch
+        import system_audio
+
+        with patch.object(system_audio.sys, "platform", "darwin"), \
+             patch.object(system_audio, "_audio_capture_permission", lambda: 1), \
+             self.assertRaisesRegex(RuntimeError, "System Settings"):
+            system_audio.SystemAudioStream().__enter__()
+
     def test_listen_switches_to_system_audio_and_transcribes(self):
         from types import SimpleNamespace
         from unittest.mock import patch

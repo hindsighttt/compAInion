@@ -272,7 +272,7 @@ CharacterProfile portable(CharacterProfile profile) {
         profile.voice = voice;
     }
     profile.rendering.vsync = RenderSettings{}.vsync;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     if (profile.cornerPeek) {
         const CornerPeekSettings standard;
         profile.cornerPeek->peek = standard.peek;
@@ -314,7 +314,7 @@ void exportCharacter(const CharacterLibrary& library, std::string_view id, const
     settings.imbue(std::locale::classic());
     writeProfile(settings, profile);
     std::string card;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     if (profile.cornerPeek) {
         const Temporary file(fs::temp_directory_path(), ".cfg");
         profile.cornerPeek->save(file.path);
@@ -368,7 +368,7 @@ CharacterFile readCharacterFile(const fs::path& file) {
     character.personality = *personality;
     validatePersonality(character.personality);
     if (const auto card = zip.text("corner-peek.cfg", textLimit)) {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
         const Temporary copy(fs::temp_directory_path(), ".cfg");
         replaceFile(copy.path, "Could not read her desktop look.", [&](std::ostream& out) { out << *card; }, std::ios::binary);
         character.profile.cornerPeek = CornerPeekSettings::load(copy.path);

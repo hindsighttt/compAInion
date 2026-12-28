@@ -3,7 +3,8 @@
 compAInion is a real-time desktop companion. A toon-shaded 3D character renders in C++ and OpenGL. She listens through local speech-to-text, answers with DeepSeek, speaks with a Fish Audio voice and lip sync, and can act on your computer with your approval. You talk to her and change how she looks in **Studio**. **Live** puts her on your desktop as a transparent overlay.
 
 - [Install from a release](#install-from-a-release)
-- [Build and run](#build-and-run-on-windows)
+- [Build and run on Windows](#build-and-run-on-windows)
+- [Build and run on macOS](#build-and-run-on-macos)
 - [API keys](#api-keys)
 - [Troubleshooting](#troubleshooting)
 - [Studio](#studio)
@@ -89,9 +90,45 @@ Open a model with the Studio lighting preset:
 
 Use **Launch compAInion.cmd** to choose a character before opening Studio. With a single-config generator such as Ninja, set `-DCMAKE_BUILD_TYPE=Release` and look for the executable directly in `build`. Studio reopens the last character, or shows the bundled Cesium Man sample when there is none. Drop a `.glb` or `.gltf` file onto the window to load a different model.
 
+## Build and run on macOS
+
+There is no installer for the Mac yet, so it runs from a source checkout. You need:
+- Apple's command line tools: `xcode-select --install`.
+- CMake 3.24+, Python 3.10+ and Node.js 20+. With [Homebrew](https://brew.sh): `brew install cmake python node`.
+- FFmpeg (`brew install ffmpeg`), only for voice notes from the phone app and for lip-syncing a file.
+
+Double-click **Setup.command** once. It checks the list above and says what is missing, installs local speech-to-text (about 650 MB), builds the app, asks for your API keys and offers a desktop shortcut. It is safe to run again, for example after updating with Git. If macOS won't open it from Finder, run it in Terminal:
+
+```bash
+./Setup.command
+```
+
+Then open `build/Release/compAInion.app`, or use **Launch compAInion.command** to choose a character first. The commands for Windows above work the same, as `./build/Release/compAInion --viewer-only` and so on. Run the tests with `build/stt-venv/bin/python tools/run_tests.py`; what only exists on Windows is listed as skipped.
+
+### Permissions
+
+macOS asks for these, or you turn them on under **System Settings → Privacy & Security**. Restart compAInion after changing one.
+
+| Permission | What needs it | Without it |
+| --- | --- | --- |
+| Microphone | Talking to her, and dictation | She hears silence |
+| Accessibility | Typing dictated words into other apps, learning from your corrections, and clicking and typing for you | Dictated words are copied, and you press **Cmd+V** |
+| Screen & System Audio Recording | Looking at your screen, listening to computer audio, and lowering other apps' volume | Those features don't work |
+
+### Differences from Windows
+
+- **Cmd+V** pastes, and the tray icon is in the menu bar.
+- Your characters and settings are in `~/Library/Application Support/WaifuAI`. Paths such as `build\voice-chat` below are `build/voice-chat` here.
+- **Cmd+W** closes the window that asks for approval, which counts as No. The Dock icon bounces where the taskbar button would flash.
+- Lowering other apps' volume needs macOS 14.2 or newer.
+- Computer audio leaves out compAInion's own sound.
+- Speech recognition always runs on the processor, also with **Use graphics card**.
+- Dictated words are never typed into password fields. They are copied instead.
+- There is no installer and there are no automatic updates. Update with Git, then run **Setup.command** again.
+
 ## API keys
 
-Voice chat uses two services: DeepSeek for replies and Fish Audio for her voice. Get keys at [platform.deepseek.com](https://platform.deepseek.com/api_keys) and [fish.audio](https://fish.audio/app/api-keys/). Keys are never stored in the repository. **Setup.cmd** asks for them and saves them for you, or you can provide them yourself in any of three ways.
+Voice chat uses two services: DeepSeek for replies and Fish Audio for her voice. Get keys at [platform.deepseek.com](https://platform.deepseek.com/api_keys) and [fish.audio](https://fish.audio/app/api-keys/). Keys are never stored in the repository. **Setup.cmd** (**Setup.command** on a Mac) asks for them and saves them for you, or you can provide them yourself in any of three ways.
 
 1. **Environment variables:** set `DEEPSEEK_API_KEY` and `FISH_API_KEY`.
 2. **Settings → API keys** in Studio. Restart compAInion after changing the DeepSeek or Fish Audio key.
@@ -109,7 +146,7 @@ Git ignores `build/` and every `*.key`, `.env`, `*secret*` and `*token*` file, s
 
 | Problem | Fix |
 | --- | --- |
-| "Voice chat isn't set up yet" | Run **Setup.cmd** in the compAInion folder |
+| "Voice chat isn't set up yet" | Run **Setup.cmd** (**Setup.command** on a Mac) in the compAInion folder |
 | "The voice session stopped with an error" | The dialog shows the end of `build\voice-chat\session.log`, which holds the voice session's full output. Missing keys, a missing Node.js, or no microphone are the usual causes |
 | She doesn't answer | Watch the status under her name in **Talk**: it should go Recording → Transcribing → Waiting for DeepSeek → Speaking. If it returns to waiting right after transcribing, check `session.log` for an error from DeepSeek or Fish Audio, such as a wrong key or no credit |
 | Studio opens but she can't talk | Your DeepSeek or Fish Audio key is missing. Add both under **Settings → API keys**, then start compAInion again |

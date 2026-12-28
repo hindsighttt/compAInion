@@ -1,6 +1,10 @@
 #include "desktop_overlay.hpp"
 #include "overlay_drawing.hpp"
 
+#ifdef __APPLE__
+#include "mac/overlay_keys.hpp"
+#include "mac/overlay_tray.hpp"
+#else
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <timeapi.h>
@@ -11,6 +15,7 @@
 #define GLFW_NATIVE_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 #include <GLFW/glfw3native.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -21,18 +26,43 @@
 namespace waifu {
 namespace {
 
+#ifdef _WIN32
 constexpr wchar_t windowClass[] = L"WaifuAI.DesktopOverlay";
 constexpr UINT trayMessage = WM_APP + 1;
+#endif
 constexpr int peekHotkeyId = 1;
 constexpr int dictationHotkeyId = 2;
+#ifdef _WIN32
 constexpr int altMaskKey = 0xE8; // A virtual key Windows leaves unassigned.
 constexpr UINT_PTR menuTimerId = 1;
 // Her window takes the mouse only on her visible pixels: per-pixel alpha hit testing passes clicks
 // on the transparent area through to whatever is underneath. It never takes keyboard focus.
 constexpr DWORD avatarStyles = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
+#endif
 constexpr float minimumScale = 0.35f;
 constexpr float maximumScale = 2.5f;
 
+// A length in the settings, in screen pixels.
+LONG px(LONG length) {
+#ifdef __APPLE__
+    return std::lround(static_cast<float>(length) * pixelScale());
+#else
+    return length;
+#endif
+}
+
+#ifdef __APPLE__
+// A key is the same place on the keyboard in every layout, so there is only one.
+using HKL = const void*;
+HKL foregroundKeyboardLayout() { return &minimumScale; }
+
+const wchar_t* const IDC_SIZENWSE = L"\\";
+const wchar_t* const IDC_SIZENESW = L"/";
+const wchar_t* const IDC_SIZEWE = L"-";
+const wchar_t* const IDC_SIZENS = L"|";
+
+void UnregisterHotKey(const HWND&, int id) { mac::releaseShortcut(id); }
+#else
 bool down(int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; }
 
 HKL foregroundKeyboardLayout() {
@@ -71,23 +101,30 @@ bool registerShortcut(HWND window, int id, Shortcut shortcut, HKL layout) {
     return RegisterHotKey(window, id, flags, static_cast<UINT>(vk)) != FALSE;
 }
 
+#endif
+
+#ifdef _WIN32
 std::wstring wideShortcutName(Shortcut shortcut) { return wide(shortcutName(shortcut)); }
 
-DesktopOverlay::CornerLayout cornerLayout(const RECT& work, const DesktopPresentation& presentation) {
-    constexpr int inset = 10;
-    const int width = work.right - work.left;
-    const int height = work.bottom - work.top;
+#endif
+
+// In the pixels of the work area. pixels is how many of them one in the settings is.
+DesktopOverlay::CornerLayout cornerLayout(const RECT& work, const DesktopPresentation& presentation, float pixels = 1.0f) {
+    const auto scaled = [pixels](int length) { return static_cast<int>(static_cast<float>(length) * pixels); };
+    const int inset = scaled(10);
+    const int width = static_cast<int>(work.right - work.left);
+    const int height = static_cast<int>(work.bottom - work.top);
     if (presentation.card.enabled) {
         // The card has no headroom: its surface is the card plus room for the shadow, parked in the chosen corner.
-        constexpr int cardInset = 12;
-        const int size = std::max(1, std::min(presentation.card.size + 2 * cardMarginPixels(presentation.card),
+        const int cardInset = scaled(12);
+        const int size = std::max(1, std::min(scaled(presentation.card.size + 2 * cardMarginPixels(presentation.card)),
                                               std::min(width, height) - 2 * cardInset));
         return {width, height,
                 presentation.corner % 2 == 1 ? width - size - cardInset : cardInset,
                 presentation.corner >= 2 ? height - size - cardInset : cardInset, size, 0};
     }
-    const int headroom = std::min(thoughtHeadroom(presentation.thoughtBubble), std::max(0, height - inset * 2 - 1));
-    const int size = std::max(1, std::min({presentation.size, width - inset * 2, height - inset * 2 - headroom}));
+    const int headroom = std::min(scaled(thoughtHeadroom(presentation.thoughtBubble)), std::max(0, height - inset * 2 - 1));
+    const int size = std::max(1, std::min({scaled(presentation.size), width - inset * 2, height - inset * 2 - headroom}));
     return {width, height,
             presentation.corner % 2 == 1 ? width - size - inset : inset,
             presentation.corner >= 2 ? height - size - inset : inset + headroom, size, headroom};
@@ -102,6 +139,9 @@ struct DesktopOverlay::Impl {
     POINT position{};
     int portraitSize{};
     bool openStudioDown{};
+#ifdef __APPLE__
+    std::optional<mac::TrayIcon> tray;
+#endif
     bool trayShown{}; // showTray was called. Explorer may still be without the icon until it restarts.
     Shortcut tooltipShortcut;
     bool dictationAvailable{};
@@ -141,16 +181,22 @@ struct DesktopOverlay::Impl {
         if (now - lastRaise < 1000) return;
         lastRaise = now;
         if (fullscreenAppInFront()) return;
+#ifdef __APPLE__
+        window.overlay->raise();
+#else
         SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING);
+#endif
     }
 
     bool fullscreenAppInFront() const {
         const auto front = GetForegroundWindow();
         if (!front || front == window) return false;
+#ifdef _WIN32
         wchar_t name[32]{};
         GetClassNameW(front, name, 32);
         if (!lstrcmpW(name, L"Progman") || !lstrcmpW(name, L"WorkerW")) return false; // The desktop itself.
+#endif
         MONITORINFO info{};
         info.cbSize = sizeof(info);
         if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &info)) return false;
@@ -160,17 +206,57 @@ struct DesktopOverlay::Impl {
                bounds.right >= info.rcMonitor.right && bounds.bottom >= info.rcMonitor.bottom;
     }
     Action action = Action::None;
+#ifdef _WIN32
     UINT taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+#endif
 
     ~Impl() {
         close();
+#ifdef _WIN32
         if (trayShown) {
             auto icon = trayIcon();
             Shell_NotifyIconW(NIM_DELETE, &icon);
         }
+#endif
         if (window) DestroyWindow(window);
     }
 
+#ifdef __APPLE__
+    void createWindow() {
+        if (window) return;
+        // Not over full-screen apps, which have a space of their own. Clicks on her transparent pixels go through.
+        window.overlay = new mac::OverlayWindow("compAInion Live", [this](const mac::OverlayMouse& mouse) {
+            return active && !presentation.cornerPeek && handleMouse(windowsMessage(mouse), wheelParameter(mouse.notches));
+        }, false);
+    }
+
+    void updateTray() {
+        if (!tray) {
+            tray.emplace([this](mac::TrayIcon::Choice choice) {
+                action = choice == mac::TrayIcon::Choice::OpenStudio ? Action::OpenStudio
+                       : choice == mac::TrayIcon::Choice::Exit ? Action::Exit : Action::CopyDictation;
+            });
+            tray->whileMenuOpen([this] { if (menuWork) menuWork(); });
+            tray->setDictationAvailable(dictationAvailable);
+            mac::stayAwake(); // Her shortcuts and voice go on while nothing of the app can be seen.
+        }
+        tray->setShortcut(shortcutName(presentation.openStudio));
+        tooltipShortcut = presentation.openStudio;
+    }
+
+    bool registerShortcut(const HWND&, int id, Shortcut shortcut, HKL) {
+        return mac::reserveShortcut(id, shortcut, [this] {
+            if (active && peekHotkeyRegistered) peekToggled = !peekToggled;
+        });
+    }
+
+    void SetCursor(const wchar_t* shape) {
+        window.overlay->setCursor(shape == IDC_SIZENWSE ? mac::OverlayCursor::ResizeFalling
+                                  : shape == IDC_SIZENESW ? mac::OverlayCursor::ResizeRising
+                                  : shape == IDC_SIZEWE ? mac::OverlayCursor::ResizeHorizontal
+                                                        : mac::OverlayCursor::ResizeVertical);
+    }
+#else
     void createWindow() {
         if (window) return;
         const auto instance = GetModuleHandleW(nullptr);
@@ -196,6 +282,8 @@ struct DesktopOverlay::Impl {
         return icon;
     }
 
+#endif
+
     void showTray(const DesktopPresentation& options) {
         createWindow();
         presentation.openStudio = options.openStudio;
@@ -204,6 +292,7 @@ struct DesktopOverlay::Impl {
         updateTray();
     }
 
+#ifdef _WIN32
     // Adds the icon, or changes the one that is already there.
     void updateTray() {
         auto icon = trayIcon();
@@ -222,6 +311,8 @@ struct DesktopOverlay::Impl {
             Shell_NotifyIconW(NIM_SETVERSION, &icon);
         }
     }
+
+#endif
 
     void unregisterPeekHotkey() {
         if (peekHotkeyRegistered) UnregisterHotKey(window, peekHotkeyId);
@@ -262,9 +353,13 @@ struct DesktopOverlay::Impl {
             scale = 1.0f;
         }
         peekVisibility = 0.0f;
+#ifdef __APPLE__
+        window.overlay->setMouseThrough(presentation.cornerPeek);
+#else
         const auto styles = GetWindowLongPtrW(window, GWL_EXSTYLE);
         SetWindowLongPtrW(window, GWL_EXSTYLE, presentation.cornerPeek ? styles | WS_EX_TRANSPARENT
                                                                       : styles & ~WS_EX_TRANSPARENT);
+#endif
         if (IsWindowVisible(glfwGetWin32Window(studio))) {
             monitor = MonitorFromWindow(glfwGetWin32Window(studio), MONITOR_DEFAULTTONEAREST);
         } else {
@@ -277,7 +372,9 @@ struct DesktopOverlay::Impl {
         if (trayShown) updateTray();
         // Live paces frames with timed waits; 1 ms timer resolution lets them land on time instead of
         // in 15.6 ms steps. Released again in close().
+#ifdef _WIN32
         if (!active && timeBeginPeriod(1) == TIMERR_NOERROR) fineTimer = true;
+#endif
         active = true;
     }
 
@@ -285,10 +382,14 @@ struct DesktopOverlay::Impl {
         if (!window) return;
         active = false;
         unregisterPeekHotkey();
+#ifdef __APPLE__
+        moving = rotating = resizing = false; // Windows says so itself when a window hides.
+#else
         if (fineTimer) {
             timeEndPeriod(1);
             fineTimer = false;
         }
+#endif
         ShowWindow(window, SW_HIDE);
     }
 
@@ -310,13 +411,13 @@ struct DesktopOverlay::Impl {
     Surface cardSurface(const MONITORINFO& info, float elapsed, bool replying) {
         const auto& area = info.rcWork;
         const auto& card = presentation.card;
-        const LONG margin = cardMarginPixels(card);
-        const LONG limit = std::max(100L, std::min(area.right - area.left, area.bottom - area.top));
-        const LONG body = std::clamp(static_cast<LONG>(std::lround(card.size * scale)), 80L,
-                                     std::max(80L, limit - 2 * margin));
+        const LONG margin = px(cardMarginPixels(card));
+        const LONG limit = std::max(px(100), std::min(area.right - area.left, area.bottom - area.top));
+        const LONG body = std::clamp(static_cast<LONG>(std::lround(px(card.size) * scale)), px(80),
+                                     std::max(px(80), limit - 2 * margin));
         const LONG side = body + 2 * margin;
         if (!anchored) {
-            constexpr LONG inset = 12;
+            const LONG inset = px(12);
             anchor = {presentation.corner % 2 == 1 ? area.right - inset - side / 2 : area.left + inset + side / 2,
                       presentation.corner >= 2 ? area.bottom - inset : area.top + inset + side};
             anchored = true;
@@ -345,7 +446,7 @@ struct DesktopOverlay::Impl {
             if (!stepPeekVisibility(elapsed, replying)) return {};
         }
         portraitSize = static_cast<int>(side);
-        return {portraitSize, portraitSize, bitmap.pixels};
+        return {portraitSize, portraitSize, bitmap.pixels, pixelScale()};
     }
 
     Surface peekSurface(const MONITORINFO& info, float elapsed, bool replying) {
@@ -353,12 +454,12 @@ struct DesktopOverlay::Impl {
         const auto& display = info.rcMonitor;
         const bool right = presentation.corner % 2 == 1;
         const bool bottom = presentation.corner >= 2;
-        const auto layout = cornerLayout(work, presentation);
+        const auto layout = cornerLayout(work, presentation, pixelScale());
         const LONG size = layout.size;
         position = {work.left + layout.x, work.top + layout.y - layout.headroom};
         switch (presentation.activation) {
         case PeekActivation::HoldAndHover: {
-            const LONG reach = peekEngaged ? size : std::min(size, 48L);
+            const LONG reach = peekEngaged ? size : std::min(size, px(48));
             const RECT hoverArea{right ? position.x + size - reach : display.left,
                                  bottom ? position.y + layout.headroom + size - reach : display.top,
                                  right ? display.right : position.x + reach,
@@ -376,10 +477,10 @@ struct DesktopOverlay::Impl {
             break;
         }
         if (!stepPeekVisibility(elapsed, replying)) return {};
-        portraitSize = size;
+        portraitSize = static_cast<int>(size);
         // The GL readback fills the square at the bottom of the same bottom-up bitmap.
         bitmap.resize(size, size + layout.headroom);
-        return {portraitSize, portraitSize, bitmap.pixels};
+        return {portraitSize, portraitSize, bitmap.pixels, pixelScale()};
     }
 
     Surface surface(float elapsed, bool replying) {
@@ -392,11 +493,11 @@ struct DesktopOverlay::Impl {
         if (presentation.card.enabled) return cardSurface(info, elapsed, replying);
         if (presentation.cornerPeek) return peekSurface(info, elapsed, replying);
         const auto& area = info.rcWork;
-        const auto baseHeight = std::max(10L, std::min({(area.bottom - area.top) * 3 / 5,
-                                                       (area.right - area.left) * 5 / 4, 900L}));
+        const auto baseHeight = std::max(px(10), std::min({(area.bottom - area.top) * 3 / 5,
+                                                       (area.right - area.left) * 5 / 4, px(900)}));
         if (!anchored) {
             // Default spot: bottom-right corner of the work area, standing on the taskbar edge.
-            anchor = {area.right - baseHeight * 4 / 5 / 2 - 12, area.bottom - 12};
+            anchor = {area.right - baseHeight * 4 / 5 / 2 - px(12), area.bottom - px(12)};
             anchored = true;
         }
         const auto tallest = std::max(10L, area.bottom - area.top);
@@ -404,7 +505,7 @@ struct DesktopOverlay::Impl {
         const auto width = height * 4 / 5;
         position = {anchor.x - width / 2, anchor.y - height};
         bitmap.resize(width, height);
-        return {bitmap.size.cx, bitmap.size.cy, bitmap.pixels};
+        return {static_cast<int>(bitmap.size.cx), static_cast<int>(bitmap.size.cy), bitmap.pixels, pixelScale()};
     }
 
     // Keep at least part of her on a monitor so she can always be grabbed again.
@@ -420,8 +521,8 @@ struct DesktopOverlay::Impl {
             anchor.x = std::clamp(anchor.x, area.left + halfWidth, std::max(area.left + halfWidth, area.right - halfWidth));
             anchor.y = std::clamp(anchor.y, area.top + bitmap.size.cy, std::max(area.top + bitmap.size.cy, area.bottom));
         } else {
-            anchor.x = std::clamp(anchor.x, area.left + 40, area.right - 40);
-            anchor.y = std::clamp(anchor.y, area.top + 80, area.bottom + bitmap.size.cy / 2);
+            anchor.x = std::clamp(anchor.x, area.left + px(40), area.right - px(40));
+            anchor.y = std::clamp(anchor.y, area.top + px(80), area.bottom + bitmap.size.cy / 2);
         }
         monitor = nearest;
     }
@@ -429,15 +530,19 @@ struct DesktopOverlay::Impl {
     void moveWindowNow() {
         // Move immediately instead of waiting for the next 30 fps frame, so dragging feels attached.
         position = {anchor.x - bitmap.size.cx / 2, anchor.y - bitmap.size.cy};
+#ifdef __APPLE__
+        window.overlay->move(position.x, position.y);
+#else
         SetWindowPos(window, nullptr, position.x, position.y, 0, 0,
                      SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+#endif
     }
 
     static constexpr int zoneLeft = 1, zoneRight = 2, zoneTop = 4, zoneBottom = 8;
 
     // The card's body (without its shadow margin) in screen pixels, where she was last drawn.
     RECT cardBody() const {
-        const LONG margin = cardMarginPixels(presentation.card);
+        const LONG margin = px(cardMarginPixels(presentation.card));
         return {position.x + margin, position.y + margin, position.x + bitmap.size.cx - margin,
                 position.y + bitmap.size.cy - margin};
     }
@@ -446,7 +551,7 @@ struct DesktopOverlay::Impl {
     int cardZone(POINT cursor) const {
         if (!presentation.card.enabled || bitmap.size.cx <= 0) return 0;
         const auto body = cardBody();
-        constexpr LONG grip = 9, outside = 4;
+        const LONG grip = px(9), outside = px(4);
         if (cursor.x < body.left - outside || cursor.x > body.right + outside || cursor.y < body.top - outside ||
             cursor.y > body.bottom + outside) return 0;
         int zone = 0;
@@ -460,16 +565,17 @@ struct DesktopOverlay::Impl {
     // The card stays square. The side being dragged sets its size and the opposite side stays where it was.
     void resizeCard(POINT cursor) {
         const auto& card = presentation.card;
+        const LONG normal = px(card.size);
         const LONG wantedWidth = (resizeZone & zoneLeft) ? grabBody.right - cursor.x
                                : (resizeZone & zoneRight) ? cursor.x - grabBody.left : 0;
         const LONG wantedHeight = (resizeZone & zoneTop) ? grabBody.bottom - cursor.y
                                 : (resizeZone & zoneBottom) ? cursor.y - grabBody.top : 0;
-        const float minimum = 80.0f / static_cast<float>(card.size);
-        const float maximum = std::max(maximumScale, 1600.0f / static_cast<float>(card.size));
-        scale = std::clamp(static_cast<float>(std::max(wantedWidth, wantedHeight)) / static_cast<float>(card.size),
+        const float minimum = static_cast<float>(px(80)) / static_cast<float>(normal);
+        const float maximum = std::max(maximumScale, static_cast<float>(px(1600)) / static_cast<float>(normal));
+        scale = std::clamp(static_cast<float>(std::max(wantedWidth, wantedHeight)) / static_cast<float>(normal),
                            minimum, maximum);
-        const LONG body = std::max(80L, static_cast<LONG>(std::lround(card.size * scale)));
-        const LONG margin = cardMarginPixels(card);
+        const LONG body = std::max(px(80), static_cast<LONG>(std::lround(normal * scale)));
+        const LONG margin = px(cardMarginPixels(card));
         const LONG centerX = (grabBody.left + grabBody.right) / 2, centerY = (grabBody.top + grabBody.bottom) / 2;
         const LONG left = (resizeZone & zoneLeft) ? grabBody.right - body
                         : (resizeZone & zoneRight) ? grabBody.left : centerX - body / 2;
@@ -493,7 +599,11 @@ struct DesktopOverlay::Impl {
             const bool sameSlant = ((zone & zoneLeft) != 0) == ((zone & zoneTop) != 0);
             const auto* shape = diagonal ? (sameSlant ? IDC_SIZENWSE : IDC_SIZENESW)
                                          : (zone & (zoneLeft | zoneRight)) ? IDC_SIZEWE : IDC_SIZENS;
+#ifdef __APPLE__
+            SetCursor(shape);
+#else
             SetCursor(LoadCursorW(nullptr, shape));
+#endif
             return true;
         }
         case WM_LBUTTONDOWN:
@@ -552,6 +662,7 @@ struct DesktopOverlay::Impl {
         }
     }
 
+#ifdef _WIN32
     void showTrayMenu(POINT cursor) {
         if (menuOpen) return; // The open menu's own loop delivers further clicks on the icon.
         if (menuWork) menuWork();
@@ -621,6 +732,7 @@ struct DesktopOverlay::Impl {
         }
         return DefWindowProcW(window, message, wparam, lparam);
     }
+#endif
 };
 
 DesktopOverlay::DesktopOverlay() : impl_(std::make_unique<Impl>()) {}
@@ -630,7 +742,12 @@ void DesktopOverlay::open(GLFWwindow* studioWindow, const DesktopPresentation& p
 }
 void DesktopOverlay::close() { impl_->close(); }
 void DesktopOverlay::showTray(const DesktopPresentation& presentation) { impl_->showTray(presentation); }
-void DesktopOverlay::setDictationAvailable(bool available) { impl_->dictationAvailable = available; }
+void DesktopOverlay::setDictationAvailable(bool available) {
+    impl_->dictationAvailable = available;
+#ifdef __APPLE__
+    if (impl_->tray) impl_->tray->setDictationAvailable(available);
+#endif
+}
 void DesktopOverlay::whileMenuOpen(std::function<void()> work) { impl_->menuWork = std::move(work); }
 DesktopOverlay::Action DesktopOverlay::takeAction() {
     // Outside Live only the tray asks for things: the Peek and Return to Studio shortcuts are not watched.
@@ -642,22 +759,40 @@ DesktopOverlay::Action DesktopOverlay::takeAction() {
     const bool pressed = down && !wasDown;
     return action == Action::None && pressed ? Action::OpenStudio : action;
 }
-DesktopOverlay::ViewInput DesktopOverlay::takeViewInput() { return std::exchange(impl_->view, ViewInput{}); }
+DesktopOverlay::ViewInput DesktopOverlay::takeViewInput() {
+    auto input = std::exchange(impl_->view, ViewInput{});
+    // The same movement of the hand turns her as far on every screen.
+    input.rotateX /= pixelScale();
+    input.rotateY /= pixelScale();
+    return input;
+}
 
 std::optional<DesktopOverlay::Placement> DesktopOverlay::placement() const {
     if (!impl_->anchored) return std::nullopt;
+#ifdef __APPLE__
+    // Saved in points, so she stands in the same spot when another screen has changed the scale.
+    const float points = 1.0f / pixelScale();
+    return Placement{std::lround(static_cast<float>(impl_->anchor.x) * points),
+                     std::lround(static_cast<float>(impl_->anchor.y) * points), impl_->scale};
+#else
     return Placement{impl_->anchor.x, impl_->anchor.y, impl_->scale};
+#endif
 }
 
 void DesktopOverlay::setCaptureHidden(GLFWwindow* studioWindow, bool hidden) {
+#ifdef __APPLE__
+    // tools/mac_screen.py leaves compAInion's windows out of the picture itself. See mac/overlay_window.hpp.
+    (void)studioWindow, (void)hidden;
+#else
     const DWORD affinity = hidden ? excludeFromCapture : WDA_NONE;
     if (impl_->window) SetWindowDisplayAffinity(impl_->window, affinity);
     if (studioWindow) SetWindowDisplayAffinity(glfwGetWin32Window(studioWindow), affinity);
+#endif
 }
 
 void DesktopOverlay::restorePlacement(Placement placement) {
     if (!std::isfinite(placement.scale)) return;
-    impl_->anchor = {static_cast<LONG>(placement.x), static_cast<LONG>(placement.y)};
+    impl_->anchor = {px(static_cast<LONG>(placement.x)), px(static_cast<LONG>(placement.y))};
     impl_->scale = std::clamp(placement.scale, minimumScale, maximumScale);
     impl_->anchored = true;
     // A saved spot on a monitor that is no longer connected moves onto the nearest one.
@@ -681,7 +816,8 @@ std::optional<bool> DesktopOverlay::cornerListening() const {
 
 void DesktopOverlay::present(std::string_view thought) {
     if (impl_->presentation.cornerPeek && impl_->bitmap.size.cy > impl_->portraitSize) {
-        composeThoughtBubble({impl_->bitmap.size.cx, impl_->bitmap.size.cy, impl_->bitmap.pixels},
+        composeThoughtBubble({static_cast<int>(impl_->bitmap.size.cx), static_cast<int>(impl_->bitmap.size.cy),
+                              impl_->bitmap.pixels, pixelScale()},
                              impl_->portraitSize, impl_->presentation.thoughtBubble, thought);
     }
     const auto opacity = impl_->presentation.peekMode() ? smoothstep(0.0f, 1.0f, impl_->peekVisibility) : 1.0f;
@@ -694,11 +830,23 @@ DesktopOverlay::CornerLayout DesktopOverlay::previewLayout(GLFWwindow* studioWin
     MONITORINFO info{};
     info.cbSize = sizeof(info);
     if (GetMonitorInfoW(MonitorFromWindow(glfwGetWin32Window(studioWindow), MONITOR_DEFAULTTONEAREST), &info)) {
+#ifdef __APPLE__
+        // Studio's preview thinks in the settings' pixels.
+        const auto points = [](LONG length) { return std::lround(static_cast<float>(length) / pixelScale()); };
+        const auto& work = info.rcWork;
+        return cornerLayout({points(work.left), points(work.top), points(work.right), points(work.bottom)}, presentation);
+#else
         return cornerLayout(info.rcWork, presentation);
+#endif
     }
     return cornerLayout({0, 0, 1920, 1080}, presentation);
 }
 
+#ifdef __APPLE__
+bool DesktopOverlay::globalShortcutDown(Shortcut shortcut) { return mac::shortcutHeld(shortcut); }
+bool DesktopOverlay::otherKeyDown(Shortcut shortcut) { return mac::otherKeyDown(shortcut); }
+void DesktopOverlay::maskAltRelease() {} // Option alone calls no menu here.
+#else
 bool DesktopOverlay::globalShortcutDown(Shortcut shortcut) {
     const auto layout = foregroundKeyboardLayout();
     return shortcutDown(shortcut, [layout](int key) {
@@ -732,16 +880,23 @@ void DesktopOverlay::maskAltRelease() {
     SendInput(2, keys, sizeof(INPUT)); // Dropped for an administrator window, where nothing can be pasted anyway.
 }
 
+#endif
+
 ReservedHotkey::~ReservedHotkey() { update({}); }
 
 void ReservedHotkey::update(Shortcut shortcut) {
     // Follows the layout of the app in front, like the Peek shortcut.
     const HKL layout = shortcut.key == GLFW_KEY_UNKNOWN ? nullptr : foregroundKeyboardLayout();
     if (shortcut == shortcut_ && layout == layout_) return;
-    if (std::exchange(registered_, false)) UnregisterHotKey(nullptr, dictationHotkeyId);
+    if (std::exchange(registered_, false)) UnregisterHotKey({}, dictationHotkeyId);
     shortcut_ = shortcut;
+#ifdef __APPLE__
+    layout_ = const_cast<void*>(layout);
+    if (shortcut.key != GLFW_KEY_UNKNOWN) registered_ = mac::reserveShortcut(dictationHotkeyId, shortcut);
+#else
     layout_ = layout;
     if (shortcut.key != GLFW_KEY_UNKNOWN) registered_ = registerShortcut(nullptr, dictationHotkeyId, shortcut, layout);
+#endif
 }
 
 } // namespace waifu

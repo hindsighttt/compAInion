@@ -1,6 +1,7 @@
 """Manual check of background input against Chrome. Run with the project venv:
 
     build\\stt-venv\\Scripts\\python.exe tools\\test_background_chrome.py [--accessibility]
+    build/stt-venv/bin/python tools/test_background_chrome.py [--accessibility]    (macOS, needs that permission)
 
 Launches its own Chrome with a temporary profile and a local test page (never the user's tabs), then reports
 what works: reading page controls, typing into a page field, clicking a page button, setting the address bar
@@ -14,10 +15,12 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).parent))
-from background_input import BackgroundInput
-from screen_tools import cursor_position, user32
+from background_input import BackgroundInput, user32
+from screen_tools import cursor_position
 
-CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+MAC = sys.platform == "darwin"
+CHROME = ("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" if MAC
+          else r"C:\Program Files\Google\Chrome\Application\chrome.exe")
 TITLE = "WaifuAI chrome test"
 PAGE = f"""<!doctype html><title>{TITLE}</title>
 <h1>Background test page</h1>
@@ -51,6 +54,10 @@ def report(label, ok, detail=""):
 
 
 def main():
+    if MAC:
+        from mac_screen import accessibility
+        if not accessibility():
+            raise SystemExit("SETUP: allow the app this runs in under System Settings, Privacy & Security, Accessibility")
     flags = ["--force-renderer-accessibility"] if "--accessibility" in sys.argv else []
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         folder = Path(folder)
@@ -61,7 +68,7 @@ def main():
         third = folder / "page3.html"
         third.write_text("<!doctype html><title>WaifuAI chrome page three</title><p>third</p>", encoding="utf-8")
         apps = folder / "background-apps.txt"
-        apps.write_text("chrome.exe\n", encoding="utf-8")
+        apps.write_text("google chrome\n" if MAC else "chrome.exe\n", encoding="utf-8")
         background = BackgroundInput(apps)
         original = user32.GetForegroundWindow()
         process = subprocess.Popen([CHROME, f"--user-data-dir={folder / 'profile'}", "--no-first-run",
@@ -128,7 +135,11 @@ def main():
                     background.type_text(a, third.as_uri()),
                     background.press_key("WaifuAI chrome page two", "enter")))
         finally:
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True)
+            if MAC:
+                process.terminate()  # Its helpers end with it.
+                process.wait(10)
+            else:
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True)
             time.sleep(2)
 
 

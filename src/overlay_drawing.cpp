@@ -1,6 +1,9 @@
 // How she looks in Corner Peek and card mode, and her thought bubble. All of it is drawn pixel by pixel.
 
 #include "overlay_drawing.hpp"
+#ifdef __APPLE__
+#include "wide_text.hpp"
+#endif
 
 #include <array>
 #include <cmath>
@@ -11,6 +14,7 @@
 
 namespace waifu {
 
+#ifdef _WIN32
 const wchar_t* thoughtTypeface(int selection) {
     constexpr const wchar_t* systemFaces[] = {L"Segoe UI", L"Georgia", L"Consolas"};
     if (selection != ThoughtBubbleSettings::interTypeface) {
@@ -37,6 +41,7 @@ const wchar_t* thoughtTypeface(int selection) {
     static const PrivateInter inter;
     return inter.loaded ? L"Inter" : systemFaces[0];
 }
+#endif
 
 namespace {
 
@@ -46,8 +51,10 @@ float falloffExponent(float falloff) {
     return std::max(falloff, 0.25f);
 }
 
-int thoughtWidth(const ThoughtBubbleSettings& settings, int surfaceWidth) {
-    return std::min(surfaceWidth * settings.widthPercent / 100, surfaceWidth - 2 * thoughtShadow(settings));
+int scaled(int value, float scale) { return static_cast<int>(static_cast<float>(value) * scale); }
+
+int thoughtWidth(const ThoughtBubbleSettings& settings, int surfaceWidth, float scale = 1.0f) {
+    return std::min(surfaceWidth * settings.widthPercent / 100, surfaceWidth - 2 * scaled(thoughtShadow(settings), scale));
 }
 
 // The bubble body in bottom-up rows of the whole overlay, as the layered bitmap stores them.
@@ -60,18 +67,18 @@ struct ThoughtGeometry {
 };
 
 std::optional<ThoughtGeometry> thoughtGeometry(int surfaceWidth, int surfaceHeight, int portraitSize,
-                                               const ThoughtBubbleSettings& settings) {
+                                               const ThoughtBubbleSettings& settings, float scale = 1.0f) {
     const int headroom = surfaceHeight - portraitSize;
     if (headroom <= 0 || !settings.enabled) return std::nullopt;
-    const int shadow = thoughtShadow(settings);
-    const int width = thoughtWidth(settings, surfaceWidth);
-    const int body = thoughtBodyHeight(settings);
+    const int shadow = scaled(thoughtShadow(settings), scale);
+    const int width = thoughtWidth(settings, surfaceWidth, scale);
+    const int body = scaled(thoughtBodyHeight(settings), scale);
     // Raising the bubble grows the headroom, so it stays at the top. Lowering it draws over the portrait. A
     // bubble left at or above its default spot is hidden when the screen is too short to fit it above her.
     if (width <= 0 || surfaceHeight < body + 2 * shadow || (settings.offsetY >= 0 && headroom < body + 2 * shadow))
         return std::nullopt;
-    const int left = std::clamp((surfaceWidth - width) / 2 + settings.offsetX, shadow, surfaceWidth - width - shadow);
-    const int bottom = std::clamp(surfaceHeight - body - shadow + std::min(settings.offsetY, 0),
+    const int left = std::clamp((surfaceWidth - width) / 2 + scaled(settings.offsetX, scale), shadow, surfaceWidth - width - shadow);
+    const int bottom = std::clamp(surfaceHeight - body - shadow + scaled(std::min(settings.offsetY, 0), scale),
                                   shadow, surfaceHeight - body - shadow);
     return ThoughtGeometry{left, bottom, width, body, shadow};
 }
@@ -120,8 +127,10 @@ int DesktopOverlay::cardMargin(const CardSettings& card) { return cardMarginPixe
 
 void DesktopOverlay::composeCard(Surface surface, const CardSettings& card) {
     const int margin = cardMarginPixels(card);
-    const float width = static_cast<float>(surface.width);
-    const float height = static_cast<float>(surface.height);
+    // Distances are in the settings' pixels. Only the edges' softness follows the surface's own.
+    const float scale = surface.pixelScale;
+    const float width = static_cast<float>(surface.width) / scale;
+    const float height = static_cast<float>(surface.height) / scale;
     const float halfWidth = width * 0.5f - margin;
     const float halfHeight = height * 0.5f - margin;
     auto* pixels = static_cast<OverlayPixel*>(surface.pixels);
@@ -145,9 +154,9 @@ void DesktopOverlay::composeCard(Surface surface, const CardSettings& card) {
 
     // Both the OpenGL readback and the layered bitmap store the bottom row first.
     for (int row = 0; row < surface.height; ++row) {
-        const float y = static_cast<float>(row) + 0.5f - height * 0.5f;
+        const float y = (static_cast<float>(row) + 0.5f) / scale - height * 0.5f;
         for (int column = 0; column < surface.width; ++column) {
-            const float x = static_cast<float>(column) + 0.5f - width * 0.5f;
+            const float x = (static_cast<float>(column) + 0.5f) / scale - width * 0.5f;
             auto& pixel = pixels[static_cast<std::size_t>(row) * surface.width + column];
             const float outer = roundedBox(x, y, halfWidth, halfHeight, radius);
             if (outer > shadowReach) {
@@ -162,17 +171,17 @@ void DesktopOverlay::composeCard(Surface surface, const CardSettings& card) {
             }
             if (card.graphite) {
                 // The microphone overlay's shell: a pale graphite rim around a slightly lighter-at-the-bottom fill.
-                composite(pixel, 64, 64, 64, 0.82f * coverage(outer));
+                composite(pixel, 64, 64, 64, 0.82f * coverage(outer, scale));
                 const float tone = 10.0f + 11.0f * std::clamp(0.5f - y / (2.0f * halfHeight), 0.0f, 1.0f);
-                composite(pixel, tone, tone, tone, 0.98f * coverage(outer + 0.8f));
+                composite(pixel, tone, tone, tone, 0.98f * coverage(outer + 0.8f, scale));
             } else {
                 composite(pixel, card.border[0] * 255.0f, card.border[1] * 255.0f, card.border[2] * 255.0f,
-                          coverage(outer));
+                          coverage(outer, scale));
                 composite(pixel, card.frame[0] * 255.0f, card.frame[1] * 255.0f, card.frame[2] * 255.0f,
-                          coverage(outer + static_cast<float>(card.borderWidth)));
+                          coverage(outer + static_cast<float>(card.borderWidth), scale));
             }
             const float inner = roundedBox(x, y, innerHalfWidth, innerHalfHeight, innerRadius);
-            const float mount = coverage(inner);
+            const float mount = coverage(inner, scale);
             composite(pixel, card.backdrop[0] * 255.0f, card.backdrop[1] * 255.0f, card.backdrop[2] * 255.0f,
                       card.backdropOpacity * mount);
             // The figure over the backdrop, cut off by the inner frame like a picture in a mount.
@@ -183,7 +192,7 @@ void DesktopOverlay::composeCard(Surface surface, const CardSettings& card) {
             pixel.r = toByte(portrait.r * mount + pixel.r * keep);
             pixel.a = toByte(255.0f * figure + pixel.a * keep);
             if (card.innerOutline && card.padding > 0) {
-                const float ring = coverage(std::abs(inner) - 0.5f);
+                const float ring = coverage(std::abs(inner) - 0.5f, scale);
                 if (card.graphite) composite(pixel, 78, 78, 78, 0.55f * ring);
                 else composite(pixel, card.border[0] * 255.0f, card.border[1] * 255.0f, card.border[2] * 255.0f,
                                0.8f * ring);
@@ -206,15 +215,18 @@ void DesktopOverlay::composeThoughtBubble(Surface surface, int portraitSize, con
                  static_cast<std::size_t>(portraitSize) * surface.width * 4;
     std::fill_n(rows, static_cast<std::size_t>(headroom) * surface.width * 4, std::uint8_t{0});
     if (thought.empty()) return;
-    const auto geometry = thoughtGeometry(surface.width, surface.height, portraitSize, settings);
+    const float scale = surface.pixelScale;
+    const auto geometry = thoughtGeometry(surface.width, surface.height, portraitSize, settings, scale);
     if (!geometry) return;
 
     const auto [left, bottom, width, body, shadow] = *geometry;
-    const bool activityDots = settings.microphoneStyle && settings.tail && width >= 2 * settings.padding + 52;
-    const int textInset = settings.padding + (activityDots ? 21 : 0);
-    if (width <= settings.padding + textInset) return;
-    const float halfWidth = width * 0.5f;
-    const float halfHeight = body * 0.5f;
+    const bool activityDots = settings.microphoneStyle && settings.tail && static_cast<float>(width) >= (2 * settings.padding + 52) * scale;
+    const int padding = scaled(settings.padding, scale);
+    const int textInset = scaled(settings.padding + (activityDots ? 21 : 0), scale);
+    if (width <= padding + textInset) return;
+    // Like the card, in the settings' pixels.
+    const float halfWidth = width * 0.5f / scale;
+    const float halfHeight = body * 0.5f / scale;
     const float radius = std::min({settings.microphoneStyle ? halfHeight : static_cast<float>(settings.rounding),
                                    halfWidth, halfHeight});
 
@@ -227,10 +239,14 @@ void DesktopOverlay::composeThoughtBubble(Surface surface, int portraitSize, con
     // Moving the bubble does not change its text, so dragging does not redraw the mask.
     auto maskStyle = settings;
     maskStyle.offsetX = maskStyle.offsetY = 0;
-    if (mask.bitmap.size.cx != width || mask.style != maskStyle || mask.text != thought) {
+    if (mask.bitmap.size.cx != width || mask.bitmap.size.cy != body || mask.style != maskStyle || mask.text != thought) {
         mask.bitmap.resize(width, body);
         std::fill_n(static_cast<std::uint8_t*>(mask.bitmap.pixels), static_cast<std::size_t>(width) * body * 4,
                     std::uint8_t{0});
+#ifdef __APPLE__
+        const mac::OverlayFont font(settings.typeface, static_cast<float>(settings.textSize) * scale, false);
+        font.draw(mask.bitmap, wide(thought), {textInset, 0, width - padding, body}, true);
+#else
         const auto font = CreateFontW(-settings.textSize, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                                      OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
                                      DEFAULT_PITCH, thoughtTypeface(settings.typeface));
@@ -243,6 +259,7 @@ void DesktopOverlay::composeThoughtBubble(Surface surface, int portraitSize, con
         GdiFlush();
         if (previousFont) SelectObject(mask.bitmap.dc, previousFont);
         if (font) DeleteObject(font);
+#endif
         mask.style = maskStyle;
         mask.text = thought;
     }
@@ -256,30 +273,31 @@ void DesktopOverlay::composeThoughtBubble(Surface surface, int portraitSize, con
             pixel[c] = static_cast<std::uint8_t>(std::clamp(std::lround(source[c] + pixel[c] * keep), 0L, 255L));
     };
     // The custom style's thought dots hang up to 17 pixels below the body.
-    const int firstRow = std::max(0, bottom - shadow - 18);
+    const int firstRow = std::max(0, bottom - shadow - scaled(18, scale));
     const int lastRow = std::min(surface.height, bottom + body + shadow);
     for (int y = firstRow; y < lastRow; ++y) {
         for (int x = left - shadow; x < left + width + shadow; ++x) {
-            const float dx = x - left + 0.5f - halfWidth;
-            const float dy = y - bottom + 0.5f - halfHeight;
+            const float dx = (x - left + 0.5f) / scale - halfWidth;
+            const float dy = (y - bottom + 0.5f) / scale - halfHeight;
             const float qx = std::abs(dx) - halfWidth + radius;
             const float qy = std::abs(dy) - halfHeight + radius;
             float distance = std::hypot(std::max(qx, 0.0f), std::max(qy, 0.0f)) +
                              std::min(std::max(qx, qy), 0.0f) - radius;
             if (!settings.microphoneStyle && settings.tail && y < bottom) {
-                distance = std::min({distance, std::hypot(dx + 4.0f, y - bottom + 6.0f) - 3.8f,
-                                               std::hypot(dx + 8.0f, y - bottom + 14.0f) - 2.4f});
+                const float below = (y - bottom) / scale;
+                distance = std::min({distance, std::hypot(dx + 4.0f, below + 6.0f) - 3.8f,
+                                               std::hypot(dx + 8.0f, below + 14.0f) - 2.4f});
             }
             const float textAlpha = y >= bottom && y < bottom + body && x >= left && x < left + width
                 ? textPixels[((y - bottom) * width + x - left) * 4] / 255.0f : 0.0f;
             auto* pixel = pixels + (static_cast<std::size_t>(y) * surface.width + x) * 4;
             if (settings.microphoneStyle) {
                 OverlayPixel graphite;
-                paintGraphiteShell(graphite, distance, dy, 1.0f, settings.opacity);
-                const float dotX = x - left + 0.5f - std::max(settings.padding, 10) - 6.0f;
+                paintGraphiteShell(graphite, distance, dy, scale, settings.opacity);
+                const float dotX = (x - left + 0.5f) / scale - std::max(settings.padding, 10) - 6.0f;
                 if (activityDots && std::abs(dotX) < 6.0f && std::abs(dy) < 6.0f) {
                     constexpr float spacing = 3.6f;
-                    const float dot = coverage(std::hypot(std::remainder(dotX, spacing), std::remainder(dy, spacing)) - 1.0f);
+                    const float dot = coverage(std::hypot(std::remainder(dotX, spacing), std::remainder(dy, spacing)) - 1.0f, scale);
                     composite(graphite, 220, 220, 220, dot * (1.0f - 0.09f * std::abs(dotX)));
                 }
                 composite(graphite, settings.text[0] * 255.0f, settings.text[1] * 255.0f,
@@ -288,8 +306,8 @@ void DesktopOverlay::composeThoughtBubble(Surface surface, int portraitSize, con
                               static_cast<float>(graphite.r), static_cast<float>(graphite.a)});
                 continue;
             }
-            const float outer = coverage(distance) * settings.opacity;
-            const float fill = coverage(distance + std::min(static_cast<float>(settings.borderWidth), halfHeight)) * settings.opacity;
+            const float outer = coverage(distance, scale) * settings.opacity;
+            const float fill = coverage(distance + std::min(static_cast<float>(settings.borderWidth), halfHeight), scale) * settings.opacity;
             std::array<float, 4> source{};
             for (int c = 0; c < 3; ++c) {
                 const int rgb = 2 - c;

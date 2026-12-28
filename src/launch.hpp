@@ -12,7 +12,7 @@ std::filesystem::path environmentPath(const char* variable);
 std::filesystem::path systemPromptFile(const std::filesystem::path& executableDirectory);
 std::filesystem::path characterDirectory(const std::filesystem::path& executableDirectory);
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
 std::filesystem::path runningExecutable();
 // The viewer is a windowed app, so it has no console of its own. When started from a terminal without
 // redirection, print there; when a parent process passed pipes or files, those are already in place.

@@ -1,5 +1,8 @@
 const text = { type: "string" };
 const integer = { type: "integer" };
+// What this computer calls the things her tools use.
+const mac = process.platform === "darwin";
+const shell = mac ? "zsh" : "PowerShell";
 
 function tool(name, description, properties, required = []) {
     return { type: "function", function: {
@@ -8,7 +11,7 @@ function tool(name, description, properties, required = []) {
 }
 
 export const desktopTools = [
-    tool("list_files", "List the immediate children of a workspace directory. Paths are workspace-relative; absolute paths such as C:\\Users work only if the user turned on full disk access.", { path: text }),
+    tool("list_files", `List the immediate children of a workspace directory. Paths are workspace-relative; absolute paths such as ${mac ? "/Users" : "C:\\Users"} work only if the user turned on full disk access.`, { path: text }),
     tool("find_files", "Find workspace files by glob pattern, for example **/*.py.", { pattern: text }, ["pattern"]),
     tool("search_files", "Search workspace text for a literal phrase, case-insensitive.", { query: text, path: text }, ["query"]),
     tool("read_file", "Read a range from a UTF-8 workspace file with line numbers.", { path: text, start: integer, lines: integer }, ["path"]),
@@ -18,11 +21,11 @@ export const desktopTools = [
     tool("create_file", "Create a new UTF-8 file in the workspace after approval.", {
         path: text, content: text,
     }, ["path", "content"]),
-    tool("run_command", "Run an approved PowerShell command. Use for builds, tests, Git and other terminal tasks.", {
+    tool("run_command", `Run an approved ${shell} command${mac ? " on macOS, with its BSD versions of sed, grep and other tools" : ""}. Use for builds, tests, Git and other terminal tasks.`, {
         command: text, cwd: text, timeout_seconds: integer,
     }, ["command"]),
-    tool("open_path", "Open an approved local workspace file or folder in its default Windows app.", { path: text }, ["path"]),
-    tool("open_app", "Open an approved app: Notepad, Calculator, or File Explorer.", { app: text }, ["app"]),
+    tool("open_path", `Open an approved local workspace file or folder in its default ${mac ? "Mac" : "Windows"} app.`, { path: text }, ["path"]),
+    tool("open_app", `Open an approved app: ${mac ? "TextEdit, Calculator, or Finder" : "Notepad, Calculator, or File Explorer"}.`, { app: text }, ["app"]),
     tool("update_plan", "Track progress on a longer task. Replace the current plan with short action items and their states.", {
         steps: { type: "array", items: { type: "object", properties: {
             task: text, state: { type: "string", enum: ["pending", "in_progress", "done"] },
@@ -69,7 +72,7 @@ export const desktopTools = [
     tool("background_type", "Type text into a numbered text control in an allowed window, in the background. Asks the user first. replace=false appends. submit=true then presses Enter (for example in an address bar or search box).", {
         control: integer, text, replace: { type: "boolean" }, submit: { type: "boolean" },
     }, ["control", "text"]),
-    tool("background_key", "Press one key (enter, tab, escape, arrows, or a single character) in an allowed window. The window comes forward for a split second so the app accepts the key, then the user's window gets focus back. Asks the user first.", {
+    tool("background_key", `Press one key (enter, tab, escape, arrows, or a single character) in an allowed window. ${mac ? "The user's own window stays in front." : "The window comes forward for a split second so the app accepts the key, then the user's window gets focus back."} Asks the user first.`, {
         window: text, key: text,
     }, ["window", "key"]),
     tool("background_scroll", "Scroll a numbered control in an allowed window by whole steps (negative is up), in the background. Asks the user first.", {

@@ -100,6 +100,17 @@ extern App app;
 extern float forcedScale; // For pictures: the window's scale, whatever the monitor's is.
 
 void openWithWindows(const wchar_t* target); // Opens a file, folder or web page in its own app. Scripts open nothing.
+#ifdef __APPLE__
+void openWithWindows(const char* target);
+#endif
+// Text that names the system it runs on.
+constexpr const char* forSystem([[maybe_unused]] const char* windows, [[maybe_unused]] const char* mac) {
+#ifdef __APPLE__
+    return mac;
+#else
+    return windows;
+#endif
+}
 void toast(std::string text, Notice notice = Notice::Plain, std::function<void()> undo = {});
 std::vector<float> fingerprint(const waifu::RenderSettings& settings);
 bool lookChanged(const waifu::RenderSettings& settings);

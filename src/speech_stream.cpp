@@ -1,21 +1,32 @@
 #include "speech_stream.hpp"
 
+#ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
 #include <mmdeviceapi.h>
 #include <wrl/client.h>
+#else
+#include "mac/audio.hpp"
+
+#include <poll.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #include <miniaudio.h>
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstring>
 #include <cwchar>
 #include <iostream>
 #include <mutex>
 #include <stdexcept>
+#include <string>
 
 namespace waifu {
 namespace {
@@ -29,7 +40,11 @@ constexpr int emotionCount = 7;
 constexpr float interruptFadeSeconds = 0.07f;
 constexpr auto discardTimeout = std::chrono::seconds(2);
 constexpr auto deviceCheckInterval = std::chrono::seconds(1);
+#ifdef _WIN32
 constexpr std::array playbackBackends{ma_backend_wasapi, ma_backend_dsound, ma_backend_winmm};
+#else
+constexpr std::array playbackBackends{ma_backend_coreaudio};
+#endif
 constexpr unsigned blockFrames = 256;
 constexpr unsigned capacity = 24;
 
@@ -41,7 +56,16 @@ static_assert(sizeof(Block) == 514);
 } // namespace
 
 struct SpeechStream::Impl {
+#ifdef _WIN32
     HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+#else
+    int input = STDIN_FILENO;
+    std::string openedOutput; // Which output device is playing. The device worker's own.
+    // Whether the device worker is done, for the destructor, which can't wait for a thread with a time limit.
+    std::mutex finishedMutex;
+    std::condition_variable finishedWake;
+    bool finished = false;
+#endif
     ma_device device{};
     unsigned sampleRate = 16000;
     // The device worker uses this to detect a stalled callback after sleep or device removal.
@@ -68,7 +92,7 @@ struct SpeechStream::Impl {
     std::chrono::steady_clock::time_point discardSince{};
     Block incoming{};
     unsigned offset = 0;
-    DWORD partialBytes = 0;
+    std::uint32_t partialBytes = 0;
     bool buffering = true;
     unsigned queueLimit = 8;
     unsigned prebuffer = 2;
@@ -166,7 +190,16 @@ struct SpeechStream::Impl {
         config.pUserData = this;
         // WASAPI's endpoint notification and device teardown can wait on one another.
         // The worker checks for default output changes and reopens the stream itself.
+#ifdef _WIN32
         config.wasapi.noAutoStreamRouting = MA_TRUE;
+#else
+        // Naming the device keeps miniaudio from following the default one by itself here too.
+        openedOutput = mac::defaultOutput();
+        ma_device_id output{};
+        if (openedOutput.empty() || openedOutput.size() >= sizeof(output.coreaudio)) return false;
+        std::memcpy(output.coreaudio, openedOutput.c_str(), openedOutput.size() + 1);
+        config.playback.pDeviceID = &output;
+#endif
         // Keep retrying for a real output if Windows temporarily has no playback device.
         if (ma_device_init_ex(playbackBackends.data(), static_cast<ma_uint32>(playbackBackends.size()),
                               nullptr, &config, &device) != MA_SUCCESS) return false;
@@ -177,6 +210,7 @@ struct SpeechStream::Impl {
         return true;
     }
 
+#ifdef _WIN32
     bool defaultOutputChanged(IMMDeviceEnumerator* devices) {
         if (!devices || ma_device_get_context(&device)->backend != ma_backend_wasapi) return false;
         Microsoft::WRL::ComPtr<IMMDevice> endpoint;
@@ -187,12 +221,18 @@ struct SpeechStream::Impl {
         CoTaskMemFree(id);
         return changed;
     }
+#endif
 
     // Windows audio calls can block while endpoints are being reset. Keep them off the UI thread.
     void runDevice(std::stop_token stop) {
+#ifdef _WIN32
         const bool com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
         Microsoft::WRL::ComPtr<IMMDeviceEnumerator> devices;
         if (com) CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&devices));
+        const auto outputChanged = [&] { return defaultOutputChanged(devices.Get()); };
+#else
+        const auto outputChanged = [&] { return mac::defaultOutput() != openedOutput; };
+#endif
         std::mutex mutex;
         std::condition_variable_any wake;
         std::unique_lock lock(mutex);
@@ -201,7 +241,7 @@ struct SpeechStream::Impl {
         while (!stop.stop_requested()) {
             const auto beat = heartbeat.load(std::memory_order_relaxed);
             if (deviceOpen && (beat == seenHeartbeat || ma_device_get_state(&device) != ma_device_state_started ||
-                               defaultOutputChanged(devices.Get()))) {
+                               outputChanged())) {
                 outputReady.store(false, std::memory_order_relaxed);
                 ma_device_uninit(&device);
                 deviceOpen = false;
@@ -214,13 +254,25 @@ struct SpeechStream::Impl {
             wake.wait_for(lock, stop, deviceCheckInterval, [] { return false; });
         }
         if (deviceOpen) ma_device_uninit(&device);
+#ifdef _WIN32
         devices.Reset();
         if (com) CoUninitialize();
+#else
+        const std::lock_guard done(finishedMutex);
+        finished = true;
+        finishedWake.notify_all();
+#endif
     }
 };
 
 SpeechStream::SpeechStream(unsigned sampleRate) : impl_(std::make_shared<Impl>()) {
-    if (GetFileType(impl_->input) != FILE_TYPE_PIPE) throw std::runtime_error("Launch speech playback through play_lipsync.mjs");
+#ifdef _WIN32
+    const bool piped = GetFileType(impl_->input) == FILE_TYPE_PIPE;
+#else
+    struct stat kind{};
+    const bool piped = fstat(impl_->input, &kind) == 0 && (S_ISFIFO(kind.st_mode) || S_ISSOCK(kind.st_mode)); // Node uses sockets.
+#endif
+    if (!piped) throw std::runtime_error("Launch speech playback through play_lipsync.mjs");
     impl_->sampleRate = sampleRate;
     impl_->gainStep = 100.0f / static_cast<float>(sampleRate);
     impl_->fadeStep = 1.0f / (interruptFadeSeconds * static_cast<float>(sampleRate));
@@ -233,7 +285,12 @@ SpeechStream::SpeechStream(unsigned sampleRate) : impl_(std::make_shared<Impl>()
 SpeechStream::~SpeechStream() {
     deviceWorker_.request_stop();
     // A stuck driver must not hold up Exit. The worker keeps the callback state alive until it returns.
+#ifdef _WIN32
     if (WaitForSingleObject(deviceWorker_.native_handle(), 500) != WAIT_OBJECT_0) deviceWorker_.detach();
+#else
+    std::unique_lock lock(impl_->finishedMutex);
+    if (!impl_->finishedWake.wait_for(lock, std::chrono::milliseconds(500), [this] { return impl_->finished; })) deviceWorker_.detach();
+#endif
 }
 
 void SpeechStream::poll() {
@@ -257,20 +314,33 @@ void SpeechStream::poll() {
     }
     auto next = stream.written.load(std::memory_order_relaxed);
     while (stream.discarding || next - stream.read.load(std::memory_order_acquire) < stream.queueLimit) {
+        auto* bytes = reinterpret_cast<char*>(&stream.incoming);
+#ifdef _WIN32
         DWORD available{};
         if (!PeekNamedPipe(stream.input, nullptr, 0, nullptr, &available, nullptr)) {
             stream.ended.store(true, std::memory_order_release);
             return;
         }
         if (!available) return;
-        auto* bytes = reinterpret_cast<char*>(&stream.incoming);
         DWORD received{};
         const DWORD count = std::min(available, static_cast<DWORD>(sizeof(Block)) - stream.partialBytes);
         if (!ReadFile(stream.input, bytes + stream.partialBytes, count, &received, nullptr) || !received) {
             stream.ended.store(true, std::memory_order_release);
             return;
         }
-        stream.partialBytes += received;
+#else
+        pollfd waiting{stream.input, POLLIN, 0};
+        const int ready = ::poll(&waiting, 1, 0);
+        if (ready == 0 || (ready < 0 && errno == EINTR)) return;
+        // Ready also means closed: then there is nothing left to read.
+        const auto received = ready < 0 ? -1 : ::read(stream.input, bytes + stream.partialBytes, sizeof(Block) - stream.partialBytes);
+        if (received < 0 && (errno == EINTR || errno == EAGAIN)) return;
+        if (received <= 0) {
+            stream.ended.store(true, std::memory_order_release);
+            return;
+        }
+#endif
+        stream.partialBytes += static_cast<std::uint32_t>(received);
         if (stream.partialBytes != sizeof(Block)) continue;
         stream.partialBytes = 0;
         auto& block = stream.incoming;

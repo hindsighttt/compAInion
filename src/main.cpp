@@ -14,16 +14,22 @@
 #include "self_tests.hpp"
 #include "tuning_panel.hpp"
 #include "updates.hpp"
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
 #include "window_frame.hpp"
 #endif
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
 #include "approval_prompt.hpp"
 #include "desktop_overlay.hpp"
 #include "dictation_shortcut.hpp"
 #include "speech_stream.hpp"
 #include "remote_view.hpp"
 #include "app_ducking.hpp"
+#endif
+#ifdef __APPLE__
+#include "mac/system.hpp"
+#include "mac/window.hpp"
+#endif
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -36,6 +42,10 @@
 #define GLFW_EXPOSE_NATIVE_WIN32
 #define GLFW_NATIVE_INCLUDE_NONE
 #include <GLFW/glfw3native.h>
+#elif defined(__APPLE__)
+#define GLFW_EXPOSE_NATIVE_COCOA
+#include <GLFW/glfw3native.h>
+#include <unistd.h>
 #endif
 #include <imgui.h>
 
@@ -79,7 +89,7 @@ using waifu::systemPromptFile;
 using waifu::pathFromUtf8;
 using waifu::utf8;
 using waifu::verifyRendering;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
 using waifu::CornerPreview;
 using waifu::attachParentConsole;
 using waifu::drawCardFrame;
@@ -97,14 +107,17 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
     // Scripted runs have a clock of their own, so every run draws the same frames.
     const auto clock = [] { return studio::capturing() ? ui::playback.clock : glfwGetTime(); };
     const bool speechEnabled = speechSampleRate != 0;
-#ifndef _WIN32
-    if (speechEnabled) throw std::runtime_error("Speech stream playback is currently supported on Windows");
-    if (startLive) throw std::runtime_error("Live mode is currently supported on Windows");
+#if !defined(_WIN32) && !defined(__APPLE__)
+    if (speechEnabled) throw std::runtime_error("Speech stream playback is currently supported on Windows and macOS");
+    if (startLive) throw std::runtime_error("Live mode is currently supported on Windows and macOS");
 #endif
     auto settings = waifu::loadRenderSettings(settingsPath, settingsOptional);
     glfwSetErrorCallback([](int, const char* message) { std::cerr << "GLFW: " << message << '\n'; });
     if (!glfwInit()) throw std::runtime_error("Could not initialize GLFW");
     struct GlfwLifetime { ~GlfwLifetime() { glfwTerminate(); } } glfwLifetime;
+#ifdef __APPLE__
+    waifu::mac::prepareApp(ui::assets / "app-icon.png");
+#endif
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
@@ -133,10 +146,17 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
             }
         }
     }
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     // Before the panels, whose ImGui backend hooks the window too and has to let go of it first.
     std::optional<waifu::WindowFrame> windowFrame;
     if (!testing) windowFrame.emplace(handle);
+#ifdef __APPLE__
+    if (testing || startLive) waifu::mac::showInDock(false);
+    if (testing) {
+        glfwSetWindowSizeLimits(handle, GLFW_DONT_CARE, GLFW_DONT_CARE, GLFW_DONT_CARE, GLFW_DONT_CARE);
+        waifu::mac::setPixelSize(handle, 1440, 900);
+    }
+#endif
 #endif
     glfwMakeContextCurrent(handle);
     if (!gladLoadGL(glfwGetProcAddress)) throw std::runtime_error("Could not load OpenGL");
@@ -229,7 +249,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         return;
     }
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     std::optional<waifu::SpeechStream> speech;
     if (speechEnabled) speech.emplace(speechSampleRate);
     // The phone app's picture of her: only set when the phone bridge is on (tools/remote_bridge.py).
@@ -238,7 +258,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
     std::optional<waifu::AppDucker> ducker;
 #endif
     auto configDirectory = fs::absolute(settingsPath).parent_path();
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     const auto localAppData = environmentPath("LOCALAPPDATA");
     if (!localAppData.empty()) configDirectory = localAppData / "WaifuAI";
 #else
@@ -249,7 +269,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
     }
 #endif
     waifu::TuningPanel tuning(handle, configDirectory);
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     if (windowFrame) tuning.setWindowFrame(&*windowFrame);
 #endif
     input.tuning = &tuning;
@@ -273,7 +293,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         glClearColor(0, 0, 0, 1);
         glClear(GL_COLOR_BUFFER_BIT);
         tuning.render();
-        glfwSwapBuffers(handle);
+        studio::BackgroundLoad::present(handle);
     };
     std::optional<studio::BackgroundLoad> background;
     if (!startLive && !studio::capturing()) {
@@ -302,7 +322,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
     tuning.setVoiceDirectory(!voiceDirectory.empty() ? voiceDirectory
                                                      : presetDirectory.parent_path().parent_path() / "voice-chat");
     tuning.setSystemPromptFile(systemPromptPath);
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     tuning.setDesktopSettingsFile(configDirectory / "desktop.cfg");
 #endif
     loadModel(initialModel);
@@ -341,7 +361,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         profile.rendering = settings;
         if (voice) profile.voice = static_cast<const waifu::CharacterVoice&>(*voice);
         else if (activeCharacter) profile.voice = activeCharacter->voice;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
         profile.cornerPeek = tuning.characterDesktop();
 #endif
         return profile;
@@ -349,7 +369,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
     const auto markCharacterActive = [&](waifu::CharacterProfile profile) {
         const auto personality = characters.personalityPath(profile.entry.id);
         activeCharacter = std::move(profile);
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
         tuning.setCharacterCornerPeek(characters.cornerPeekPath(activeCharacter->entry.id), activeCharacter->cornerPeek);
 #endif
         setPersonality(personality);
@@ -378,7 +398,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         looping = profile.looping;
         if (voice && voice->animateReplies && voiceIdle && voiceThink)
             voiceTarget = voice->thinking() ? voiceThink : voiceIdle;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
         if (speech) speech->interrupt();
 #endif
         markCharacterActive(std::move(profile));
@@ -483,7 +503,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         activeCharacter->voice = kept; // Also after a failed save, so it isn't retried every frame.
         try {
             auto profile = *activeCharacter;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
             profile.cornerPeek.reset(); // Has its own file, which may be newer than this copy.
 #endif
             characters.save(profile);
@@ -513,7 +533,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
     }
     studio::lookSaved(settings);
     bool live = false;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     waifu::DesktopOverlay overlay;
     CornerPreview cornerPreview;
     tuning.setCornerPreviewTexture(cornerPreview.texture());
@@ -583,6 +603,9 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
     const auto showStudio = [&] {
         overlay.close();
         live = false;
+#ifdef __APPLE__
+        waifu::mac::showInDock(true);
+#endif
         // Only when minimized: restoring a maximized window would shrink it.
         if (glfwGetWindowAttrib(handle, GLFW_ICONIFIED)) glfwRestoreWindow(handle);
         glfwShowWindow(handle);
@@ -616,6 +639,9 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
             nextLiveFrame = 0.0;
             glfwHideWindow(handle);
             live = true;
+#ifdef __APPLE__
+            waifu::mac::showInDock(false);
+#endif
         } catch (const std::exception& error) {
             liveFailed(error);
         }
@@ -641,7 +667,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
                             firstStart ? &FirstStartUi::scene() : nullptr}, width, height);
         tuning.render();
         studio::takePicture(handle);
-        glfwSwapBuffers(handle);
+        studio::BackgroundLoad::present(handle);
     };
     // The clip a moment of the first start calls for. Other models rest in their idle pose instead.
     const auto playCue = [&](const FirstStartUi::Cue& cue) {
@@ -660,7 +686,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         tuning.setFrame(settings, renderView, renderer, *avatar, clip, voice ? &*voice : nullptr, modelName, &animation.roles);
         FirstStartUi::begin(tuning, *firstStart);
     }
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     struct StopThreads {
         ~StopThreads() {
             studio::app.updates.stop();
@@ -673,7 +699,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
 #endif
     while (!studio::app.quit) {
         glfwPollEvents();
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
         if (const auto page = studio::app.account.takePage()) studio::openWithWindows(waifu::pathFromUtf8(*page).c_str());
         if (studio::app.updates.takeRestart()) studio::app.updating = studio::app.quit = true;
 #endif
@@ -685,7 +711,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         }
         // Before Live waits for its next frame, so a press or release is not left behind.
         if (voice) voice->updateDictation(!live && tuning.recordingShortcut(), clock());
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
         switch (overlay.takeAction()) {
         case waifu::DesktopOverlay::Action::OpenStudio: showStudio(); break;
         case waifu::DesktopOverlay::Action::Exit:
@@ -697,6 +723,9 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
             break;
         case waifu::DesktopOverlay::Action::None: break;
         }
+#ifdef __APPLE__
+        if (waifu::mac::takeReopened()) showStudio(); // Where Windows would open a second compAInion.
+#endif
         if (!live && tuning.takeLiveRequest() && !studio::capturing()) goLive();
         if (!live && !firstStart && !studio::capturing()) overlay.showTray(tuning.desktopPresentation()); // Its shortcut may have been changed.
         if (microphoneOverlay) {
@@ -738,7 +767,11 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
             waifu::ApprovalScene scene;
             scene.live = live;
             if (const auto area = overlay.onScreen()) scene.her = {area->left, area->top, area->right, area->bottom};
+#ifdef __APPLE__
+            scene.studio = live ? nullptr : (void*)glfwGetCocoaWindow(handle);
+#else
             scene.studio = live ? nullptr : glfwGetWin32Window(handle);
+#endif
             const auto color = [](const ui::Color& c) { return waifu::ApprovalColor{c.r, c.g, c.b, c.a}; };
             const auto& t = ui::theme;
             scene.look = {color(t.a), color(t.onA), color(t.bg), color(t.surface), color(t.panel),
@@ -831,7 +864,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
                 loadModel(*input.nextModel);
                 if (activeCharacter) {
                     activeCharacter.reset();
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
                     tuning.setCharacterCornerPeek();
 #endif
                     setPersonality({});
@@ -862,7 +895,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         bool seeked = false;
         if (voice) voice->sampleStatus(clock());
         keepCharacterSettings();
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
         if (voice) overlay.setDictationAvailable(voice->dictationAvailable);
         // Her own screenshots should show what is behind her, so the capture side asks to hide compAInion's
         // windows for a moment. A hide that is never undone (say the chat crashed) expires after 3 seconds.
@@ -940,7 +973,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
                         waifu::StudioUi::startImport(characters);
                     } else {
                         auto profile = snapshot();
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
                         profile.cornerPeek = tuning.desktopPresentation(); // Starts with the look on screen.
 #endif
                         const auto existing = characters.entries();
@@ -949,7 +982,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
                             profile.entry = *replaced;
                             characters.rename(profile, request->name, request->personality);
                         } else profile.entry = characters.create(profile, request->name, request->personality);
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
                         if (speech) speech->interrupt();
 #endif
                         markCharacterActive(std::move(profile));
@@ -969,7 +1002,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
             }
             // Takes a moment, so not while she is talking.
             bool talking = false;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
             talking = speech && speech->playing();
 #endif
             if (!headshotsDue.empty() && !talking) {
@@ -1007,7 +1040,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         const double now = clock();
         const float elapsed = static_cast<float>(now - previous);
         auto face = animation.faces[0];
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
         if (speech) {
             // Her reply carries on silently while the user dictates.
             if (voice) speech->setVolume(voice->muteVoice || voice->dictationQuiet(now)
@@ -1035,7 +1068,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
                     const auto name = avatar->clipName(i);
                     if (name != *request || !selectable(name)) continue;
                     bool speaking = false;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
                     speaking = (speech && speech->playing()) || voice->replyInProgress();
 #endif
                     if (voice->holdGestures && speaking && isGestureClip(name)) {
@@ -1054,7 +1087,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
                 }
             }
             if (gestureHeld) {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
                 if (speech && speech->playing()) lastSpokeAt = now;
 #endif
                 // Short pauses between sentences keep the gesture; a real stop (or the toggle going off) ends it.
@@ -1137,7 +1170,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         }
         if (previousClip != clip || wasPaused != paused) setTitle();
         previous = now;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
         if (remoteView) remoteView->update(*avatar, settings, renderer.shaderDirectory(), now);
         if (live) {
             try {
@@ -1189,7 +1222,7 @@ fs::path projectShaders(const fs::path& directory) {
     return {};
 }
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
 void runFirstStart(const fs::path& executable, waifu::FirstStartUi::Options options, const fs::path& shaders,
                    const std::function<void(bool, bool)>& after) {
     const auto directory = executable.parent_path();
@@ -1239,8 +1272,13 @@ void tryFirstStart(const fs::path& executable, waifu::FirstStartUi::Options opti
         const auto folder = fs::temp_directory_path() / "compAInion first start";
         fs::remove_all(folder);
         fs::create_directories(folder);
+#ifdef __APPLE__
+        setenv("LOCALAPPDATA", folder.c_str(), 1);
+        setenv("WAIFU_CHARACTER_DIRECTORY", (folder / "characters").c_str(), 1);
+#else
         _wputenv_s(L"LOCALAPPDATA", folder.c_str());
         _wputenv_s(L"WAIFU_CHARACTER_DIRECTORY", (folder / "characters").c_str());
+#endif
         voice = folder / "voice";
     }
     options.trial = true;
@@ -1254,7 +1292,7 @@ void tryFirstStart(const fs::path& executable, waifu::FirstStartUi::Options opti
 
 int main(int argc, char** argv) {
     try {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
         attachParentConsole();
         const auto executable = runningExecutable();
         const bool startup = argc == 2 && std::string_view(argv[1]) == "--startup";
@@ -1276,7 +1314,7 @@ int main(int argc, char** argv) {
             const std::string_view arg(argv[i]);
             if (arg == "--help" || arg == "-h") {
                 std::cout << "Usage: compAInion [--viewer-only] [--startup] [--studio|--live] [--first-start [own|account]] [--smoke-test] [--capture script folder] [--restore-character] [--settings file] [--shader-dir folder] [model.glb|model.gltf]\n"
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
                              "Run with no arguments to start voice chat with the last-used character.\n"
 #endif
                              "--first-start tries the first setup in a folder of its own. Your characters, keys and settings stay as they are.\n"
@@ -1335,12 +1373,16 @@ int main(int argc, char** argv) {
         runViewer(model, smokeTest, settings, optionalSettings, directory / "presets", speechSampleRate,
                   voiceDirectory, shaderDirectory, startLive, systemPromptFile(directory), characterDirectory(directory),
                   restoreCharacter, std::nullopt, opening);
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
         if (studio::app.updating) waifu::finishForUpdate(executable, studio::capturing());
 #endif
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "compAInion: " << error.what() << '\n';
+#ifdef __APPLE__
+        // Opened from Finder there is no terminal to read, so show the error.
+        if (!isatty(STDERR_FILENO) && !studio::capturing() && std::getenv("WAIFU_OPENED_FROM_FINDER")) waifu::mac::showError(error.what());
+#endif
 #ifdef _WIN32
         // Launched by double-click there is no console to read, so show the error.
         if (!GetConsoleWindow()) {

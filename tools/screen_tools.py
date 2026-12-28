@@ -1,7 +1,7 @@
 """Let her know what is on the user's screen: cursor position, open windows, and screenshots.
 
-Everything here is local Windows API work. Nothing is sent anywhere by this module; a vision model that
-describes the screenshots is plugged in separately.
+Everything here is local work with Windows, or with macOS through mac_screen.py. Nothing is sent anywhere by this
+module; a vision model that describes the screenshots is plugged in separately.
 """
 
 from contextlib import contextmanager
@@ -9,57 +9,13 @@ import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass
 import struct
+import sys
 import time
 import zlib
 
 import numpy as np
 
 from common import DEFAULT_CHARACTER, replace_file
-
-user32 = ctypes.windll.user32
-gdi32 = ctypes.windll.gdi32
-kernel32 = ctypes.windll.kernel32
-dwmapi = ctypes.windll.dwmapi
-
-# Physical pixels everywhere, so cursor and window coordinates match the captured images.
-try:
-    user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))  # PER_MONITOR_AWARE_V2
-except (AttributeError, OSError):
-    pass
-
-# Handles are 64-bit: declare argument and return types so ctypes does not truncate them to int.
-H = wintypes.HANDLE
-gdi32.CreateCompatibleDC.argtypes = [H]
-gdi32.CreateDIBSection.argtypes = [H, ctypes.c_void_p, wintypes.UINT, ctypes.POINTER(ctypes.c_void_p), H, wintypes.DWORD]
-gdi32.SelectObject.argtypes = [H, H]
-gdi32.DeleteObject.argtypes = [H]
-gdi32.DeleteDC.argtypes = [H]
-gdi32.BitBlt.argtypes = [H, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, H, ctypes.c_int, ctypes.c_int,
-                         wintypes.DWORD]
-user32.PrintWindow.argtypes = [wintypes.HWND, H, wintypes.UINT]
-user32.GetDC.argtypes = [wintypes.HWND]
-user32.ReleaseDC.argtypes = [wintypes.HWND, H]
-user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
-user32.GetWindow.restype = wintypes.HWND
-user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
-user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
-user32.IsWindowVisible.argtypes = [wintypes.HWND]
-user32.IsIconic.argtypes = [wintypes.HWND]
-user32.WindowFromPoint.argtypes = [wintypes.POINT]
-user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
-user32.MonitorFromRect.argtypes = [ctypes.POINTER(wintypes.RECT), wintypes.DWORD]
-user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
-user32.GetForegroundWindow.restype = wintypes.HWND
-user32.WindowFromPoint.restype = wintypes.HWND
-user32.GetAncestor.restype = wintypes.HWND
-user32.MonitorFromPoint.restype = wintypes.HANDLE
-user32.MonitorFromRect.restype = wintypes.HANDLE
-user32.GetDC.restype = wintypes.HDC
-gdi32.CreateCompatibleDC.restype = wintypes.HDC
-gdi32.CreateDIBSection.restype = wintypes.HBITMAP
-gdi32.SelectObject.restype = wintypes.HGDIOBJ
-kernel32.OpenProcess.restype = wintypes.HANDLE
-dwmapi.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
 
 # Ordinary desktop captures exclude compAInion's windows. Explicit Studio captures are window-only.
 OWN_WINDOW_CLASSES = {"WaifuAI.DesktopOverlay", "WaifuAI.MicrophoneOverlay", "WaifuAI.AgentCursor"}
@@ -71,173 +27,241 @@ WINDOW_LIMIT = 30
 # The second, closer look at something she points to: at least this much of the screenshot, with room around the target.
 ZOOM_WIDTH, ZOOM_HEIGHT, ZOOM_ROOM = 480, 270, 80
 
+if sys.platform == "darwin":
+    from mac_screen import (cloaked, cursor_position, desktop_pixels, foreground_window, is_own, monitor_of, monitor_rect, own_windows,
+                            process_name, studio_windows, top_windows, window_at, window_class, window_minimized,
+                            window_pixels, window_rect, window_text, window_visible)
+    user32 = None
+else:
+    user32 = ctypes.windll.user32
+    gdi32 = ctypes.windll.gdi32
+    kernel32 = ctypes.windll.kernel32
+    dwmapi = ctypes.windll.dwmapi
 
-class MONITORINFO(ctypes.Structure):
-    _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
-                ("dwFlags", wintypes.DWORD)]
-
-
-class BITMAPINFOHEADER(ctypes.Structure):
-    _fields_ = [("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG), ("biHeight", wintypes.LONG),
-                ("biPlanes", wintypes.WORD), ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
-                ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", wintypes.LONG),
-                ("biYPelsPerMeter", wintypes.LONG), ("biClrUsed", wintypes.DWORD),
-                ("biClrImportant", wintypes.DWORD)]
-
-
-def window_text(hwnd):
-    length = user32.GetWindowTextLengthW(hwnd)
-    buffer = ctypes.create_unicode_buffer(length + 1)
-    user32.GetWindowTextW(hwnd, buffer, length + 1)
-    return buffer.value
-
-
-def window_class(hwnd):
-    buffer = ctypes.create_unicode_buffer(256)
-    user32.GetClassNameW(hwnd, buffer, 256)
-    return buffer.value
-
-
-def process_name(hwnd):
-    pid = wintypes.DWORD()
-    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-    handle = kernel32.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
-    if not handle:
-        return ""
+    # Physical pixels everywhere, so cursor and window coordinates match the captured images.
     try:
-        size = wintypes.DWORD(1024)
-        buffer = ctypes.create_unicode_buffer(size.value)
-        if kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
-            return buffer.value.rsplit("\\", 1)[-1]
-        return ""
-    finally:
-        kernel32.CloseHandle(handle)
+        user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))  # PER_MONITOR_AWARE_V2
+    except (AttributeError, OSError):
+        pass
 
+    # Handles are 64-bit: declare argument and return types so ctypes does not truncate them to int.
+    H = wintypes.HANDLE
+    gdi32.CreateCompatibleDC.argtypes = [H]
+    gdi32.CreateDIBSection.argtypes = [H, ctypes.c_void_p, wintypes.UINT, ctypes.POINTER(ctypes.c_void_p), H, wintypes.DWORD]
+    gdi32.SelectObject.argtypes = [H, H]
+    gdi32.DeleteObject.argtypes = [H]
+    gdi32.DeleteDC.argtypes = [H]
+    gdi32.BitBlt.argtypes = [H, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, H, ctypes.c_int, ctypes.c_int,
+                             wintypes.DWORD]
+    user32.PrintWindow.argtypes = [wintypes.HWND, H, wintypes.UINT]
+    user32.GetDC.argtypes = [wintypes.HWND]
+    user32.ReleaseDC.argtypes = [wintypes.HWND, H]
+    user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    user32.GetWindow.restype = wintypes.HWND
+    user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.WindowFromPoint.argtypes = [wintypes.POINT]
+    user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+    user32.MonitorFromRect.argtypes = [ctypes.POINTER(wintypes.RECT), wintypes.DWORD]
+    user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.WindowFromPoint.restype = wintypes.HWND
+    user32.GetAncestor.restype = wintypes.HWND
+    user32.MonitorFromPoint.restype = wintypes.HANDLE
+    user32.MonitorFromRect.restype = wintypes.HANDLE
+    user32.GetDC.restype = wintypes.HDC
+    gdi32.CreateCompatibleDC.restype = wintypes.HDC
+    gdi32.CreateDIBSection.restype = wintypes.HBITMAP
+    gdi32.SelectObject.restype = wintypes.HGDIOBJ
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    dwmapi.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
 
-def window_rect(hwnd):
-    """The visible frame of a window (without the invisible resize borders Windows adds)."""
-    rect = wintypes.RECT()
-    if dwmapi.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(rect), ctypes.sizeof(rect)) != 0:  # EXTENDED_FRAME_BOUNDS
-        user32.GetWindowRect(hwnd, ctypes.byref(rect))
-    return rect.left, rect.top, rect.right, rect.bottom
+    class MONITORINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
+                    ("dwFlags", wintypes.DWORD)]
 
+    class BITMAPINFOHEADER(ctypes.Structure):
+        _fields_ = [("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG), ("biHeight", wintypes.LONG),
+                    ("biPlanes", wintypes.WORD), ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+                    ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", wintypes.LONG),
+                    ("biYPelsPerMeter", wintypes.LONG), ("biClrUsed", wintypes.DWORD),
+                    ("biClrImportant", wintypes.DWORD)]
 
-def cloaked(hwnd):
-    value = wintypes.DWORD()
-    return dwmapi.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(value), ctypes.sizeof(value)) == 0 and value.value != 0
+    def window_text(hwnd):
+        length = user32.GetWindowTextLengthW(hwnd)
+        buffer = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(hwnd, buffer, length + 1)
+        return buffer.value
 
+    def window_class(hwnd):
+        buffer = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(hwnd, buffer, 256)
+        return buffer.value
 
-def is_own(hwnd):
-    return window_class(hwnd) in OWN_WINDOW_CLASSES or window_text(hwnd).startswith(OWN_TITLES)
+    def process_name(hwnd):
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        handle = kernel32.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return ""
+        try:
+            size = wintypes.DWORD(1024)
+            buffer = ctypes.create_unicode_buffer(size.value)
+            if kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+                return buffer.value.rsplit("\\", 1)[-1]
+            return ""
+        finally:
+            kernel32.CloseHandle(handle)
 
+    def window_rect(hwnd):
+        """The visible frame of a window (without the invisible resize borders Windows adds)."""
+        rect = wintypes.RECT()
+        if dwmapi.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(rect), ctypes.sizeof(rect)) != 0:  # EXTENDED_FRAME_BOUNDS
+            user32.GetWindowRect(hwnd, ctypes.byref(rect))
+        return rect.left, rect.top, rect.right, rect.bottom
 
-def own_windows():
-    """compAInion's visible windows (Studio, Live overlay), which show her."""
-    found = []
+    def cloaked(hwnd):
+        value = wintypes.DWORD()
+        return dwmapi.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(value), ctypes.sizeof(value)) == 0 and value.value != 0
 
-    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-    def visit(hwnd, _):
-        if user32.IsWindowVisible(hwnd) and (window_class(hwnd) in VIEWER_CLASSES
-                                             or window_text(hwnd).startswith(OWN_TITLES)):
-            found.append(hwnd)
-        return True
+    def is_own(hwnd):
+        return window_class(hwnd) in OWN_WINDOW_CLASSES or window_text(hwnd).startswith(OWN_TITLES)
 
-    user32.EnumWindows(visit, 0)
-    return found
+    def own_windows():
+        """compAInion's visible windows (Studio, Live overlay), which show her."""
+        found = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def visit(hwnd, _):
+            if user32.IsWindowVisible(hwnd) and (window_class(hwnd) in VIEWER_CLASSES
+                                                 or window_text(hwnd).startswith(OWN_TITLES)):
+                found.append(hwnd)
+            return True
+
+        user32.EnumWindows(visit, 0)
+        return found
+
+    def top_windows():
+        """Visible top-level app windows, front to back, excluding compAInion's own."""
+        found = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def visit(hwnd, _):
+            if (user32.IsWindowVisible(hwnd) and window_text(hwnd).strip() and not cloaked(hwnd)
+                    and not user32.GetWindow(hwnd, 4)  # GW_OWNER: skip dialogs owned by other windows
+                    and not (user32.GetWindowLongW(hwnd, -20) & 0x80)  # WS_EX_TOOLWINDOW
+                    and not is_own(hwnd)):
+                found.append(hwnd)
+            return True
+
+        user32.EnumWindows(visit, 0)
+        return found
+
+    def cursor_position():
+        point = wintypes.POINT()
+        user32.GetCursorPos(ctypes.byref(point))
+        return point.x, point.y
+
+    def monitor_rect(x, y):
+        monitor = user32.MonitorFromPoint(wintypes.POINT(x, y), 2)  # MONITOR_DEFAULTTONEAREST
+        info = MONITORINFO()
+        info.cbSize = ctypes.sizeof(info)
+        if not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+            raise ValueError("Windows could not identify the display")
+        r = info.rcMonitor
+        return r.left, r.top, r.right, r.bottom
+
+    def desktop_pixels(left, top, right, bottom):
+        screen = user32.GetDC(None)
+        if not screen:
+            raise ValueError(f"Windows would not let {DEFAULT_CHARACTER['name']} read the desktop")
+        try:
+            return capture(screen, left, top, right - left, bottom - top)
+        finally:
+            user32.ReleaseDC(None, screen)
+
+    def window_pixels(hwnd, bounds):
+        left, top, right, bottom = bounds
+        outer = wintypes.RECT()
+        if not user32.GetWindowRect(hwnd, ctypes.byref(outer)):
+            raise ValueError("Windows could not read that window's bounds")
+        screen = user32.GetDC(None)
+        if not screen:
+            raise ValueError(f"Windows would not let {DEFAULT_CHARACTER['name']} read the window")
+        try:
+            # PrintWindow renders only the requested window. Crop off its invisible resize borders.
+            full = capture(screen, 0, 0, outer.right - outer.left, outer.bottom - outer.top, window=hwnd)
+        finally:
+            user32.ReleaseDC(None, screen)
+        rgb = full[top - outer.top:bottom - outer.top, left - outer.left:right - outer.left]
+        if rgb.shape[:2] != (bottom - top, right - left) or not rgb.size:
+            raise ValueError("The window changed during capture. Ask me to look again.")
+        return rgb
+
+    def capture(source_dc, left, top, width, height, window=None):
+        """Copy pixels into a top-down BGRA array, from the screen or (with window) via PrintWindow."""
+        memory = gdi32.CreateCompatibleDC(source_dc)
+        header = BITMAPINFOHEADER(ctypes.sizeof(BITMAPINFOHEADER), width, -height, 1, 32, 0, 0, 0, 0, 0, 0)
+        bits = ctypes.c_void_p()
+        bitmap = gdi32.CreateDIBSection(memory, ctypes.byref(header), 0, ctypes.byref(bits), None, 0)
+        if not bitmap:
+            gdi32.DeleteDC(memory)
+            raise ValueError("Could not allocate a screenshot")
+        previous = gdi32.SelectObject(memory, bitmap)
+        try:
+            if window is not None:
+                # PW_RENDERFULLCONTENT also captures GPU-drawn content such as browsers and editors.
+                ok = user32.PrintWindow(window, memory, 2)
+            else:
+                ok = gdi32.BitBlt(memory, 0, 0, width, height, source_dc, left, top, 0x00CC0020 | 0x40000000)
+            if not ok:
+                raise ValueError("Windows would not capture that")
+            pixels = np.ctypeslib.as_array(ctypes.cast(bits, ctypes.POINTER(ctypes.c_uint8)), (height, width, 4)).copy()
+        finally:
+            gdi32.SelectObject(memory, previous)
+            gdi32.DeleteObject(bitmap)
+            gdi32.DeleteDC(memory)
+        return pixels[:, :, 2::-1]  # BGRA to RGB
+
+    def foreground_window():
+        return user32.GetForegroundWindow()
+
+    def window_at(x, y):
+        """The top-level window at this point, or None."""
+        under = user32.WindowFromPoint(wintypes.POINT(x, y))
+        return user32.GetAncestor(under, 2) if under else None  # GA_ROOT
+
+    def window_minimized(hwnd):
+        return bool(user32.IsIconic(hwnd))
+
+    def window_visible(hwnd):
+        return bool(user32.IsWindowVisible(hwnd))
+
+    def studio_windows():
+        return [hwnd for hwnd in own_windows()
+                if window_text(hwnd).startswith("compAInion Studio") and not cloaked(hwnd)]
+
+    def monitor_of(bounds):
+        """The display with most of this rectangle, or None when it is on none."""
+        rect = wintypes.RECT(*bounds)
+        # MONITOR_DEFAULTTONULL chooses the monitor with the largest intersection.
+        monitor = user32.MonitorFromRect(ctypes.byref(rect), 0)
+        if not monitor:
+            return None
+        info = MONITORINFO()
+        info.cbSize = ctypes.sizeof(info)
+        if not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+            raise ValueError("Windows could not identify the display")
+        r = info.rcMonitor
+        return r.left, r.top, r.right, r.bottom
 
 
 def describe(hwnd):
     if not hwnd:
         return None
     return {"title": window_text(hwnd)[:200], "app": process_name(hwnd)}
-
-
-def top_windows():
-    """Visible top-level app windows, front to back, excluding compAInion's own."""
-    found = []
-
-    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-    def visit(hwnd, _):
-        if (user32.IsWindowVisible(hwnd) and window_text(hwnd).strip() and not cloaked(hwnd)
-                and not user32.GetWindow(hwnd, 4)  # GW_OWNER: skip dialogs owned by other windows
-                and not (user32.GetWindowLongW(hwnd, -20) & 0x80)  # WS_EX_TOOLWINDOW
-                and not is_own(hwnd)):
-            found.append(hwnd)
-        return True
-
-    user32.EnumWindows(visit, 0)
-    return found
-
-
-def cursor_position():
-    point = wintypes.POINT()
-    user32.GetCursorPos(ctypes.byref(point))
-    return point.x, point.y
-
-
-def monitor_rect(x, y):
-    monitor = user32.MonitorFromPoint(wintypes.POINT(x, y), 2)  # MONITOR_DEFAULTTONEAREST
-    info = MONITORINFO()
-    info.cbSize = ctypes.sizeof(info)
-    if not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
-        raise ValueError("Windows could not identify the display")
-    r = info.rcMonitor
-    return r.left, r.top, r.right, r.bottom
-
-
-def desktop_pixels(left, top, right, bottom):
-    screen = user32.GetDC(None)
-    if not screen:
-        raise ValueError(f"Windows would not let {DEFAULT_CHARACTER['name']} read the desktop")
-    try:
-        return capture(screen, left, top, right - left, bottom - top)
-    finally:
-        user32.ReleaseDC(None, screen)
-
-
-def window_pixels(hwnd, bounds):
-    left, top, right, bottom = bounds
-    outer = wintypes.RECT()
-    if not user32.GetWindowRect(hwnd, ctypes.byref(outer)):
-        raise ValueError("Windows could not read that window's bounds")
-    screen = user32.GetDC(None)
-    if not screen:
-        raise ValueError(f"Windows would not let {DEFAULT_CHARACTER['name']} read the window")
-    try:
-        # PrintWindow renders only the requested window. Crop off its invisible resize borders.
-        full = capture(screen, 0, 0, outer.right - outer.left, outer.bottom - outer.top, window=hwnd)
-    finally:
-        user32.ReleaseDC(None, screen)
-    rgb = full[top - outer.top:bottom - outer.top, left - outer.left:right - outer.left]
-    if rgb.shape[:2] != (bottom - top, right - left) or not rgb.size:
-        raise ValueError("The window changed during capture. Ask me to look again.")
-    return rgb
-
-
-def capture(source_dc, left, top, width, height, window=None):
-    """Copy pixels into a top-down BGRA array, from the screen or (with window) via PrintWindow."""
-    memory = gdi32.CreateCompatibleDC(source_dc)
-    header = BITMAPINFOHEADER(ctypes.sizeof(BITMAPINFOHEADER), width, -height, 1, 32, 0, 0, 0, 0, 0, 0)
-    bits = ctypes.c_void_p()
-    bitmap = gdi32.CreateDIBSection(memory, ctypes.byref(header), 0, ctypes.byref(bits), None, 0)
-    if not bitmap:
-        gdi32.DeleteDC(memory)
-        raise ValueError("Could not allocate a screenshot")
-    previous = gdi32.SelectObject(memory, bitmap)
-    try:
-        if window is not None:
-            # PW_RENDERFULLCONTENT also captures GPU-drawn content such as browsers and editors.
-            ok = user32.PrintWindow(window, memory, 2)
-        else:
-            ok = gdi32.BitBlt(memory, 0, 0, width, height, source_dc, left, top, 0x00CC0020 | 0x40000000)
-        if not ok:
-            raise ValueError("Windows would not capture that")
-        pixels = np.ctypeslib.as_array(ctypes.cast(bits, ctypes.POINTER(ctypes.c_uint8)), (height, width, 4)).copy()
-    finally:
-        gdi32.SelectObject(memory, previous)
-        gdi32.DeleteObject(bitmap)
-        gdi32.DeleteDC(memory)
-    return pixels[:, :, 2::-1]  # BGRA to RGB
 
 
 def shrink(rgb, factor=None):
@@ -318,13 +342,17 @@ class PointingFrame:
         if self.monitor is not None and monitor_rect(x, y) != self.monitor:
             return False
         if self.window:
-            if not user32.IsWindowVisible(self.window) or user32.IsIconic(self.window):
+            if not window_visible(self.window) or window_minimized(self.window):
                 return False
             if window_rect(self.window) != self.window_bounds:
                 return False
-            under = user32.WindowFromPoint(wintypes.POINT(x, y))
-            if self.window not in (user32.GetAncestor(under, 2), user32.GetAncestor(under, 3)):
-                return False
+            if user32 is None:
+                if self.window != window_at(x, y):
+                    return False
+            else:
+                under = user32.WindowFromPoint(wintypes.POINT(x, y))
+                if self.window not in (user32.GetAncestor(under, 2), user32.GetAncestor(under, 3)):
+                    return False
         x1, y1, x2, y2 = box
         current, _ = shrink(desktop_pixels(left, top, right, bottom), self.factor)
         previous = self.rgb[y1:y2, x1:x2]
@@ -374,15 +402,14 @@ class ScreenTools:
         if not isinstance(query, str) or not query.strip() or len(query) > 200:
             raise ValueError("Name the window by part of its title or app name")
         needle = query.strip().lower()
-        active = user32.GetForegroundWindow()
+        active = foreground_window()
         if needle in STUDIO_WINDOW_NAMES:
-            studios = [hwnd for hwnd in own_windows()
-                       if window_text(hwnd).startswith("compAInion Studio") and not cloaked(hwnd)]
+            studios = studio_windows()
             if not studios:
                 raise ValueError("Open compAInion Studio so I can see its controls.")
             if active in studios:
                 return active
-            return next((hwnd for hwnd in studios if not user32.IsIconic(hwnd)), studios[0])
+            return next((hwnd for hwnd in studios if not window_minimized(hwnd)), studios[0])
         matches = [hwnd for hwnd in top_windows()
                    if needle in window_text(hwnd).lower() or needle in process_name(hwnd).lower()]
         if not matches:
@@ -392,26 +419,29 @@ class ScreenTools:
 
     def screen_status(self, _confirm, _cancel):
         x, y = cursor_position()
-        under = user32.WindowFromPoint(wintypes.POINT(x, y))
-        under = user32.GetAncestor(under, 2) if under else None  # GA_ROOT
+        under = window_at(x, y)
         left, top, right, bottom = monitor_rect(x, y)
         windows = top_windows()
         listing = []
         for hwnd in windows[:WINDOW_LIMIT]:
             entry = describe(hwnd)
-            if user32.IsIconic(hwnd):
+            if window_minimized(hwnd):
                 entry["minimized"] = True
             listing.append(entry)
         status = {
             "cursor": {"x": x, "y": y,
                        "on_monitor": {"left": left, "top": top, "width": right - left, "height": bottom - top},
                        "position_on_monitor": cursor_region(x - left, y - top, right - left, bottom - top)},
-            "active_window": describe(user32.GetForegroundWindow()),
+            "active_window": describe(foreground_window()),
             "window_under_cursor": None if under is None or is_own(under) else describe(under),
             "open_windows": listing,
         }
         if under is not None and is_own(under):
             status["note"] = f"The cursor is over {DEFAULT_CHARACTER['name']} herself."
+        if sys.platform == "darwin":
+            from mac_screen import SCREEN_PERMISSION, screen_access
+            if not screen_access():
+                status["note"] = " ".join(filter(None, (status.get("note"), "Window titles are missing.", SCREEN_PERMISSION)))
         return status
 
     def screenshot(self, window=None):
@@ -419,7 +449,7 @@ class ScreenTools:
         x, y = cursor_position()
         if window:
             hwnd = self.find_window(window)
-            if user32.IsIconic(hwnd):
+            if window_minimized(hwnd):
                 raise ValueError(f"\"{window_text(hwnd)}\" is minimized, so there is nothing to see")
             left, top, right, bottom = bounds = window_rect(hwnd)
             rgb = window_pixels(hwnd, bounds)
@@ -440,23 +470,15 @@ class ScreenTools:
         hwnd = self.find_window(window) if window else None
         bounds = None
         if hwnd:
-            if user32.IsIconic(hwnd):
+            if window_minimized(hwnd):
                 raise ValueError(f"Restore {window_text(hwnd)} so I can see what to highlight")
             bounds = window_rect(hwnd)
             if window.strip().lower() in STUDIO_WINDOW_NAMES:
                 rgb, factor = shrink(np.ascontiguousarray(window_pixels(hwnd, bounds)))
                 return PointingFrame(None, rgb, factor, hwnd, bounds), describe(hwnd)
-            rect = wintypes.RECT(*bounds)
-            # MONITOR_DEFAULTTONULL chooses the monitor with the largest intersection.
-            monitor = user32.MonitorFromRect(ctypes.byref(rect), 0)
-            if not monitor:
+            display = monitor_of(bounds)
+            if not display:
                 raise ValueError("That window is outside the visible desktop")
-            info = MONITORINFO()
-            info.cbSize = ctypes.sizeof(info)
-            if not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
-                raise ValueError("Windows could not identify the display")
-            r = info.rcMonitor
-            display = (r.left, r.top, r.right, r.bottom)
         else:
             display = monitor_rect(*cursor_position())
         with self.without_her():

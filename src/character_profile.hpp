@@ -2,7 +2,7 @@
 
 #include "default_character.hpp"
 #include "render_settings.hpp"
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
 #include "desktop_overlay.hpp"
 #endif
 
@@ -59,7 +59,7 @@ struct CharacterProfile {
     bool looping = true;
     int renderView = 0;
     std::optional<CharacterVoice> voice;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     std::optional<CornerPeekSettings> cornerPeek;
 #endif
     RenderSettings rendering;
@@ -91,7 +91,7 @@ public:
     [[nodiscard]] std::vector<CharacterEntry> entries() const;
     [[nodiscard]] CharacterProfile load(std::string_view id) const;
     [[nodiscard]] std::filesystem::path personalityPath(std::string_view id) const;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     [[nodiscard]] std::filesystem::path cornerPeekPath(std::string_view id) const;
 #endif
     [[nodiscard]] std::string lastSelected() const;

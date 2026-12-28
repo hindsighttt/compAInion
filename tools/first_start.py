@@ -62,13 +62,20 @@ def blocked_by_windows(error):
     """Whether Windows refused to load a library, such as with Smart App Control, rather than it being missing."""
     if getattr(error, "winerror", None) in BLOCKED:
         return True
+    if sys.platform != "win32":
+        return False
     text = str(error)  # Python and cffi only put Windows' reason in the message: in words or as a number.
     return any(reason and reason in text or re.search(rf"\b0x{code:x}\b", text)
                for code in BLOCKED for reason in [ctypes.FormatError(code).strip()] if reason != "<no description>")
 
 
 def microphone_blocked():
-    """Whether Windows keeps the microphone from desktop apps."""
+    """Whether Windows keeps the microphone from desktop apps, or macOS from this one. Never asks for it."""
+    if sys.platform == "darwin":
+        import AVFoundation
+
+        status = AVFoundation.AVCaptureDevice.authorizationStatusForMediaType_(AVFoundation.AVMediaTypeAudio)
+        return status in (AVFoundation.AVAuthorizationStatusDenied, AVFoundation.AVAuthorizationStatusRestricted)
     import winreg
 
     for key in (PRIVACY, PRIVACY + r"\NonPackaged"):
@@ -135,6 +142,15 @@ class Helper:
 
     def blocked(self):
         say("blocked", "privacy" if microphone_blocked() else "device")
+
+    def watch_permission(self):
+        """macOS only asks once the microphone is opened, and gives silence after a no, so look what was answered."""
+        was_blocked = microphone_blocked()
+        while not self.quit.wait(0.5):
+            is_blocked = microphone_blocked()
+            if is_blocked and not was_blocked and self.ears.is_set():
+                self.blocked()
+            was_blocked = is_blocked
 
     def show_level(self):
         """Until the speech model is here, the microphone can still be tried."""
@@ -228,6 +244,8 @@ class Helper:
         if self.ready():
             say("download", 1)
         self.commands.start()
+        if sys.platform == "darwin":
+            Thread(target=self.watch_permission, name="permission", daemon=True).start()
         while not self.quit.is_set():
             if not self.ears.wait(0.1):
                 continue

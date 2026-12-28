@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>cc.compainion.app</string>
+    <key>CFBundleName</key>
+    <string>compAInion</string>
+    <key>CFBundleDisplayName</key>
+    <string>compAInion</string>
+    <key>CFBundleExecutable</key>
+    <string>compAInion</string>
+    <key>CFBundleIconFile</key>
+    <string>compAInion</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleShortVersionString</key>
+    <string>@PROJECT_VERSION@</string>
+    <key>CFBundleVersion</key>
+    <string>@PROJECT_VERSION@</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+@launcher_only@
+    <key>NSMicrophoneUsageDescription</key>
+    <string>She listens while you talk to her or dictate.</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>She can hear what your Mac plays, and turns other apps down while she speaks.</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>She can look at your screen when you allow it in Permissions.</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>She can use other apps for you when you allow it in Permissions.</string>
+</dict>
+</plist>

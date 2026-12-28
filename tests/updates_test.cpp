@@ -11,10 +11,12 @@
 
 #include "files.hpp"
 
+#ifdef _WIN32
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shellapi.h>
+#endif
 
 #include <chrono>
 #include <cstdio>
@@ -22,6 +24,7 @@
 #include <fstream>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace fs = std::filesystem;
 using waifu::LatestRelease;
@@ -98,6 +101,7 @@ void releases() {
 }
 
 void commands() {
+#ifdef _WIN32
     // The same rules every program's own arguments are split by.
     for (const wchar_t* folder : {L"C:\\Apps\\compAInion", L"C:\\My Apps\\comp AI nion", L"C:\\with space\\", L"C:\\", L"C:\\caf\u00e9 \u4e2d", L"a\\\"b c\\\\"}) {
         const fs::path installer = L"C:\\Users\\A B\\compAInion-Setup-0.10.0.exe";
@@ -108,6 +112,7 @@ void commands() {
               !wcscmp(parts[3], folder) && !wcscmp(parts[4], L"--startup"), "a folder arrives as it was written");
         LocalFree(parts);
     }
+#endif
     check(waifu::installerCommand(L"a.exe", L"C:\\x", false).find(L"--startup") == std::wstring::npos, "--startup is only passed on");
 }
 
@@ -167,7 +172,7 @@ int run(int count, wchar_t** steps) {
             while (said != wanted && (std::this_thread::sleep_for(2ms), std::chrono::steady_clock::now() < until));
             if (said != wanted) return std::printf("never said %s\n", wanted.c_str()), 1;
         } else if (step.starts_with(L"wait:")) {
-            const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(_wtoi(step.c_str() + 5));
+            const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::stoi(step.substr(5)));
             while (std::chrono::steady_clock::now() < end) look(), std::this_thread::sleep_for(2ms);
         } else if (step == L"stop") {
             const auto began = std::chrono::steady_clock::now();
@@ -178,6 +183,7 @@ int run(int count, wchar_t** steps) {
     return 0;
 }
 
+#ifdef _WIN32 // A Mac has no installer to stand in for.
 // Next to the program: its name, how it was started, and by whom.
 int standIn(const fs::path& self) {
     const fs::path folder = self.parent_path();
@@ -192,13 +198,16 @@ int standIn(const fs::path& self) {
     }
     return 0;
 }
+#endif
 
 } // namespace
 
 int wmain(int count, wchar_t** arguments) {
+#ifdef _WIN32
     std::wstring self(32768, L'\0');
     self.resize(GetModuleFileNameW(nullptr, self.data(), static_cast<DWORD>(self.size())));
     if (fs::path(self).stem() != "updates_test") return standIn(self);
+#endif
     const std::wstring mode = count > 1 ? arguments[1] : L"";
     if (mode == L"run" && count > 5) return run(count - 2, arguments + 2);
     if (mode == L"start" && count > 4) {
@@ -214,3 +223,14 @@ int wmain(int count, wchar_t** arguments) {
     if (!failures) std::printf("All good\n");
     return failures != 0;
 }
+
+#ifndef _WIN32
+// The arguments the way Windows gives them.
+int main(int count, char** arguments) {
+    std::vector<std::wstring> kept;
+    for (int i = 0; i < count; ++i) kept.push_back(fs::path(arguments[i]).wstring());
+    std::vector<wchar_t*> wide;
+    for (auto& argument : kept) wide.push_back(argument.data());
+    return wmain(count, wide.data());
+}
+#endif

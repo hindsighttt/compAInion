@@ -13,15 +13,19 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import threading
 import time
 import unittest
-import winreg
+
+WINDOWS = sys.platform == "win32"
+if WINDOWS:
+    import winreg
 
 BUILD = Path(os.environ.get("UPDATES_BUILD", Path(__file__).resolve().parents[1] / "build"))
-TOOL = BUILD / "tests/Release/updates_test.exe"
-APP = BUILD / "Release/compAInion.exe"
+TOOL = BUILD / f"tests/Release/updates_test{'.exe' if WINDOWS else ''}"
+APP = BUILD / f"Release/compAInion{'.exe' if WINDOWS else ''}"
 DAY = 24 * 60 * 60
 INSTALLER = os.urandom(6 << 20)
 PAGE = "/hindsighttt/compAInion/releases/download/v0.10.0/compAInion-Setup-0.10.0.exe"
@@ -327,6 +331,7 @@ class Updater(Base):
         self.put_installer(tried="0.10.0")
         self.assertEqual(self.run_updater("open", "for:ready 0.10.0 tried")[-1], "ready 0.10.0 tried")
 
+    @unittest.skipUnless(WINDOWS, "a Mac never starts an installer")
     def test_says_when_windows_blocked_the_installer(self):
         self.put_installer()
         block = self.updates / "windows-blocks-it"
@@ -352,6 +357,7 @@ def startup_entry():
         return None
 
 
+@unittest.skipUnless(WINDOWS, "a Mac never starts an installer")
 class App(Base):
     """compAInion.exe itself. Its session is a stand-in, so it opens no window and changes nothing in Windows."""
 

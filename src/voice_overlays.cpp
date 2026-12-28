@@ -3,6 +3,9 @@
 #include "microphone_meter.hpp"
 #include "overlay_drawing.hpp"
 
+#ifdef __APPLE__
+#include "wide_text.hpp"
+#else
 #include <dwmapi.h>
 #include <timeapi.h>
 #include <windowsx.h>
@@ -12,6 +15,7 @@
 #define GLFW_NATIVE_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 #include <GLFW/glfw3native.h>
+#endif
 
 #include <array>
 #include <chrono>
@@ -26,6 +30,16 @@
 #include <utility>
 
 namespace waifu {
+#ifdef __APPLE__
+namespace {
+
+// Clicks go through it. Like a topmost window it also shows over full-screen apps.
+HWND createOverlay(const char* title, mac::OverlayWindow::Mouse mouse = {}) {
+    return {new mac::OverlayWindow(title, std::move(mouse))};
+}
+
+} // namespace
+#endif
 
 // Draws on its own thread, in step with the display, so rendering the character does not make the wave stutter.
 struct MicrophoneOverlay::Impl {
@@ -122,6 +136,9 @@ struct MicrophoneOverlay::Impl {
     void readLevel(Clock::time_point now) {
         if (now < nextRead) return;
         nextRead = now + std::chrono::milliseconds(10);
+#ifdef __APPLE__
+        std::ifstream input(levelFile);
+#else
         const auto file = CreateFileW(levelFile.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                       nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (file == INVALID_HANDLE_VALUE) return;
@@ -131,6 +148,7 @@ struct MicrophoneOverlay::Impl {
         CloseHandle(file);
         if (!read) return;
         std::istringstream input(std::string(text, length));
+#endif
         std::uint64_t sequence{};
         float sample{};
         if (!(input >> sequence >> sample) || sequence == lastSample || !std::isfinite(sample)) return;
@@ -156,16 +174,22 @@ struct MicrophoneOverlay::Impl {
                 wanted = enabled;
                 studioWindow = studio;
             }
+#ifdef _WIN32
             MSG message;
             while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
+#endif
             const auto now = Clock::now();
             const float elapsed = std::min(std::chrono::duration<float>(now - previous).count(), 0.1f);
             previous = now;
             if (!frame(now, elapsed, wanted, studioWindow)) continue;
+#ifdef __APPLE__
+            std::this_thread::sleep_until(now + std::chrono::microseconds(8300)); // The fastest Mac screens draw every 8.3 ms.
+#else
             // Wait for the desktop's next frame. If that does not wait, sleep so this never spins.
             if (FAILED(DwmFlush()) || Clock::now() - now < std::chrono::milliseconds(2)) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(4));
             }
+#endif
         }
     }
 
@@ -193,8 +217,12 @@ struct MicrophoneOverlay::Impl {
             if (!GetMonitorInfoW(monitor, &info)) return true;
         }
         if (!window) {
+#ifdef __APPLE__
+            window = createOverlay("compAInion Microphone");
+#else
             window = CreateWindowExW(overlayStyles, L"STATIC", L"compAInion Microphone", WS_POPUP,
                                      0, 0, 0, 0, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+#endif
             if (!window) fail("Could not create the microphone overlay");
         }
         if (!visible) meter.silence();
@@ -324,16 +352,24 @@ struct TranscriptOverlay::Impl {
         const int line = std::lround(lineHeight * dpiScale);
         mask.resize(inner, line * maxLines);
         std::fill_n(static_cast<std::uint8_t*>(mask.pixels), static_cast<std::size_t>(inner) * line * maxLines * 4, std::uint8_t{0});
+#ifdef __APPLE__
+        const mac::OverlayFont font(ThoughtBubbleSettings::interTypeface, fontSize * dpiScale, true);
+#else
         const auto font = CreateFontW(-std::lround(fontSize * dpiScale), 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE,
                                       DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
                                       DEFAULT_PITCH, thoughtTypeface(ThoughtBubbleSettings::interTypeface));
         const auto previousFont = font ? SelectObject(mask.dc, font) : nullptr;
+#endif
         std::vector<std::wstring_view> wrapped;
         for (std::wstring_view rest = text; !rest.empty();) {
+#ifdef __APPLE__
+            const auto fit = static_cast<int>(font.fit(rest.substr(0, 400), inner));
+#else
             int fit = 0;
             SIZE extent{};
             const int candidate = static_cast<int>(std::min<std::size_t>(rest.size(), 400));
             GetTextExtentExPointW(mask.dc, rest.data(), candidate, inner, &fit, nullptr, &extent);
+#endif
             auto end = static_cast<std::size_t>(std::max(fit, 1));
             if (end < rest.size() && rest[end] != L' ') {
                 if (const auto space = rest.rfind(L' ', end); space != std::wstring_view::npos && space > 0) end = space;
@@ -344,7 +380,9 @@ struct TranscriptOverlay::Impl {
         if (wrapped.size() > maxLines) wrapped.erase(wrapped.begin(), wrapped.end() - maxLines);
         // The box grows with the text but does not shrink when a correction is shorter.
         lines = std::max(lines, static_cast<int>(wrapped.size()));
+#ifdef _WIN32
         SetBkMode(mask.dc, TRANSPARENT);
+#endif
         // Left-aligned, so the words already on screen stay where they are when one is added.
         auto word = words.begin();
         for (std::size_t i = 0; i < wrapped.size(); ++i) {
@@ -354,6 +392,12 @@ struct TranscriptOverlay::Impl {
             for (; word != words.end() && word->start < lineEnd; ++word) {
                 // A word wider than the box continues on the next line.
                 const auto start = std::max(word->start, lineStart), end = std::min(word->end, lineEnd);
+#ifdef __APPLE__
+                const auto before = font.width(wrapped[i].substr(0, start - lineStart));
+                font.draw(mask, std::wstring_view(text).substr(start, end - start),
+                          {before, static_cast<LONG>(i) * line, inner, static_cast<LONG>(i + 1) * line}, false,
+                          static_cast<BYTE>(std::lround(255.0f * word->strength)));
+#else
                 SIZE before{};
                 GetTextExtentPoint32W(mask.dc, wrapped[i].data(), static_cast<int>(start - lineStart), &before);
                 const auto shade = static_cast<BYTE>(std::lround(255.0f * word->strength));
@@ -361,12 +405,15 @@ struct TranscriptOverlay::Impl {
                 RECT area{before.cx, static_cast<LONG>(i) * line, inner, static_cast<LONG>(i + 1) * line};
                 DrawTextW(mask.dc, text.data() + start, static_cast<int>(end - start), &area,
                           DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_LEFT | DT_NOCLIP);
+#endif
                 if (word->end > lineEnd) break;
             }
         }
+#ifdef _WIN32
         GdiFlush();
         if (previousFont) SelectObject(mask.dc, previousFont);
         if (font) DeleteObject(font);
+#endif
 
         const float height = lines * lineHeight + 2 * paddingY;
         bitmap.resize(std::lround((width + 2 * margin) * dpiScale), std::lround((height + 2 * margin) * dpiScale));
@@ -377,7 +424,7 @@ struct TranscriptOverlay::Impl {
         const int top = std::lround((margin + paddingY) * dpiScale);
         for (LONG y = 0; y < bitmap.size.cy; ++y) {
             const float dy = (static_cast<float>(y) + 0.5f - bitmap.size.cy * 0.5f) / dpiScale;
-            const int maskRow = mask.size.cy - 1 - (static_cast<int>(bitmap.size.cy - 1 - y) - top);
+            const int maskRow = static_cast<int>(mask.size.cy) - 1 - (static_cast<int>(bitmap.size.cy - 1 - y) - top);
             for (LONG x = 0; x < bitmap.size.cx; ++x) {
                 auto& pixel = pixels[y * bitmap.size.cx + x];
                 pixel = {};
@@ -432,8 +479,12 @@ struct TranscriptOverlay::Impl {
             if (!GetMonitorInfoW(monitor, &info)) return;
         }
         if (!window) {
+#ifdef __APPLE__
+            window = createOverlay("compAInion Transcript");
+#else
             window = CreateWindowExW(overlayStyles, L"STATIC", L"compAInion Transcript", WS_POPUP,
                                      0, 0, 0, 0, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+#endif
             if (!window) fail("Could not create the transcript overlay");
             setCaptureHidden(captureHidden);
         }
@@ -453,7 +504,9 @@ struct TranscriptOverlay::Impl {
 
     void setCaptureHidden(bool hidden) {
         captureHidden = hidden;
+#ifdef _WIN32 // See mac/overlay_window.hpp.
         if (window) SetWindowDisplayAffinity(window, hidden ? excludeFromCapture : WDA_NONE);
+#endif
     }
 };
 
@@ -471,7 +524,7 @@ TranscriptOverlay::Picture TranscriptOverlay::draw(std::string_view text, float 
     overlay.paint(wide(text));
     const auto& bitmap = overlay.bitmap;
     const auto* bytes = static_cast<const std::uint8_t*>(bitmap.pixels);
-    return {bitmap.size.cx, bitmap.size.cy, overlay.lines,
+    return {static_cast<int>(bitmap.size.cx), static_cast<int>(bitmap.size.cy), overlay.lines,
             {bytes, bytes + static_cast<std::size_t>(bitmap.size.cx) * bitmap.size.cy * 4}};
 }
 
@@ -481,7 +534,9 @@ struct QuestionOverlay::Impl {
     static constexpr double waitSeconds = 15.0;
     // A click meant for the app underneath must not answer a question that just appeared.
     static constexpr double settleSeconds = 0.5;
+#ifdef _WIN32
     static constexpr wchar_t windowClass[] = L"compAInionQuestion";
+#endif
 
     HWND window{};
     HMONITOR monitor{};
@@ -505,8 +560,12 @@ struct QuestionOverlay::Impl {
                 std::lround(right * dpiScale), std::lround(bottom * dpiScale)};
     }
 
+#ifdef __APPLE__
+    int buttonAt(POINT point) const {
+#else
     int buttonAt(LPARAM position) const {
         const POINT point{static_cast<short>(LOWORD(position)), static_cast<short>(HIWORD(position))};
+#endif
         for (int index = 0; index < 2; ++index) {
             const auto area = button(index);
             if (PtInRect(&area, point)) return index;
@@ -514,6 +573,33 @@ struct QuestionOverlay::Impl {
         return -1;
     }
 
+#ifdef __APPLE__
+    // As in message below. Returns whether it chose the cursor.
+    bool mouse(const mac::OverlayMouse& event) {
+        using Kind = mac::OverlayMouse::Kind;
+        const int at = event.kind == Kind::Leave ? -1 : buttonAt({static_cast<LONG>(event.x), static_cast<LONG>(event.y)});
+        switch (event.kind) {
+        case Kind::Move:
+        case Kind::Leave:
+            if (event.kind == Kind::Leave) pressed = -1;
+            if (std::exchange(hovered, at) != at) repaint = true;
+            break;
+        case Kind::LeftDown:
+        case Kind::LeftDouble:
+            pressed = shownFor >= settleSeconds ? at : -1;
+            break;
+        case Kind::LeftUp:
+            if (const int index = std::exchange(pressed, -1); index >= 0 && index == at)
+                answer = index == 1 ? Answer::Yes : Answer::No;
+            break;
+        case Kind::Cursor:
+            window.overlay->setCursor(at >= 0 ? mac::OverlayCursor::Hand : mac::OverlayCursor::Arrow);
+            return true;
+        default: break;
+        }
+        return false;
+    }
+#else
     static LRESULT CALLBACK message(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
         if (message == WM_NCCREATE) {
             const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lparam);
@@ -547,21 +633,33 @@ struct QuestionOverlay::Impl {
         default: return DefWindowProcW(window, message, wparam, lparam);
         }
     }
+#endif
 
     void paint() {
         const SIZE size{std::lround((width + 2 * margin) * dpiScale), std::lround((height + 2 * margin) * dpiScale)};
         bitmap.resize(size.cx, size.cy);
         mask.resize(size.cx, size.cy);
         std::fill_n(static_cast<std::uint8_t*>(mask.pixels), static_cast<std::size_t>(size.cx) * size.cy * 4, std::uint8_t{0});
+#ifdef __APPLE__
+        const mac::OverlayFont font(ThoughtBubbleSettings::interTypeface, fontSize * dpiScale, true);
+#else
         const auto font = CreateFontW(-std::lround(fontSize * dpiScale), 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE,
                                       DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
                                       DEFAULT_PITCH, thoughtTypeface(ThoughtBubbleSettings::interTypeface));
         const auto previousFont = font ? SelectObject(mask.dc, font) : nullptr;
+#endif
+#ifdef _WIN32
         SetBkMode(mask.dc, TRANSPARENT);
         SetTextColor(mask.dc, RGB(255, 255, 255));
+#endif
         const std::array buttons{button(0), button(1)};
         RECT area{std::lround((margin + padding) * dpiScale), std::lround((margin + 13.0f) * dpiScale),
                   std::lround((margin + width - padding) * dpiScale), buttons[0].top - std::lround(5.0f * dpiScale)};
+#ifdef __APPLE__
+        font.drawWrapped(mask, question, area);
+        font.draw(mask, L"No", buttons[0], true);
+        font.draw(mask, L"Yes", buttons[1], true);
+#else
         DrawTextW(mask.dc, question.data(), static_cast<int>(question.size()), &area,
                   DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL | DT_END_ELLIPSIS);
         constexpr std::array labels{L"No", L"Yes"};
@@ -572,6 +670,7 @@ struct QuestionOverlay::Impl {
         GdiFlush();
         if (previousFont) SelectObject(mask.dc, previousFont);
         if (font) DeleteObject(font);
+#endif
 
         const auto box = [&](float x, float y, float halfWidth, float halfHeight, float radius) {
             const float qx = std::abs(x) - halfWidth + radius, qy = std::abs(y) - halfHeight + radius;
@@ -631,6 +730,9 @@ struct QuestionOverlay::Impl {
             return Answer::None;
         }
         if (!window) {
+#ifdef __APPLE__
+            window = createOverlay("compAInion Question", [this](const mac::OverlayMouse& event) { return mouse(event); });
+#else
             WNDCLASSW description{};
             description.lpfnWndProc = message;
             description.hInstance = GetModuleHandleW(nullptr);
@@ -640,6 +742,7 @@ struct QuestionOverlay::Impl {
             window = CreateWindowExW(overlayStyles & ~WS_EX_TRANSPARENT, windowClass, L"compAInion Question", WS_POPUP,
                                      0, 0, 0, 0, nullptr, nullptr, GetModuleHandleW(nullptr), this);
             if (!window) fail("Could not create the question window");
+#endif
             setCaptureHidden(captureHidden);
         }
         MONITORINFO info{};
@@ -664,7 +767,9 @@ struct QuestionOverlay::Impl {
 
     void setCaptureHidden(bool hidden) {
         captureHidden = hidden;
+#ifdef _WIN32 // See mac/overlay_window.hpp.
         if (window) SetWindowDisplayAffinity(window, hidden ? excludeFromCapture : WDA_NONE);
+#endif
     }
 };
 
@@ -682,7 +787,7 @@ TranscriptOverlay::Picture QuestionOverlay::draw(std::string_view question, floa
     overlay.paint();
     const auto& bitmap = overlay.bitmap;
     const auto* bytes = static_cast<const std::uint8_t*>(bitmap.pixels);
-    return {bitmap.size.cx, bitmap.size.cy, 1,
+    return {static_cast<int>(bitmap.size.cx), static_cast<int>(bitmap.size.cy), 1,
             {bytes, bytes + static_cast<std::size_t>(bitmap.size.cx) * bitmap.size.cy * 4}};
 }
 

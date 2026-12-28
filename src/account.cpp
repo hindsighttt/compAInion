@@ -3,11 +3,16 @@
 #include "files.hpp"
 #include "json_reader.hpp"
 
+#ifdef _WIN32
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <dpapi.h>
 #include <winhttp.h>
+#else
+#include "mac/system_http.hpp"
+#include "mac/system_secret.hpp"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -29,7 +34,11 @@ using std::chrono::seconds;
 
 namespace {
 
+#ifdef _WIN32
 constexpr const wchar_t* serverHost = L"ztqnusugdvlwrttfgdti.supabase.co";
+#else
+constexpr const char* serverAddress = "https://ztqnusugdvlwrttfgdti.supabase.co";
+#endif
 constexpr std::string_view serverPath = "/functions/v1/api";
 constexpr std::size_t largestAnswer = 64u << 10;
 constexpr seconds lookEvery = std::chrono::hours(6), lookAgain = std::chrono::minutes(10);
@@ -49,6 +58,7 @@ std::string wordIn(const Json& answer, std::string_view name, std::size_t longes
     return found && plainWord(found->text, longest) ? found->text : std::string();
 }
 
+#ifdef _WIN32
 std::string computerName() {
     std::wstring name(256, L'\0');
     DWORD size = static_cast<DWORD>(name.size());
@@ -56,10 +66,29 @@ std::string computerName() {
     name.resize(std::min<std::size_t>(size, 60)); // The server's limit.
     return utf8(fs::path(name));
 }
+#else
+std::string computerName() {
+    auto name = mac::computerName();
+    if (name.empty()) return "Mac";
+    if (name.size() > 60) name.resize(60); // The server's limit.
+    return name;
+}
+#endif
 
+#ifdef _WIN32
 struct CloseConnection { void operator()(void* handle) const { WinHttpCloseHandle(handle); } };
 using Connection = std::unique_ptr<void, CloseConnection>;
 struct FreeLocal { void operator()(void* memory) const { LocalFree(memory); } };
+#else
+// What the token in account.key is encrypted with.
+std::string tokenKey([[maybe_unused]] bool create) {
+#ifdef ACCOUNT_TESTING // Only in tests/account_test.cpp, which must not touch this person's keychain.
+    return std::string(32, 'k');
+#else
+    return mac::keychainKey(create);
+#endif
+}
+#endif
 
 } // namespace
 
@@ -82,11 +111,19 @@ static std::optional<AccountPlan> planIn(const Json& answer) {
     std::tm time{};
     // The database works in UTC.
     if (plan.id.empty() || !voice || !voiceUsed || !replies || !repliesUsed || !resets ||
+#ifdef _WIN32
         sscanf_s(resets->text.c_str(), "%4d-%2d-%2dT%2d:%2d:%2d", &time.tm_year, &time.tm_mon, &time.tm_mday, &time.tm_hour, &time.tm_min, &time.tm_sec) != 6)
+#else
+        std::sscanf(resets->text.c_str(), "%4d-%2d-%2dT%2d:%2d:%2d", &time.tm_year, &time.tm_mon, &time.tm_mday, &time.tm_hour, &time.tm_min, &time.tm_sec) != 6)
+#endif
         return std::nullopt;
     time.tm_year -= 1900;
     --time.tm_mon;
+#ifdef _WIN32
     plan.resetsAt = _mkgmtime64(&time);
+#else
+    plan.resetsAt = timegm(&time);
+#endif
     if (plan.resetsAt < 0) return std::nullopt;
     plan.voiceSeconds = *voice;
     plan.voiceSecondsUsed = *voiceUsed;
@@ -100,6 +137,7 @@ std::optional<AccountPlan> readAccountPlan(std::string_view json) {
 }
 
 // ----- The token -----------------------------------------------------------------------------------
+#ifdef _WIN32
 std::string loadAccountToken(const fs::path& file) {
     auto kept = readFile(file);
     if (kept.empty() || kept.size() > 8192) return {};
@@ -118,6 +156,20 @@ void saveAccountToken(const fs::path& file, std::string_view token) {
     fs::create_directories(file.parent_path());
     replaceFile(file, "Could not save the account's token", [&](auto& stream) { stream.write(reinterpret_cast<const char*>(out.pbData), out.cbData); }, std::ios::binary);
 }
+#else
+std::string loadAccountToken(const fs::path& file) {
+    const auto kept = readFile(file);
+    if (kept.empty() || kept.size() > 8192) return {};
+    const auto token = mac::unseal({kept.data(), kept.size()}, tokenKey(false));
+    return token && plainWord(*token, 200) ? *token : std::string();
+}
+void saveAccountToken(const fs::path& file, std::string_view token) {
+    const auto sealed = mac::seal(token, tokenKey(true));
+    if (sealed.empty()) throw std::runtime_error("macOS could not encrypt the account's token");
+    fs::create_directories(file.parent_path());
+    replaceFile(file, "Could not save the account's token", [&](auto& stream) { stream.write(sealed.data(), static_cast<std::streamsize>(sealed.size())); }, std::ios::binary);
+}
+#endif
 
 // ----- The thread ----------------------------------------------------------------------------------
 struct Account::Work {
@@ -141,14 +193,26 @@ struct Account::Work {
     Clock::time_point lookedAt{};
     std::atomic<bool> stopping = false;
     bool finished = false;
-    HINTERNET request = nullptr; // The one being waited for, which stop() closes.
+    // The one being waited for, which stop() closes.
+#ifdef _WIN32
+    HINTERNET request = nullptr;
+#else
+    std::shared_ptr<mac::HttpStream> request;
+#endif
 
     // Only the thread uses these.
     std::string token, deviceCode;
     Clock::time_point lookAt, pollAt, expiresAt;
     seconds interval{5};
 
-    Answer ask(const wchar_t* method, std::string_view path, const std::string& body, std::string_view bearer);
+#ifdef _WIN32
+    using Method = const wchar_t*;
+    static constexpr Method post = L"POST", get = L"GET";
+#else
+    using Method = const char*;
+    static constexpr Method post = "POST", get = "GET";
+#endif
+    Answer ask(Method method, std::string_view path, const std::string& body, std::string_view bearer);
     void run();
     void begin();
     void poll();
@@ -163,6 +227,7 @@ struct Account::Work {
     }
 };
 
+#ifdef _WIN32
 Account::Work::Answer Account::Work::ask(const wchar_t* method, std::string_view path, const std::string& body, std::string_view bearer) {
     Answer answer;
     const Connection session(WinHttpOpen(L"compAInion", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
@@ -219,9 +284,53 @@ Account::Work::Answer Account::Work::ask(const wchar_t* method, std::string_view
     answer.body = JsonReader(text).read();
     return answer;
 }
+#else
+Account::Work::Answer Account::Work::ask(const char* method, std::string_view path, const std::string& body, std::string_view bearer) {
+    Answer answer;
+    std::string server = serverAddress;
+#ifdef ACCOUNT_TESTING // Only in tests/account_test.cpp: a server on this computer answers.
+    const char* testPort = std::getenv("ACCOUNT_TEST_PORT");
+    if (!testPort) return answer;
+    server = std::string("http://127.0.0.1:") + testPort;
+#endif
+    mac::HttpRequest wanted;
+    wanted.method = method;
+    wanted.url = server + std::string(serverPath) + std::string(path);
+    wanted.headers = {"Content-Type: application/json"};
+    if (!bearer.empty()) wanted.headers.push_back("Authorization: Bearer " + std::string(bearer));
+    wanted.body = body;
+    wanted.timeoutSeconds = 20;
+    wanted.followRedirects = false; // The token must not follow one to somewhere else.
+    std::shared_ptr<mac::HttpStream> made;
+    {
+        const std::lock_guard hold(lock);
+        if (stopping) return answer;
+        request = made = mac::HttpStream::open(wanted);
+    }
+    struct Finish { // Lets go of the request, unless stop() already did.
+        Work& work;
+        ~Finish() {
+            const std::lock_guard hold(work.lock);
+            work.request.reset();
+        }
+    } finish{*this};
+    const int code = made->status();
+    if (!code) return answer;
+    std::string text;
+    for (std::string piece;;) {
+        if (!made->read(piece)) return answer;
+        if (piece.empty()) break;
+        text += piece;
+        if (text.size() > largestAnswer) return answer;
+    }
+    answer.code = code;
+    answer.body = JsonReader(text).read();
+    return answer;
+}
+#endif
 
 void Account::Work::begin() {
-    const auto answer = ask(L"POST", "/device/start", "{\"name\":" + jsonText(computerName()) + ",\"app_version\":" + jsonText(version) + "}", {});
+    const auto answer = ask(post, "/device/start", "{\"name\":" + jsonText(computerName()) + ",\"app_version\":" + jsonText(version) + "}", {});
     const auto word = [&](std::string_view name) { return answer.code == 200 && answer.body ? wordIn(*answer.body, name, 200) : std::string(); };
     const std::string secret = word("device_code"), code = word("user_code");
     if (secret.empty() || code.empty() || code.size() > 12) {
@@ -243,7 +352,7 @@ void Account::Work::poll() {
         publish({Stage::SignedOut, Problem::Expired, {}, {}});
         return;
     }
-    const auto answer = ask(L"POST", "/device/poll", "{\"device_code\":" + jsonText(deviceCode) + "}", {});
+    const auto answer = ask(post, "/device/poll", "{\"device_code\":" + jsonText(deviceCode) + "}", {});
     if (stopping) return;
     pollAt = Clock::now() + interval;
     if (answer.code == 410 && answer.says("expired")) {
@@ -278,7 +387,7 @@ void Account::Work::look() {
         lookedAt = Clock::now();
         asked.look = false;
     }
-    const auto answer = ask(L"GET", "/me?app_version=" + version, {}, token);
+    const auto answer = ask(get, "/me?app_version=" + version, {}, token);
     if (stopping) return;
     // Only our own server's word counts. Any other refusal, such as a hotel's sign-in page, isn't about this PC.
     if (answer.code == 401 && answer.says("signed_out")) {
@@ -301,7 +410,7 @@ void Account::Work::look() {
 }
 
 void Account::Work::tellSignedOut(const std::string& old) {
-    const auto answer = ask(L"POST", "/device/sign-out", "{}", old);
+    const auto answer = ask(post, "/device/sign-out", "{}", old);
     if (stopping || answer.code == 200 || (answer.code == 401 && answer.says("signed_out"))) return;
     const std::lock_guard hold(lock);
     if (status.stage == Stage::SignedOut && status.problem == Problem::None) status.problem = Problem::StillListed;
@@ -349,7 +458,11 @@ void Account::stop() {
     if (!work) return;
     std::unique_lock hold(work->lock);
     work->stopping = true;
+#ifdef _WIN32
     if (work->request) WinHttpCloseHandle(std::exchange(work->request, nullptr)); // Ends the wait for the network.
+#else
+    if (work->request) std::exchange(work->request, nullptr)->cancel(); // Ends the wait for the network.
+#endif
     work->wake.notify_all();
     // It keeps what it needs alive, so if Windows doesn't let go in time, nobody has to wait for it.
     work->wake.wait_for(hold, seconds(2), [&] { return work->finished; });

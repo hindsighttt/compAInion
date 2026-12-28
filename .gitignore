@@ -40,6 +40,9 @@ CMakeUserPresets.json
 *credentials*
 *secret*
 *token*
+# Code that keeps the account's token in the Mac's keychain, not a secret itself.
+!/src/mac/system_secret.hpp
+!/src/mac/system_secret.mm
 
 # Python
 __pycache__/

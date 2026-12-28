@@ -179,9 +179,18 @@ ImFont* addFont(const char* name, int ascent, int descent, float reference, bool
     // Names and typed text can be in any script, so Windows' own fonts fill in the rest.
     const float em = reference * 1000.0f / static_cast<float>(ascent - descent);
     const bool strong = std::string_view(name).find("Regular") == std::string_view::npos;
+#ifdef __APPLE__
+    static_cast<void>(strong);
+    const fs::path folder("/System/Library/Fonts");
+    for (const auto& [file, total] : {std::pair{"HelveticaNeue.ttc", 1.165f}, std::pair{"\xE3\x83\x92\xE3\x83\xA9\xE3\x82\xAE\xE3\x83\x8E\xE8\xA7\x92\xE3\x82\xB4\xE3\x82\xB7\xE3\x83\x83\xE3\x82\xAF W3.ttc", 1.0f}, // Hiragino Sans.
+                                      std::pair{"Hiragino Sans GB.ttc", 1.0f}, std::pair{"AppleSDGothicNeo.ttc", 1.2f}, std::pair{"Apple Symbols.ttf", 0.9165f},
+                                      std::pair{"Supplemental/Arial Unicode.ttf", 1.34f}}) {
+        const fs::path path = folder / file;
+#else
     for (const auto& [file, total] : {std::pair{strong ? "seguisb.ttf" : "segoeui.ttf", 1.33f}, std::pair{"YuGothM.ttc", 1.0f},
                                       std::pair{"msyh.ttc", 1.32f}, std::pair{"malgun.ttf", 1.33f}, std::pair{"seguisym.ttf", 1.33f}}) {
         const fs::path path = fs::path("C:/Windows/Fonts") / file;
+#endif
         if (!fs::exists(path)) continue;
         ImFontConfig config;
         config.MergeMode = true;
@@ -678,6 +687,13 @@ void beforeFrame(ImGuiContext* context, ImGuiContextHook*) {
     ImGuiIO& io = g.IO;
     // Below the design's smallest size everything is drawn smaller instead of falling apart.
     currentScale = baseScale;
+#ifdef __APPLE__
+    // Only here the backend counts in points instead of pixels.
+    const ImVec2 density = io.DisplayFramebufferScale;
+    if (density.x > 0 && density.y > 0) io.DisplaySize = {io.DisplaySize.x * density.x, io.DisplaySize.y * density.y};
+#else
+    constexpr ImVec2 density{1, 1};
+#endif
     if (io.DisplaySize.x > 1 && io.DisplaySize.y > 1)
         currentScale = std::min({baseScale, io.DisplaySize.x / smallest.x, io.DisplaySize.y / smallest.y});
     io.DisplaySize = {io.DisplaySize.x / currentScale, io.DisplaySize.y / currentScale};
@@ -691,10 +707,14 @@ void beforeFrame(ImGuiContext* context, ImGuiContextHook*) {
         for (const auto& event : std::exchange(playback.events, {})) event();
     } else {
         for (auto& event : g.InputEventsQueue) {
+#ifdef __APPLE__
+            // Cmd+C and the others work in text as people here expect, next to the Ctrl ones.
+            if (event.Type == ImGuiInputEventType_Key && event.EventId >= patchedEvents && event.Key.Key == ImGuiMod_Super) event.Key.Key = ImGuiMod_Ctrl;
+#endif
             if (event.Type != ImGuiInputEventType_MousePos || event.EventId < patchedEvents) continue;
             if (event.MousePos.PosX > -FLT_MAX * 0.5f) {
-                event.MousePos.PosX /= currentScale;
-                event.MousePos.PosY /= currentScale;
+                event.MousePos.PosX *= density.x / currentScale;
+                event.MousePos.PosY *= density.y / currentScale;
             }
         }
     }

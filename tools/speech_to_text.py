@@ -61,7 +61,8 @@ def decode_long(decode, audio):
 def model_file(folder, name):
     path = folder / name
     if not path.is_file() or path.stat().st_size == 0:
-        raise FileNotFoundError(f"Missing {path.name}. Run tools/setup_speech_to_text.ps1.")
+        setup = "Setup.command" if sys.platform == "darwin" else "tools/setup_speech_to_text.ps1"
+        raise FileNotFoundError(f"Missing {path.name}. Run {setup}.")
     return str(path)
 
 
@@ -748,7 +749,7 @@ def main():
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--file", type=Path, help="Audio file for transcription or comparison")
     source.add_argument("--mic", action="store_true", help="Listen on the microphone until Ctrl+C")
-    source.add_argument("--system-audio", action="store_true", help="Listen to Windows computer audio until Ctrl+C")
+    source.add_argument("--system-audio", action="store_true", help="Listen to what the computer plays until Ctrl+C")
     source.add_argument("--devices", action="store_true", help="List local audio devices")
     parser.add_argument("--engine", choices=(*ENGINES, "all"))
     parser.add_argument("--models", type=Path, default=MODEL_DIR)

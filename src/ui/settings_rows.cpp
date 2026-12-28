@@ -4,10 +4,14 @@
 #include "capture.hpp"
 #include "files.hpp"
 
+#ifdef _WIN32
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shellapi.h>
+#else
+#include "mac/system.hpp"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -26,9 +30,21 @@ constexpr Type help12{Face::Regular, 12, 19.5f};
 
 } // namespace
 
+#ifdef __APPLE__
+void openWithWindows(const char* target) {
+    if (!capturing()) waifu::mac::open(target);
+}
+void openWithWindows(const wchar_t* target) {
+    const std::wstring_view address(target); // Web addresses, which are ASCII.
+    std::string narrow;
+    for (const wchar_t c : address) narrow += static_cast<char>(c);
+    openWithWindows(narrow.c_str());
+}
+#else
 void openWithWindows(const wchar_t* target) {
     if (!capturing()) ShellExecuteW(nullptr, L"open", target, nullptr, nullptr, SW_SHOWNORMAL);
 }
+#endif
 
 // ----- The list ----------------------------------------------------------------------------------
 void Settings::section(std::string_view title, std::string_view help, bool* toggle, bool* toggled, bool startsOpen) {
