@@ -216,10 +216,14 @@ class Updater(Base):
     def test_continues_a_download_that_was_cut_off(self):
         self.github.cut = 2 << 20
         self.assertEqual(self.run_updater("open", "for:failed 0.10.0")[-1], "failed 0.10.0")
-        self.assertEqual((self.updates / "compAInion-Setup-0.10.0.exe.part").stat().st_size, 2 << 20)
+        kept = (self.updates / "compAInion-Setup-0.10.0.exe.part").stat().st_size
+        if sys.platform == "darwin":  # macOS may throw away the last of what arrived before the connection broke.
+            self.assertTrue(0 < kept <= 2 << 20, kept)
+        else:
+            self.assertEqual(kept, 2 << 20)
         self.github.cut = None
         self.run_updater("open", "for:ready 0.10.0")
-        self.assertEqual(self.github.downloads, [None, f"bytes={2 << 20}-"])
+        self.assertEqual(self.github.downloads, [None, f"bytes={kept}-"])
         self.assertEqual(self.github.questions, 1)
         self.assertEqual((self.updates / "compAInion-Setup-0.10.0.exe").read_bytes(), INSTALLER)
 
@@ -455,6 +459,7 @@ class App(Base):
             self.assertNotIn(name.encode("utf-16-le"), APP.read_bytes())
 
 
+@unittest.skipIf(os.environ.get("WAIFU_NO_GRAPHICS"), "this computer has no OpenGL 3.3")
 class Interface(Base):
     """The real interface, drawn by a script in a hidden window."""
 

@@ -87,6 +87,11 @@ class Drawing(unittest.TestCase):
             draw(self.folder, ApprovalRequest("?", title="Do it?", allow="Allow", block=("picture", "x")))
 
 
+def settle():
+    """Waits until the prompt takes clicks: after half a second of being drawn, which GitHub's slow computers need longer for."""
+    sleep(6 if os.environ.get("GITHUB_ACTIONS") else 0.9)
+
+
 class Window(unittest.TestCase):
     def setUp(self):
         directory = TemporaryDirectory()
@@ -172,7 +177,7 @@ class Window(unittest.TestCase):
     def test_the_buttons(self):
         for button, allowed in ((1, True), (0, False)):
             window, answer = self.start()
-            sleep(0.7)
+            settle()
             self.click(window, button)
             self.assertIs(answer(), allowed)
             self.until(lambda: not self.window())
@@ -181,14 +186,14 @@ class Window(unittest.TestCase):
     def test_a_click_right_after_it_opens_does_not_count(self):
         window, answer = self.start()
         self.click(window, 1)
-        sleep(0.9)
+        settle()
         self.assertTrue(self.window())
         self.key(window, ESCAPE)
         self.assertIs(answer(), False)
 
     def test_enter_needs_a_chosen_button(self):
         window, answer = self.start()
-        sleep(0.7)
+        settle()
         self.key(window, ENTER, END, ENTER)
         sleep(0.3)
         self.assertTrue(self.window())
@@ -246,7 +251,7 @@ class Window(unittest.TestCase):
     def test_a_busy_app_on_a_mac(self):
         """The main thread holds AppKit's windows. While it is held up, clicks wait and still count by when they were made."""
         window, answer = self.start()
-        sleep(0.7)
+        settle()
         self.tell("busy 1200")
         self.click(window, 1)
         self.assertIs(answer(), True)

@@ -71,6 +71,9 @@ def main():
 
     physics = [name for name in ("keyed_motion", "loop_momentum", "character_file") if args.name in name]
     viewer = args.name in "smoke_test"
+    if viewer and os.environ.get("WAIFU_NO_GRAPHICS"):  # Set in .github/workflows/build.yml.
+        viewer = False
+        print("skip smoke_test (this computer has no OpenGL 3.3)", flush=True)
     updates = args.name in "updates"
     account = args.name in "account"
     prompt = args.name in "approval_prompt"
