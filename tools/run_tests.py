@@ -58,7 +58,6 @@ def main():
     parser.add_argument("--build", type=Path, default=PROJECT / "build")
     parser.add_argument("--python", type=Path,
                         default=PROJECT / "build/stt-venv" / ("Scripts/python.exe" if WINDOWS else "bin/python"))
-    parser.add_argument("--skip", action="append", default=[], metavar="NAME", help="leave out the test with exactly this name; can be repeated")
     parser.add_argument("--setup", action="store_true", help="also test the installer")
     args = parser.parse_args()
     build = args.build.resolve()
@@ -68,21 +67,19 @@ def main():
     together = [(file.stem.removeprefix("test_"), [python, file], quiet)
                 for file in sorted((PROJECT / "tools").glob("test_*.py")) if file.stem not in MANUAL | BUILT]
     together += [(name, ["node", "--test", PROJECT / f"tools/test_{name}.mjs"], {"VOICE_EXIT_BUILD": str(build)}) for name in ("mcp_client", "locate_on_screen", "voice_exit")]
-    together = [test for test in together if args.name in test[0] and test[0] not in args.skip]
+    together = [test for test in together if args.name in test[0]]
 
-    physics = [name for name in ("keyed_motion", "loop_momentum", "character_file") if args.name in name and name not in args.skip]
-    viewer = args.name in "smoke_test" and "smoke_test" not in args.skip
-    updates = args.name in "updates" and "updates" not in args.skip
-    account = args.name in "account" and "account" not in args.skip
-    prompt = args.name in "approval_prompt" and "approval_prompt" not in args.skip
+    physics = [name for name in ("keyed_motion", "loop_momentum", "character_file") if args.name in name]
+    viewer = args.name in "smoke_test"
+    updates = args.name in "updates"
+    account = args.name in "account"
+    prompt = args.name in "approval_prompt"
     setup = args.setup and args.name in "setup"
     if not WINDOWS:
         setup = False
         for name, reason in WINDOWS_ONLY.items():
             if args.name in name:
                 print(f"skip {name} ({reason})", flush=True)
-    for name in args.skip:
-        print(f"skip {name} (--skip)", flush=True)
     results = []
 
     targets = ["waifu_tests"] * bool(physics or updates or account or prompt) + ["waifu_setup_test", "waifu_setup_pack"] * setup

@@ -1,5 +1,5 @@
-# Builds compAInion and runs its automatic tests on Windows and on a Mac.
-name: Build
+# Builds compAInion and runs its automatic tests on a Mac. The Windows version is built and tested by hand.
+name: macOS build
 
 on:
   push:
@@ -16,18 +16,9 @@ concurrency:
 
 jobs:
   build:
-    name: ${{ matrix.name }}
-    runs-on: ${{ matrix.system }}
+    name: macOS
+    runs-on: macos-latest
     timeout-minutes: 45
-    strategy:
-      fail-fast: false # One system's failure says nothing about the other.
-      matrix:
-        include:
-          - name: Windows
-            system: windows-latest
-            skip: --skip smoke_test # It draws with OpenGL 3.3, which GitHub's Windows computers don't have.
-          - name: macOS
-            system: macos-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -42,10 +33,9 @@ jobs:
       - name: Install the Python packages
         run: python -m pip install --disable-pip-version-check -r tools/requirements-runtime.txt Jinja2
       - name: Configure
-        shell: bash
         # CMake would take the newest Python it finds, which may not have the packages above.
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release "-DPython_EXECUTABLE=$(python -c 'import pathlib, sys; print(pathlib.Path(sys.executable).as_posix())')"
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release "-DPython_EXECUTABLE=$(python -c 'import sys; print(sys.executable)')"
       - name: Build
         run: cmake --build build --config Release --parallel 4
       - name: Test
-        run: python tools/run_tests.py ${{ matrix.skip }}
+        run: python tools/run_tests.py
