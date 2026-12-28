@@ -62,7 +62,7 @@ def main():
     together += [(name, ["node", "--test", PROJECT / f"tools/test_{name}.mjs"], {"VOICE_EXIT_BUILD": str(build)}) for name in ("mcp_client", "locate_on_screen", "voice_exit")]
     together = [test for test in together if args.name in test[0]]
 
-    physics = [name for name in ("keyed_motion", "loop_momentum") if args.name in name]
+    physics = [name for name in ("keyed_motion", "loop_momentum", "character_file") if args.name in name]
     viewer = args.name in "smoke_test"
     updates = args.name in "updates"
     account = args.name in "account"

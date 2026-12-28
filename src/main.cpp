@@ -823,6 +823,9 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
                 return;
             }
         }
+        if (!studio::app.scriptedDrop.empty()) input.nextModel = std::exchange(studio::app.scriptedDrop, {});
+        if (input.nextModel && waifu::isCharacterFile(*input.nextModel))
+            waifu::StudioUi::offerCharacter(tuning, *std::exchange(input.nextModel, std::nullopt));
         if (input.nextModel) {
             try {
                 loadModel(*input.nextModel);
@@ -890,8 +893,28 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
             if (pressed(StudioAction::Performance)) tuning.togglePerformanceOverlay();
             if (pressed(StudioAction::Timeline)) tuning.togglePlayback();
             if (reload) reloadRendering();
+            const auto rest = [&](const std::optional<std::size_t>& role) { return role ? avatar->clipName(*role) : std::string_view{}; };
+            studio::app.characterChanged = activeCharacter && (activeCharacter->model != modelPath || activeCharacter->idle != rest(voiceIdle) ||
+                                                               activeCharacter->thinking != rest(voiceThink));
             seeked = frameInterface();
             if (tuning.takeCharacterRenderReload()) reloadRendering();
+            if (const auto added = waifu::StudioUi::takeImported(tuning)) {
+                try {
+                    openCharacter(*added);
+                    studio::lookSaved(settings);
+                    seeked = true;
+                    setTitle();
+                    previous = clock();
+                    tuning.reportStatus("Added " + activeCharacter->entry.name);
+                } catch (const std::exception& error) {
+                    // A model that can't be opened is of no use, so she doesn't stay.
+                    if (!activeCharacter || activeCharacter->entry.id != *added) characters.discard(*added);
+                    tuning.reportStatus(std::string("Could not add her: ") + error.what());
+                    while (glGetError() != GL_NO_ERROR) {}
+                }
+                findHeadshotsDue();
+                refreshCharacters();
+            }
             if (const auto request = tuning.takeCharacterRequest()) {
                 try {
                     if (request->action == waifu::CharacterAction::Open) {
@@ -911,6 +934,10 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
                         studio::lookSaved(settings);
                         findHeadshotsDue();
                         tuning.reportStatus("Saved " + activeCharacter->entry.name);
+                    } else if (request->action == waifu::CharacterAction::Export) {
+                        waifu::StudioUi::startExport(characters, request->id, request->name, request->file);
+                    } else if (request->action == waifu::CharacterAction::Import) {
+                        waifu::StudioUi::startImport(characters);
                     } else {
                         auto profile = snapshot();
 #ifdef _WIN32
@@ -936,6 +963,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
                 } catch (const std::exception& error) {
                     if (request->action == waifu::CharacterAction::Create) tuning.reportCharacterCreateError(error.what());
                     else tuning.reportStatus(error.what());
+                    studio::app.exportNext = false; // Not with changes that couldn't be saved.
                     while (glGetError() != GL_NO_ERROR) {}
                 }
             }

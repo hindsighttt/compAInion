@@ -8,11 +8,15 @@
 
 #include "account.hpp"
 #include "avatar.hpp"
+#include "character_file.hpp"
 #include "render_settings.hpp"
 #include "tuning_panel.hpp"
 #include "updates.hpp"
 
+#include <atomic>
 #include <functional>
+#include <future>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -28,7 +32,7 @@ using ui::Tone;
 
 enum class Workspace { Talk, Look, Motion, Character, Desktop };
 inline const std::array<std::string, 5> workspaceNames{"Talk", "Look", "Motion", "Character", "Desktop"};
-enum class Dialog { None, Palette, SaveAs, Quit, Update };
+enum class Dialog { None, Palette, SaveAs, Quit, Update, ExportUnsaved, ImportCharacter, Transfer };
 enum class Notice { Plain, Good, Warn };
 
 struct Toast {
@@ -37,6 +41,16 @@ struct Toast {
     Notice notice = Notice::Plain;
     std::function<void()> undo;
     double until = 0;
+};
+
+// A character on her way into a file or out of one, on a thread of her own.
+struct Transfer {
+    std::string name;
+    std::filesystem::path file; // Where an export goes. Empty for an import.
+    std::atomic<float> progress = 0;
+    std::atomic<bool> stop = false;
+    std::future<std::string> work; // The new character's ID, for an import.
+    ~Transfer() { stop = true; } // The future then waits for it.
 };
 
 struct App {
@@ -73,6 +87,13 @@ struct App {
     double bubbleAt = 0;
     bool bubbleShown = false;
     bool covered = false; // Something is open over the views, so their shortcuts wait.
+    std::unique_ptr<Transfer> transfer;
+    std::optional<waifu::CharacterFile> offered; // Dropped on the window, and shown before it is added.
+    std::filesystem::path offeredPicture;
+    std::filesystem::path scriptedFile; // Where a capture script saves, as it can't use Windows' dialog.
+    std::filesystem::path scriptedDrop;
+    bool characterChanged = false; // Her model or resting poses aren't as they were saved.
+    bool exportNext = false; // Once the changes are saved.
     std::optional<waifu::RenderSettings> reloadedFrom; // What a reload replaced, to undo it.
 };
 extern App app;
@@ -204,6 +225,14 @@ struct StudioUi {
     static void saveAs(TuningPanel& t);
     static void quit(TuningPanel& t);
     static void confirmUpdate(TuningPanel& t);
+    // Characters as files (character_files.cpp). The main loop has the library, so it starts the work.
+    static void askExport(TuningPanel& t);
+    static void chooseExport(TuningPanel& t);
+    static void offerCharacter(TuningPanel& t, const std::filesystem::path& file);
+    static void startExport(const CharacterLibrary& library, const std::string& id, const std::string& name, const std::filesystem::path& file);
+    static void startImport(const CharacterLibrary& library);
+    static std::optional<std::string> takeImported(TuningPanel& t); // The ID of one that was just added.
+    static void characterFiles(TuningPanel& t);
     static void restartToUpdate(TuningPanel& t);
     static void toasts();
 

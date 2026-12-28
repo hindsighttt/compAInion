@@ -26,10 +26,10 @@ target_include_directories(waifu_imgui SYSTEM PUBLIC "${imgui_SOURCE_DIR}" "${im
 target_link_libraries(waifu_imgui PRIVATE glfw ${CMAKE_DL_LIBS})
 
 add_executable(waifu_viewer
-    src/main.cpp src/character_profile.cpp src/avatar.cpp src/cloth_physics.cpp src/renderer.cpp src/render_settings.cpp src/tuning_panel.cpp src/voice_controls.cpp
+    src/main.cpp src/character_profile.cpp src/character_file.cpp src/avatar.cpp src/cloth_physics.cpp src/renderer.cpp src/render_settings.cpp src/tuning_panel.cpp src/voice_controls.cpp
     src/launch.cpp src/first_start.cpp src/updates.cpp src/account.cpp src/scene.cpp src/self_tests.cpp
     src/background_load.cpp src/ui/kit.cpp src/ui/art.cpp src/ui/theme.cpp src/ui/widgets.cpp src/ui/stage.cpp src/ui/rows.cpp src/ui/settings_rows.cpp
-    src/ui/shell.cpp src/ui/talk.cpp src/ui/look.cpp src/ui/motion.cpp src/ui/character.cpp src/ui/desktop.cpp src/ui/settings.cpp
+    src/ui/shell.cpp src/ui/talk.cpp src/ui/look.cpp src/ui/motion.cpp src/ui/character.cpp src/ui/character_files.cpp src/ui/desktop.cpp src/ui/settings.cpp
     src/ui/dialogs.cpp src/ui/first_start.cpp src/ui/capture.cpp)
 target_include_directories(waifu_viewer PRIVATE src)
 set(shader_directory "${CMAKE_CURRENT_SOURCE_DIR}/shaders")
@@ -206,6 +206,20 @@ if(WIN32)
     endif()
     set_target_properties(account_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests/$<CONFIG>")
     add_dependencies(waifu_tests account_test)
+    # Characters as files to share, with a library of their own.
+    add_executable(character_file_test EXCLUDE_FROM_ALL tests/character_file_test.cpp src/character_file.cpp src/character_profile.cpp
+        src/render_settings.cpp src/desktop_settings.cpp)
+    target_include_directories(character_file_test PRIVATE src "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    target_include_directories(character_file_test SYSTEM PRIVATE "${cgltf_SOURCE_DIR}")
+    target_compile_features(character_file_test PRIVATE cxx_std_20)
+    target_compile_definitions(character_file_test PRIVATE GLFW_INCLUDE_NONE)
+    target_link_libraries(character_file_test PRIVATE glfw glm::glm-header-only waifu_imgui)
+    if(MSVC)
+        target_compile_options(character_file_test PRIVATE /W4 /permissive- /utf-8)
+    endif()
+    set_target_properties(character_file_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests/$<CONFIG>")
+    add_test(NAME character_file COMMAND character_file_test)
+    add_dependencies(waifu_tests character_file_test)
     # The window that asks for approval, without the rest of the app. For tools/test_approval_prompt.py.
     add_executable(approval_prompt_test EXCLUDE_FROM_ALL tests/approval_prompt_test.cpp src/approval_prompt.cpp)
     target_include_directories(approval_prompt_test PRIVATE src)

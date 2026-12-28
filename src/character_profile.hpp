@@ -7,6 +7,7 @@
 #endif
 
 #include <filesystem>
+#include <iosfwd>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -64,18 +65,24 @@ struct CharacterProfile {
     RenderSettings rendering;
 };
 
-enum class CharacterAction { Open, Save, Create };
+enum class CharacterAction { Open, Save, Create, Export, Import };
 
 struct CharacterRequest {
     CharacterAction action;
     std::string id; // For Create: a character this one takes the place of, or empty.
     std::string name;
     std::string personality;
+    std::filesystem::path file; // For Export: where to.
 };
 
 std::optional<std::string> readPersonality(const std::filesystem::path& path);
 void validatePersonality(std::string_view text);
 void writePersonality(const std::filesystem::path& path, std::string_view text);
+// Without spaces around it. Throws when a character can't have it.
+[[nodiscard]] std::string validName(std::string name);
+// Everything in profile.cfg. The personality and the corner peek settings have files of their own.
+CharacterProfile readProfile(std::istream& in, std::string_view id);
+void writeProfile(std::ostream& out, const CharacterProfile& profile);
 
 class CharacterLibrary {
 public:
@@ -92,7 +99,13 @@ public:
     [[nodiscard]] std::filesystem::path headshotPath(const CharacterProfile& profile) const;
     // Replaces the character's older headshots.
     void saveHeadshot(const CharacterProfile& profile, std::string_view png) const;
-    CharacterEntry create(CharacterProfile profile, std::string name, std::string_view personality);
+    // With a modelFile, that file moves in with the character. It has to be on the same drive.
+    CharacterEntry create(CharacterProfile profile, std::string name, std::string_view personality, const std::filesystem::path& modelFile = {});
+    // Takes back a character that was only just created.
+    void discard(std::string_view id) const;
+    // This name, or with a number behind it when it is taken.
+    [[nodiscard]] std::string freeName(const std::string& name) const;
+    [[nodiscard]] const std::filesystem::path& directory() const { return directory_; }
     // Gives a character another name and personality.
     void rename(CharacterProfile& profile, std::string name, std::string_view personality) const;
     void save(const CharacterProfile& profile) const;
