@@ -4,12 +4,17 @@
 
 #include "desktop_overlay.hpp"
 
+#ifdef __APPLE__
+#include "mac/overlay_names.hpp"
+#include "mac/overlay_text.hpp"
+#else
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #ifndef UNICODE
 #define UNICODE
 #endif
 #include <windows.h>
+#endif
 
 #include <algorithm>
 #include <cstdint>
@@ -18,6 +23,7 @@
 
 namespace waifu {
 
+#ifdef _WIN32
 // The microphone meter never takes the mouse.
 inline constexpr DWORD overlayStyles = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW |
                                        WS_EX_NOACTIVATE | WS_EX_TOPMOST;
@@ -27,6 +33,16 @@ inline constexpr DWORD excludeFromCapture = 0x00000011;
 
 [[noreturn]] inline void fail(const char* operation) {
     throw std::runtime_error(std::string(operation) + " (Windows error " + std::to_string(GetLastError()) + ")");
+}
+#endif
+
+// How many of the overlays' pixels a pixel in the settings is. A Mac's screen may have two for each.
+inline float pixelScale() {
+#ifdef __APPLE__
+    return mac::screenScale();
+#else
+    return 1.0f;
+#endif
 }
 
 inline float smoothstep(float start, float end, float value) {
@@ -61,8 +77,10 @@ inline void paintGraphiteShell(OverlayPixel& pixel, float distance, float vertic
 
 inline constexpr int graphiteShadow = 4;
 
+#ifdef _WIN32
 // The typeface chosen for the thought bubble. Falls back to Windows' own when Inter can't be loaded.
 const wchar_t* thoughtTypeface(int selection);
+#endif
 
 inline int thoughtBodyHeight(const ThoughtBubbleSettings& settings) {
     return settings.textSize + 4 + 2 * settings.padding;
@@ -84,6 +102,7 @@ inline int thoughtHeadroom(const ThoughtBubbleSettings& settings) {
 
 inline int cardMarginPixels(const CardSettings& card) { return card.shadow ? 10 : 2; }
 
+#ifdef _WIN32
 struct LayeredBitmap {
     HDC dc{};
     HGDIOBJ original{};
@@ -136,5 +155,6 @@ struct LayeredBitmap {
         if (!IsWindowVisible(window)) ShowWindow(window, SW_SHOWNOACTIVATE);
     }
 };
+#endif
 
 } // namespace waifu

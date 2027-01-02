@@ -86,9 +86,14 @@ public:
     [[nodiscard]] bool running() const { return running_; }
 
 private:
+#ifdef _WIN32
     void* process_ = nullptr;
     void* input_ = nullptr;
     void* output_ = nullptr;
+#else
+    int process_ = 0; // Its number, and our ends of its pipes.
+    int input_ = -1, output_ = -1;
+#endif
     std::thread reader_;
     std::mutex lock_;
     std::vector<std::vector<std::string>> said_;

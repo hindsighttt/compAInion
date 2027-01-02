@@ -5,6 +5,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { delimiter, extname, join, isAbsolute } from "node:path";
 import { createInterface } from "node:readline";
 import { defaultCharacter, writeAtomic } from "./shared_files.mjs";
@@ -50,7 +51,12 @@ function resolveLaunch(command, args) {
 // What a server may see of this process's environment: not the app's API keys, nor anything else of its own.
 function sharedEnvironment() {
     const ours = /^(DEEPSEEK|FISH|TAVILY|BRAVE_SEARCH|EXA)_API_KEY$|^WAIFU_/i;
-    return Object.fromEntries(Object.entries(process.env).filter(([name]) => !ours.test(name)));
+    const shared = Object.fromEntries(Object.entries(process.env).filter(([name]) => !ours.test(name)));
+    // An app opened from Finder only gets the system's folders, and npx and uvx are not in those.
+    if (process.platform === "darwin")
+        shared.PATH = [...new Set([...(shared.PATH || "").split(delimiter).filter(Boolean), join(homedir(), ".local/bin"),
+            "/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin"])].join(delimiter);
+    return shared;
 }
 
 function publicToolName(server, tool) {
@@ -572,6 +578,7 @@ export class McpManager {
 
 export function defaultMcpConfigPath() {
     if (process.env.WAIFU_MCP_CONFIG) return process.env.WAIFU_MCP_CONFIG;
-    const base = process.env.LOCALAPPDATA || join(process.env.HOME || ".", ".waifuai");
+    const base = process.env.LOCALAPPDATA || (process.platform === "darwin" ? join(homedir(), "Library", "Application Support")
+        : join(process.env.HOME || ".", ".waifuai"));
     return join(isAbsolute(base) ? base : join(".", base), "WaifuAI", "mcp.json");
 }

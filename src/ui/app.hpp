@@ -32,7 +32,7 @@ using ui::Tone;
 
 enum class Workspace { Talk, Look, Motion, Character, Desktop };
 inline const std::array<std::string, 5> workspaceNames{"Talk", "Look", "Motion", "Character", "Desktop"};
-enum class Dialog { None, Palette, SaveAs, Quit, Update, ExportUnsaved, ImportCharacter, Transfer };
+enum class Dialog { None, Palette, SaveAs, Quit, Update, ExportUnsaved, ImportCharacter, Transfer, AddCharacter };
 enum class Notice { Plain, Good, Warn };
 
 struct Toast {
@@ -101,6 +101,17 @@ extern App app;
 extern float forcedScale; // For pictures: the window's scale, whatever the monitor's is.
 
 void openWithWindows(const wchar_t* target); // Opens a file, folder or web page in its own app. Scripts open nothing.
+#ifdef __APPLE__
+void openWithWindows(const char* target);
+#endif
+// Text that names the system it runs on.
+constexpr const char* forSystem([[maybe_unused]] const char* windows, [[maybe_unused]] const char* mac) {
+#ifdef __APPLE__
+    return mac;
+#else
+    return windows;
+#endif
+}
 void toast(std::string text, Notice notice = Notice::Plain, std::function<void()> undo = {});
 std::vector<float> fingerprint(const waifu::RenderSettings& settings);
 bool lookChanged(const waifu::RenderSettings& settings);
@@ -224,6 +235,10 @@ struct StudioUi {
     static void dialogs(TuningPanel& t);
     static void palette(TuningPanel& t);
     static void saveAs(TuningPanel& t);
+    // The Add character window (new_character.cpp).
+    static void openAdd(TuningPanel& t);
+    static void addCharacter(TuningPanel& t);
+    static bool takeModel(TuningPanel& t, const std::filesystem::path& file); // A dropped one, when the window is open for it.
     static void quit(TuningPanel& t);
     static void confirmUpdate(TuningPanel& t);
     // Characters as files (character_files.cpp). The main loop has the library, so it starts the work.

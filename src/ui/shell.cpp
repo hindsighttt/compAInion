@@ -10,10 +10,12 @@
 #include "render_settings_fields.hpp"
 #include "window_frame.hpp"
 
+#ifdef _WIN32
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shellapi.h>
+#endif
 
 #include <GLFW/glfw3.h>
 #include <glm/gtc/type_ptr.hpp>

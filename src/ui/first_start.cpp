@@ -3,6 +3,7 @@
 #include "capture.hpp"
 #include "modal.hpp"
 #include "settings_rows.hpp"
+#include "new_character.hpp"
 #include "shell_parts.hpp"
 
 #include "../first_start.hpp"
@@ -10,10 +11,11 @@
 #include "microphone_meter.hpp"
 #include "startup_entry.hpp"
 
+#ifdef _WIN32
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#include <commdlg.h>
+#endif
 
 #include <GLFW/glfw3.h>
 #include <glad/gl.h>
@@ -41,11 +43,6 @@ enum class Body { None, Loading, File, Sample };
 enum class Place { Room, Figure, Portrait };
 enum class Mood { Open, Shut, Sad };
 
-struct Personality { const char *name, *text; };
-constexpr std::array<Personality, 3> personalities{{
-    {"Warm", "You are kind and easy to talk to. You remember the small things, you're honest when something looks wrong, and you never lecture."},
-    {"Dry", "You are quick, dry and a little sarcastic, but always on the user's side. You keep it short and get to the point."},
-    {"Curious", "You find everything interesting and ask good questions. You get excited about odd details and share what you find."}}};
 // The app's own character comes first when she is there.
 const std::array<std::string, 4> personalityNames{default_character::name, personalities[0].name, personalities[1].name, personalities[2].name};
 const std::array<std::string, 3> looks{"Full figure", "Corner Peek", "Card"};
@@ -256,18 +253,6 @@ void spinner(ImDrawList* list, float cx, float cy, float size, Color color) {
     list->PathArcTo({cx, cy}, size * 9 / 24, at, at + IM_PI * 1.5f, 24);
     list->PathStroke(color.u32(), size / 12);
 }
-// A sheet with an arrow, as Lucide's file-up. Only used here, so it isn't in the icon font.
-void fileIcon(ImDrawList* list, float cx, float cy, Color color) {
-    const auto line = [&](std::initializer_list<ImVec2> points, ImDrawFlags flags = 0) {
-        for (const ImVec2 p : points) list->PathLineTo({cx - 12 + p.x, cy - 12 + p.y});
-        list->PathStroke(color.u32(), 2.0f, flags);
-    };
-    line({{14.5f, 2}, {6, 2}, {4.6f, 2.6f}, {4, 4}, {4, 20}, {4.6f, 21.4f}, {6, 22}, {18, 22}, {19.4f, 21.4f}, {20, 20}, {20, 7.5f}, {14.5f, 2}}, ImDrawFlags_Closed);
-    line({{14, 2.5f}, {14, 8}, {19.5f, 8}});
-    line({{12, 12}, {12, 18}});
-    line({{9, 15}, {12, 12}, {15, 15}});
-}
-
 float balanced(std::string_view words, const ui::Type& type, float width) { // The narrowest box with as few lines.
     const std::size_t lines = ui::wrap(words, type, width).size();
     float low = width / 2, high = width;
@@ -448,7 +433,7 @@ void connect(Page& p) {
     } else if (!connected && std::exchange(s.connected, false)) s.cue = FirstStartUi::Cue{FirstStartUi::Pose::Sleep, 0.8f};
     if (connected) {
         account.refresh();
-        p.heading("You're connected", "This PC stays signed in until you disconnect it, here or on the website.");
+        p.heading("You're connected", forSystem("This PC stays signed in until you disconnect it, here or on the website.", "This Mac stays signed in until you disconnect it, here or on the website."));
         Rows rows(p);
         const float width = ui::buttonWidth("Sign out");
         std::string plan = status.plan ? status.plan->id + " plan" : status.problem == Problem::Offline ? "Can't reach the server right now" : "Looking up your plan";
@@ -474,7 +459,7 @@ void connect(Page& p) {
         return;
     }
     if (status.stage == Stage::Waiting) {
-        p.heading("Over to your browser", "Sign in there, check that it shows this code, and approve this PC.");
+        p.heading("Over to your browser", forSystem("Sign in there, check that it shows this code, and approve this PC.", "Sign in there, check that it shows this code, and approve this Mac."));
         ui::codeBoxes(p.list, p.x, p.y, status.code);
         p.y += 56 + 16;
         spinner(p.list, p.x + 12, p.y + 9.75f, 16, theme.dim);
@@ -495,9 +480,9 @@ void connect(Page& p) {
     if (status.problem == Problem::Offline) p.problem("Can't reach the server", "Check your internet connection, then try again.");
     if (status.problem == Problem::Busy) p.problem("Too many tries", "Too many codes were asked for. Wait ten minutes, then try again.");
     if (status.problem == Problem::Expired) p.problem("The code ran out", "Codes work for ten minutes. Get a new one and approve it in your browser.");
-    if (status.problem == Problem::Removed) p.problem("This PC was signed out", "Someone signed it out on the website. Connect it again if that was a mistake.");
+    if (status.problem == Problem::Removed) p.problem(forSystem("This PC was signed out", "This Mac was signed out"), "Someone signed it out on the website. Connect it again if that was a mistake.");
     if (status.problem == Problem::NotSaved) p.problem("The sign-in couldn't be saved", "compAInion can't write to its own folder. Check that the disk isn't full, then try again.");
-    if (status.problem == Problem::StillListed) p.problem("The website couldn't be told", "You're signed out here. If this PC is still in the list on the website, sign it out there too.");
+    if (status.problem == Problem::StillListed) p.problem("The website couldn't be told", forSystem("You're signed out here. If this PC is still in the list on the website, sign it out there too.", "You're signed out here. If this Mac is still in the list on the website, sign it out there too."));
     p.beginFooter(!s.options.signIn);
     if (p.main(status.problem == Problem::Offline ? "Try again" : status.problem == Problem::Expired ? "Get a new code" : "Open browser", status.stage == Stage::SignedOut)) account.connect();
 }
@@ -513,7 +498,7 @@ void you(Page& p) {
 
 void parts(Page& p) {
     struct Part { const char *name, *need; };
-    static constexpr std::array<Part, 4> all{{{"Graphics", "OpenGL 3.3"}, {"Python", "3.10 or newer"}, {"Voice packages", "Installed by Setup.cmd"}, {"Node.js", "20 or newer"}}};
+    static constexpr std::array<Part, 4> all{{{"Graphics", "OpenGL 3.3"}, {"Python", "3.10 or newer"}, {"Voice packages", forSystem("Installed by Setup.cmd", "Installed by Setup.command")}, {"Node.js", "20 or newer"}}};
     if (!s.parts) startParts();
     // One at a time, but never before the answer is there.
     using Part_ = PartsCheck::State;
@@ -558,12 +543,18 @@ void parts(Page& p) {
     if (done && !fine) {
         p.y += 12;
         if (s.packagesBlocked || s.parts->python.blocked || s.parts->node.blocked)
-            p.problem("Windows blocked some of her files", "Most likely with Smart App Control. Windows Security shows which ones. Installing again doesn't change that.");
+            p.problem(forSystem("Windows blocked some of her files", "macOS blocked some of her files"), forSystem("Most likely with Smart App Control. Windows Security shows which ones. Installing again doesn't change that.", "System Settings, Privacy & Security shows which ones and can allow them. Installing again doesn't change that."));
         else if (s.installed) p.problem("Some of the app's files are missing", "Run the compAInion installer again and choose Repair, then check again.");
-        else if (!s.partOk[1]) p.problem("Python is missing", "She listens with it. Install version 3.10 or newer from python.org, then run Setup.cmd in the compAInion folder.", "Open python.org", [] { openWithWindows(L"https://www.python.org/downloads/windows/"); });
+        else if (!s.partOk[1]) p.problem("Python is missing", forSystem("She listens with it. Install version 3.10 or newer from python.org, then run Setup.cmd in the compAInion folder.", "She listens with it. Install version 3.10 or newer from python.org, then run Setup.command in the compAInion folder."), "Open python.org", [] { openWithWindows(
+#ifdef __APPLE__
+            L"https://www.python.org/downloads/macos/"
+#else
+            L"https://www.python.org/downloads/windows/"
+#endif
+            ); });
         else if (!s.partOk[3]) p.problem("Node.js is missing", "Her replies run on it. Install version 20 or newer from nodejs.org, then check again.", "Open nodejs.org", [] { openWithWindows(L"https://nodejs.org/en/download"); });
-        else if (!s.partOk[2]) p.problem("The voice packages are missing", "Run Setup.cmd in the compAInion folder. It can take a few minutes. Then check again.", "Open the folder", folder);
-        else p.problem("The Release build is missing", "Her voice runs from build\\Release. Build compAInion with --config Release, then check again.");
+        else if (!s.partOk[2]) p.problem("The voice packages are missing", forSystem("Run Setup.cmd in the compAInion folder. It can take a few minutes. Then check again.", "Run Setup.command in the compAInion folder. It can take a few minutes. Then check again."), "Open the folder", folder);
+        else p.problem("The Release build is missing", forSystem("Her voice runs from build\\Release. Build compAInion with --config Release, then check again.", "Her voice runs from build/Release. Build compAInion there, then check again."));
     }
     p.beginFooter();
     if (done && !fine) {
@@ -645,7 +636,7 @@ void keyField(Page& p, std::size_t i, std::string_view purpose, float width, flo
     if (!note.empty()) p.y += 6 + ui::paragraph(p.list, x + 4, p.y + 6, width - 8, note, ui::regular13, bad ? ui::dangerText : theme.dim);
 }
 void keysStep(Page& p) {
-    p.heading("Give her a voice", "Two services do the work, and each bills you directly. Your keys are saved on this PC only.");
+    p.heading("Give her a voice", forSystem("Two services do the work, and each bills you directly. Your keys are saved on this PC only.", "Two services do the work, and each bills you directly. Your keys are saved on this Mac only."));
     keyField(p, 0, "writes her replies", full, p.x);
     p.y += 16;
     keyField(p, 1, "speaks them", full, p.x);
@@ -666,11 +657,10 @@ void keysStep(Page& p) {
 }
 
 void take(const fs::path& file) {
-    const std::string ending = lower(utf8(file.extension()));
     s.wrongFile.clear();
-    if (ending != ".glb" && ending != ".gltf" && ending != ".vrm") {
+    if (!isModelFile(file)) {
         s.wrongFile = utf8(file.filename());
-        s.wrongWhy = " isn't a GLB, glTF or VRM model. Export it as one of those and try again.";
+        s.wrongWhy = wrongModel;
         return;
     }
     s.wanted = file;
@@ -679,16 +669,7 @@ void take(const fs::path& file) {
 }
 void choose() {
     if (studio::capturing()) return;
-    wchar_t file[4096]{};
-    OPENFILENAMEW dialog{};
-    dialog.lStructSize = sizeof(dialog);
-    dialog.hwndOwner = GetActiveWindow();
-    dialog.lpstrFilter = L"3D models (GLB, glTF, VRM)\0*.glb;*.gltf;*.vrm\0";
-    dialog.lpstrFile = file;
-    dialog.nMaxFile = static_cast<DWORD>(std::size(file));
-    dialog.lpstrTitle = L"Choose her model";
-    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER | OFN_HIDEREADONLY;
-    if (GetOpenFileNameW(&dialog)) take(file);
+    if (const auto file = chooseModel()) take(*file);
 }
 void who(Page& p) {
     p.heading("Who is she?", "A name and a few lines are enough. She fills in the rest.");
@@ -736,42 +717,7 @@ void bodyStep(Page& p) {
     const ui::Hit h = ui::hit(key, box, "Drop a model here, or choose one", !loading);
     const float lit = ui::tween(ui::id(key, "h"), h.hovered || s.dropping ? 1.0f : 0.0f, 0.18f, ui::cssEase);
     ui::fill(p.list, box, theme.aSoft.fade(lit), 22);
-    { // A dashed line around the box.
-        const Color edge = lerp(theme.fg.fade(0.24f), theme.a, lit);
-        std::vector<ImVec2> around;
-        const auto corner = [&](float cx, float cy, float from) {
-            for (int i = 0; i <= 12; ++i) {
-                const float a = from + IM_PI * 0.5f * static_cast<float>(i) / 12;
-                around.push_back({cx + 21.25f * std::cos(a), cy + 21.25f * std::sin(a)});
-            }
-        };
-        corner(box.x + 22, box.y + 22, IM_PI);
-        corner(box.r() - 22, box.y + 22, IM_PI * 1.5f);
-        corner(box.r() - 22, box.b() - 22, 0);
-        corner(box.x + 22, box.b() - 22, IM_PI * 0.5f);
-        around.push_back(around.front());
-        bool on = true;
-        float left = 5;
-        ImVec2 at = around.front();
-        p.list->PathLineTo(at);
-        for (std::size_t i = 1; i < around.size();) {
-            const ImVec2 to = around[i];
-            const float length = std::hypot(to.x - at.x, to.y - at.y);
-            if (length <= left) {
-                left -= length;
-                at = to;
-                ++i;
-                if (on) p.list->PathLineTo(at);
-                continue;
-            }
-            at = {at.x + (to.x - at.x) * left / length, at.y + (to.y - at.y) * left / length};
-            p.list->PathLineTo(at);
-            if (on) p.list->PathStroke(edge.u32(), 1.5f);
-            on = !on;
-            left = on ? 5.0f : 4.0f;
-        }
-        p.list->PathClear();
-    }
+    dashedEdge(p.list, box, lerp(theme.fg.fade(0.24f), theme.a, lit));
     if (h.focused) ui::focusRing(box, 22);
     const float top = box.cy() - 41;
     if (loading) spinner(p.list, box.cx(), top + 12, 24, theme.a);
@@ -816,7 +762,7 @@ struct FirstStartSteps {
     static void ears(Page& p) {
         TuningPanel& t = p.t;
         VoiceControls* v = voice(t);
-        p.heading("Let her hear you", "Your voice is turned into text here, on this PC.");
+        p.heading("Let her hear you", forSystem("Your voice is turned into text here, on this PC.", "Your voice is turned into text here, on this Mac."));
         if (!v) return;
         const bool always = v->talkMode == 0;
         const std::string chord = talkKey(t), here = chord.substr(0, chord.find(" / ")); // The default has another one for Live.
@@ -827,7 +773,7 @@ struct FirstStartSteps {
                 tell("ears 0");
                 tell("ears 1");
             };
-            if (s.blocked == "privacy") p.problem("Windows is blocking the microphone", "In Windows, open Settings, Privacy & security, Microphone, and turn on “Let desktop apps access your microphone”.", "Check again", again);
+            if (s.blocked == "privacy") p.problem(forSystem("Windows is blocking the microphone", "macOS is blocking the microphone"), forSystem("In Windows, open Settings, Privacy & security, Microphone, and turn on “Let desktop apps access your microphone”.", "Open System Settings, Privacy & Security, Microphone, and turn on compAInion, or the terminal you started it from."), "Check again", again);
             else p.problem("The microphone didn't open", "It may be unplugged or used by another app. Plug it in or choose another one below, then check again.", "Check again", again);
         } else {
             const Rect box{p.x, p.y, full, 12 + 84 + 4 + 20 + 14};
@@ -942,7 +888,7 @@ struct FirstStartSteps {
 
     static int look(TuningPanel& t) { return desktop(t).card.enabled ? 2 : desktop(t).cornerPeek ? 1 : 0; }
     static void home(Page& p) {
-        static constexpr const char* notes[]{"She stands on your taskbar.", "Her portrait sits in a corner, with no window around it.", "A small framed window you can drag anywhere."};
+        static constexpr const char* notes[]{forSystem("She stands on your taskbar.", "She stands on your Dock."), "Her portrait sits in a corner, with no window around it.", "A small framed window you can drag anywhere."};
         auto& d = desktop(p.t);
         int now = look(p.t);
         p.heading("Where should she live?", notes[now]);
@@ -968,7 +914,7 @@ struct FirstStartSteps {
             }
         }
         p.y = ui::endFold(fold, p.y);
-        rows.toggle("Start with Windows", "She's there when you sign in", s.startup);
+        rows.toggle(forSystem("Start with Windows", "Start with your Mac"), "She's there when you sign in", s.startup);
         rows.end();
         p.beginFooter();
         if (p.main("Continue")) next(p.t);

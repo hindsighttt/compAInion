@@ -3,7 +3,7 @@
 #include "character_profile.hpp"
 #include "dictation_shortcut.hpp"
 #include "shortcut.hpp"
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
 #include "desktop_overlay.hpp"
 #endif
 
@@ -164,7 +164,7 @@ private:
     void sendDictation(const char* command);
     void endDictation(const char* command, double now);
     DictationTrigger dictationTrigger_;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     ReservedHotkey dictationHotkey_;
 #endif
     Shortcut previousDictationShortcut_;

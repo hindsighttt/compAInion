@@ -38,7 +38,7 @@ struct ApiKey {
     bool changed = false; // Since this session started, so a restart is needed.
 };
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
 // How she appears on the desktop, which characters can share: style, sizes, corner and the thought bubble switch.
 // Framing, colors and bubble style always belong to the character.
 void copyDesktopLook(const CornerPeekSettings& from, CornerPeekSettings& to);
@@ -122,7 +122,7 @@ public:
     [[nodiscard]] std::optional<CharacterRequest> takeCharacterRequest() { return std::exchange(characterRequest_, std::nullopt); }
     [[nodiscard]] bool takeCharacterRenderReload() { return std::exchange(characterRenderReload_, false); }
     void setSystemPromptFile(std::filesystem::path path) { systemPromptFile_ = std::move(path); }
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     void setDesktopSettingsFile(std::filesystem::path path);
     // The open character's desktop settings, with their own look even while a shared one is used.
     [[nodiscard]] CornerPeekSettings characterDesktop() const;
@@ -172,7 +172,7 @@ private:
     [[nodiscard]] std::vector<Shortcut> voiceConflicts(int which) const;
     void loadSystemPromptDraft();
     void saveSystemPromptDraft();
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     void saveDesktopDraft(bool startLive, bool saveCornerSettings);
 
     WindowFrame* windowFrame_ = nullptr;

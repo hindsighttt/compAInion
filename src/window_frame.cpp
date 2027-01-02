@@ -1,3 +1,4 @@
+#ifdef _WIN32 // src/mac/window_frame.mm is the one for macOS.
 #include "window_frame.hpp"
 
 #define WIN32_LEAN_AND_MEAN
@@ -159,3 +160,5 @@ bool WindowFrame::maximized() const { return IsZoomed(Native::window(*this)) != 
 bool WindowFrame::focused() const { return GetForegroundWindow() == Native::window(*this); }
 
 } // namespace waifu
+
+#endif

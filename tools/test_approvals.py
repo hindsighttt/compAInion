@@ -1,6 +1,9 @@
 """How she asks for approval: the files shared with the app, and what happens when the app or the phone answers, or nobody."""
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from time import monotonic, sleep
@@ -106,9 +109,72 @@ class Wording(unittest.TestCase):
 
     def test_small_helpers(self):
         self.assertEqual([duration(n) for n in (1, 45, 60, 90, 300)], ["1 second", "45 seconds", "1 minute", "90 seconds", "5 minutes"])
-        self.assertEqual(file_target(Path(r"C:\work\a.py")), ("C:\\work\\", "a.py"))
-        self.assertEqual(file_target(Path(r"C:\a.py")), ("C:\\", "a.py"))
-        self.assertEqual(file_target(Path("C:\\")), ("", "C:\\"))
+        if sys.platform == "win32":
+            self.assertEqual(file_target(Path(r"C:\work\a.py")), ("C:\\work\\", "a.py"))
+            self.assertEqual(file_target(Path(r"C:\a.py")), ("C:\\", "a.py"))
+            self.assertEqual(file_target(Path("C:\\")), ("", "C:\\"))
+        else:
+            self.assertEqual(file_target(Path("/work/a.py")), ("/work/", "a.py"))
+            self.assertEqual(file_target(Path("/a.py")), ("/", "a.py"))
+            self.assertEqual(file_target(Path("/")), ("", "/"))
+
+
+@unittest.skipUnless(sys.platform == "darwin", "macOS only")
+class MacDialog(unittest.TestCase):
+    """macOS' own dialog, with programs standing in for it, so nothing is shown."""
+
+    def answer(self, *command, cancelled=lambda: False):
+        start = subprocess.Popen
+        self.command = None
+
+        def stand_in(arguments, **options):
+            self.command = arguments
+            return start(command, **options)
+        with mock.patch.object(approvals.subprocess, "Popen", stand_in):
+            return approvals.mac_approval('Do it?" & (do shell script "x")', cancelled)
+
+    def test_only_yes_is_a_yes(self):
+        self.assertIs(self.answer("/bin/echo", "Yes"), True)
+        for command in (("/bin/echo", "No"), ("/bin/echo", ""), ("/bin/echo", "Yes please"), ("/usr/bin/false",), ("/nowhere",),
+                        ("/bin/sh", "-c", "echo Yes; exit 1")):
+            self.assertIs(self.answer(*command), False, command)
+
+    def test_the_question_is_never_part_of_the_script(self):
+        self.answer("/bin/echo", "No")
+        self.assertEqual(self.command[2], approvals.MAC_DIALOG)
+        self.assertEqual(self.command[3], 'Do it?" & (do shell script "x")')
+
+    def test_it_closes_when_nobody_waits_any_more(self):
+        began = monotonic()
+        self.assertIs(self.answer("/bin/sleep", "20", cancelled=lambda: monotonic() - began > 0.3), False)
+        self.assertLess(monotonic() - began, 5)
+        self.assertFalse(approvals.mac_dialogs)
+
+    def test_the_phone_closes_it(self):
+        def close():
+            end = monotonic() + 3
+            while not approvals.mac_dialogs and monotonic() < end:
+                sleep(0.01)
+            approvals.close_mac_dialogs()
+        Thread(target=close).start()
+        began = monotonic()
+        self.assertIs(self.answer("/bin/sleep", "20"), False)
+        self.assertLess(monotonic() - began, 5)
+
+    def test_the_script_is_valid(self):
+        with TemporaryDirectory() as folder:
+            result = subprocess.run(["/usr/bin/osacompile", "-o", f"{folder}/a.scpt", "-e", approvals.MAC_DIALOG], capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_the_app_says_when_its_prompt_is_open(self):
+        with TemporaryDirectory() as folder:
+            file = Path(folder) / "approval-visible.txt"
+            self.assertFalse(approvals.prompt_visible(folder))
+            ended = subprocess.Popen(["/usr/bin/true"])
+            ended.wait()
+            for text, open_ in ((f"{os.getpid()}\n", True), (f"{ended.pid}\n", False), ("", False), ("-1", False), ("x", False)):
+                file.write_text(text, encoding="ascii")
+                self.assertIs(approvals.prompt_visible(folder), open_, text)
 
 
 class Questions(unittest.TestCase):
@@ -134,7 +200,7 @@ class Questions(unittest.TestCase):
         (self.folder / "a.py").write_bytes(b"one\ntwo")
         prompt = self.prompt("edit_file", path="a.py", old_text="two", new_text="three")
         self.assertEqual(prompt["title"], "Change this file?")
-        self.assertEqual(prompt["target"], [f"{self.folder}\\", "a.py"])
+        self.assertEqual(prompt["target"], [f"{self.folder}{os.sep}", "a.py"])
         self.assertEqual(prompt["block"]["text"].split("\n"), ["@@ -1,2 +1,2 @@", " one", "-two", "+three"])
         (self.folder / "windows.py").write_bytes(b"one\r\ntwo\r\n")
         prompt = self.prompt("edit_file", path="windows.py", old_text="two", new_text="three")
@@ -152,7 +218,8 @@ class Questions(unittest.TestCase):
         self.assertTrue(prompt["caution"])
 
     def test_opening(self):
-        self.assertEqual(self.prompt("open_app", app="file explorer")["title"], "Open File Explorer?")
+        files = "File Explorer" if sys.platform == "win32" else "Finder"
+        self.assertEqual(self.prompt("open_app", app="file explorer")["title"], f"Open {files}?")
         self.assertEqual(self.prompt("open_path", path=".")["title"], "Open this folder?")
 
     def test_scheduled_tasks(self):

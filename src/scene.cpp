@@ -113,7 +113,7 @@ std::string drawHeadshot(Renderer& renderer, const Avatar& avatar, const RenderS
     return png;
 }
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
 void drawCornerPeekFrame(Renderer& renderer, const Avatar& avatar, const Camera& camera,
                          const RenderSettings& settings, DesktopOverlay::Surface surface,
                          const DesktopPresentation& presentation) {
@@ -129,7 +129,7 @@ void drawCardFrame(Renderer& renderer, const Avatar& avatar, const Camera& camer
 }
 #endif
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
 CornerPreview::CornerPreview() {
     glGenTextures(1, &texture_);
     glBindTexture(GL_TEXTURE_2D, texture_);

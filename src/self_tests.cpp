@@ -3,12 +3,18 @@
 #include "files.hpp"
 #include "ui/app.hpp"
 #include "ui/capture.hpp"
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
 #include "desktop_overlay.hpp"
 #include "account.hpp"
 #include "dictation_shortcut.hpp"
 #include "first_start.hpp"
 #include "microphone_meter.hpp"
+#endif
+#ifdef __APPLE__
+#include "mac/window.hpp"
+#include <unistd.h>
+#endif
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -29,11 +35,15 @@
 #include <utility>
 #include <vector>
 
+#ifdef __APPLE__
+static int GetCurrentProcessId() { return getpid(); }
+#endif
+
 namespace waifu {
 
 namespace fs = std::filesystem;
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
 namespace {
 
 // Checks that a moved thought bubble is saved with the character and drawn where Studio shows it.
@@ -335,6 +345,10 @@ void verifyDictationWords(GLFWwindow* studio) {
         return Answer::None;
     };
     check(run(0.2) == Answer::None, "it was answered by itself");
+#ifdef __APPLE__
+    // The question's place at a scale of one is in points, as clicks are.
+    const auto click = [&](float x) { check(mac::clickWindow("compAInion Question", x, 75.0f), "the question did not appear"); };
+#else
     const auto window = FindWindowW(L"compAInionQuestion", nullptr);
     check(window != nullptr, "the question did not appear");
     RECT area{};
@@ -345,6 +359,7 @@ void verifyDictationWords(GLFWwindow* studio) {
         SendMessageW(window, WM_LBUTTONDOWN, 0, at);
         SendMessageW(window, WM_LBUTTONUP, 0, at);
     };
+#endif
     click(350.0f);
     check(run(0.1) == Answer::None, "a click just after it appeared answered it");
     run(0.5);
@@ -459,7 +474,7 @@ void verifyRendering(GLFWwindow* window, Renderer& renderer, Avatar& avatar, con
             drawLiveFrame(renderer, avatar, camera, settings, width, height, second.data());
             if (first == second) throw std::runtime_error("Live smoke test animation did not change pixels");
         }
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
         const DesktopPresentation presentation;
         Camera portrait;
         portrait.frameCornerPortrait(avatar.bounds(), presentation);

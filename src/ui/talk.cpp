@@ -250,7 +250,7 @@ void StudioUi::talk(TuningPanel& t, bool open) {
         textIn(p.list, {area.x, y + 96, area.w, 32}, voice ? "Say something, I'm listening." : "She can't hear you yet.", {Face::Serif, 24, 32}, theme.dim, Align::Center);
         y += 128;
         if (!voice) {
-            y += 12 + paragraph(p.list, area.x + 40, y + 12, area.w - 80, "Studio was opened without voice chat. Close it and start compAInion from the Start menu to talk to her.",
+            y += 12 + paragraph(p.list, area.x + 40, y + 12, area.w - 80, forSystem("Studio was opened without voice chat. Close it and start compAInion from the Start menu to talk to her.", "Studio was opened without voice chat. Close it and open compAInion.app to talk to her."),
                                 regular13, theme.dim, Align::Center);
         }
     }

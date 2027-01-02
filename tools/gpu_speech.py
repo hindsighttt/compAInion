@@ -5,6 +5,7 @@ mel features, the encoder, then a greedy search that adds one token at a time.
 """
 
 from pathlib import Path
+import sys
 from threading import Lock
 
 import numpy as np
@@ -88,6 +89,9 @@ def greedy_search(frames, blank, predict, join):
 
 
 def open_session(path, graphics, dimensions=None):
+    if graphics and sys.platform == "darwin":
+        # DirectML belongs to Windows, and this model hasn't been prepared for Core ML. The processor does it instead.
+        raise RuntimeError("the graphics option is only for Windows")
     import onnxruntime as ort
 
     options = ort.SessionOptions()

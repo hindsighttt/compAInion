@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import threading
 import time
@@ -19,7 +20,7 @@ import unittest
 from account import account_token
 
 BUILD = Path(os.environ.get("ACCOUNT_BUILD", Path(__file__).resolve().parents[1] / "build"))
-TOOL = BUILD / "tests/Release/account_test.exe"
+TOOL = BUILD / f"tests/Release/account_test{'.exe' if sys.platform == 'win32' else ''}"
 SECRET, TOKEN, CODE = "cpl_" + "1" * 64, "cpd_" + "2" * 64, "KMPT4827"
 PAGE = f"page https://compainion.cc/connect?code={CODE}"
 PLAN = {"plan_id": "free", "voice_seconds": 1200, "voice_seconds_used": 60, "replies": 100, "replies_used": 7, "max_devices": 2,

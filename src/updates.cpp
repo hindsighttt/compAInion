@@ -2,13 +2,22 @@
 
 #include "files.hpp"
 #include "json_reader.hpp"
-#include "windows_block.hpp"
 
+#ifdef _WIN32
+#include "windows_block.hpp"
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <bcrypt.h>
 #include <winhttp.h>
+#else
+#include "mac/system_http.hpp"
+#include <CommonCrypto/CommonDigest.h>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 #include <array>
 #include <atomic>
@@ -64,6 +73,7 @@ bool plausible(const Release& release) {
 }
 
 // ----- Files ---------------------------------------------------------------------------------------
+#ifdef _WIN32
 struct CloseFile { void operator()(void* handle) const { CloseHandle(handle); } };
 using File = std::unique_ptr<void, CloseFile>;
 File openFile(const fs::path& path, DWORD access, DWORD share, DWORD creation, DWORD flags = FILE_ATTRIBUTE_NORMAL) {
@@ -76,12 +86,42 @@ File lockFolder(const fs::path& folder) {
     fs::create_directories(folder, ignored);
     return openFile(folder / "lock", GENERIC_WRITE, 0, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE);
 }
+#else
+struct OpenFile {
+    int number = -1;
+    fs::path removed; // Taken away when it is closed.
+    ~OpenFile() {
+        if (!removed.empty()) unlink(removed.c_str());
+        close(number);
+    }
+};
+using File = std::unique_ptr<OpenFile>;
+File openFile(const fs::path& path, int flags) {
+    const int number = ::open(path.c_str(), flags | O_CLOEXEC, 0644);
+    return number < 0 ? nullptr : File(new OpenFile{number, {}});
+}
+// Only one compAInion at a time looks for updates. macOS lets go of the file even if that one crashes.
+File lockFolder(const fs::path& folder) {
+    std::error_code ignored;
+    fs::create_directories(folder, ignored);
+    const auto path = folder / "lock";
+    auto file = openFile(path, O_RDWR | O_CREAT);
+    if (!file || flock(file->number, LOCK_EX | LOCK_NB) != 0) return nullptr;
+    // The one before may have taken this very file away in the meantime. Then someone else may hold the new one.
+    struct stat mine{}, there{};
+    if (fstat(file->number, &mine) != 0 || stat(path.c_str(), &there) != 0 || mine.st_ino != there.st_ino) return nullptr;
+    file->removed = path;
+    return file;
+}
+#endif
+
 std::uint64_t sizeOf(const fs::path& path) {
     std::error_code error;
     const auto size = fs::file_size(path, error);
     return error ? 0 : size;
 }
 // Reads the file from its start, a piece at a time.
+#ifdef _WIN32
 std::string sha256Of(HANDLE file, const std::function<bool()>& keepGoing) {
     struct CloseHash { void operator()(void* hash) const { BCryptDestroyHash(hash); } };
     BCRYPT_HASH_HANDLE made{};
@@ -103,7 +143,35 @@ std::string sha256Of(HANDLE file, const std::function<bool()>& keepGoing) {
     }
     return text;
 }
-fs::path partOf(const fs::path& installer) { return installer.native() + L".part"; }
+#else
+std::string sha256Of(const OpenFile* file, const std::function<bool()>& keepGoing) {
+    CC_SHA256_CTX hash;
+    CC_SHA256_Init(&hash);
+    if (lseek(file->number, 0, SEEK_SET) < 0) return {};
+    std::vector<unsigned char> block(1 << 18);
+    while (true) {
+        if (!keepGoing()) return {};
+        const auto read = ::read(file->number, block.data(), block.size());
+        if (read < 0) return {};
+        if (!read) break;
+        CC_SHA256_Update(&hash, block.data(), static_cast<CC_LONG>(read));
+    }
+    std::array<unsigned char, 32> digest{};
+    CC_SHA256_Final(digest.data(), &hash);
+    std::string text;
+    for (const auto byte : digest) {
+        text += "0123456789abcdef"[byte >> 4];
+        text += "0123456789abcdef"[byte & 15];
+    }
+    return text;
+}
+#endif
+
+fs::path partOf(const fs::path& installer) {
+    auto part = installer;
+    part += ".part";
+    return part;
+}
 bool downloaded(const fs::path& folder, const Release& release) {
     return !release.version.empty() && sizeOf(folder / release.installer()) == release.size;
 }
@@ -113,12 +181,13 @@ void removeOthers(const fs::path& folder, const Release& keep) {
     const auto installer = keep.version.empty() ? fs::path() : fs::path(keep.installer());
     for (fs::directory_iterator it(folder, error), end; !error && it != end; it.increment(error)) {
         const auto name = it->path().filename();
-        if (!name.native().starts_with(L"compAInion-Setup-") && !name.native().starts_with(L"restart-")) continue;
+        const auto text = name.wstring();
+        if (!text.starts_with(L"compAInion-Setup-") && !text.starts_with(L"restart-")) continue;
         std::error_code ignored;
         const bool part = !installer.empty() && name == partOf(installer);
         const auto age = fs::file_time_type::clock::now() - fs::last_write_time(it->path(), ignored);
         const bool old = age > std::chrono::hours(24 * 14);
-        if ((!installer.empty() && name == installer) || ((part || name.native().starts_with(L"restart-")) && !old)) continue;
+        if ((!installer.empty() && name == installer) || ((part || text.starts_with(L"restart-")) && !old)) continue;
         fs::remove(it->path(), ignored); // In use while the installer still runs. The next time gets it.
     }
 }
@@ -207,12 +276,23 @@ bool automaticUpdates(const fs::path& options) {
     return true;
 }
 UpdatePlace updatePlace(const fs::path& project) {
+#ifdef _WIN32
     std::wstring local(32768, L'\0');
     local.resize(GetEnvironmentVariableW(L"LOCALAPPDATA", local.data(), static_cast<DWORD>(local.size())));
     const auto home = fs::path(local) / "WaifuAI";
     const bool website = websiteCopy(project);
     // Apart, so an installer that one version downloaded is never started by the other.
     return {local.empty() ? fs::path() : home / (website ? "updates-website" : "updates"), project, home / "studio-options.cfg", WAIFU_VERSION, website};
+#else
+    // Where Studio keeps its settings, as environmentPath in launch.cpp has it.
+    const auto folder = [](const char* variable, const char* below) {
+        const char* value = std::getenv(variable);
+        return value && *value ? fs::path(value) / below : fs::path();
+    };
+    auto home = folder("LOCALAPPDATA", "WaifuAI");
+    if (home.empty()) home = folder("HOME", "Library/Application Support/WaifuAI");
+    return {home.empty() ? fs::path() : home / "updates", project, home / "studio-options.cfg", WAIFU_VERSION};
+#endif
 }
 
 // ----- Installing ----------------------------------------------------------------------------------
@@ -227,9 +307,10 @@ std::wstring quotedArgument(std::wstring_view argument) {
     return out.append(slashes, L'\\') + L'"';
 }
 std::wstring installerCommand(const fs::path& installer, const fs::path& project, bool startup) {
-    return quotedArgument(installer.native()) + L" --update --folder " + quotedArgument(project.native()) + (startup ? L" --startup" : L"");
+    return quotedArgument(installer.wstring()) + L" --update --folder " + quotedArgument(project.wstring()) + (startup ? L" --startup" : L"");
 }
 
+#ifdef _WIN32
 bool startInstaller(const UpdatePlace& place, bool startup) {
     if (place.folder.empty()) return false;
     try {
@@ -281,6 +362,11 @@ bool startInstaller(const UpdatePlace& place, bool startup) {
     }
     return false;
 }
+#else
+// The releases only hold an installer for Windows. A Mac runs a source folder, which is updated with Git.
+bool startInstaller(const UpdatePlace&, bool) { return false; }
+#endif
+
 bool startInstallerByItself(const UpdatePlace& place, bool startup) {
     if (place.folder.empty() || !automaticUpdates(place.options)) return false;
     const auto state = currentState(place);
@@ -301,7 +387,13 @@ struct Updates::Work {
     bool elsewhere = false; // Another compAInion is checking or downloading.
     std::atomic<bool> stopping = false, automatic = true;
     bool byHand = false; // What is being done now was asked for, so the switch doesn't matter.
-    HINTERNET request = nullptr; // The one being waited for, which stop() closes.
+    // The one being waited for, which stop() closes.
+#ifdef _WIN32
+    HINTERNET request = nullptr;
+#else
+    using DWORD = std::size_t;
+    std::shared_ptr<mac::HttpStream> request;
+#endif
     std::int64_t retryAt = 0;
 
     void run();
@@ -316,6 +408,7 @@ struct Updates::Work {
 };
 
 namespace {
+#ifdef _WIN32
 struct CloseConnection { void operator()(void* handle) const { WinHttpCloseHandle(handle); } };
 using Connection = std::unique_ptr<void, CloseConnection>;
 
@@ -328,6 +421,7 @@ std::string headerOf(HINTERNET request, DWORD which) {
     for (const wchar_t c : text) plain += c > 0 && c < 128 ? static_cast<char>(c) : '?';
     return plain;
 }
+#endif
 std::optional<std::uint64_t> numberIn(std::string_view text) {
     const auto digits = std::min(text.find_first_not_of("0123456789"), text.size());
     if (!digits || digits > 15) return std::nullopt;
@@ -335,6 +429,7 @@ std::optional<std::uint64_t> numberIn(std::string_view text) {
 }
 } // namespace
 
+#ifdef _WIN32
 Updates::Work::Ending Updates::Work::get(std::string address, std::uint64_t from, int& code,
                                          const std::function<bool(std::uint64_t, std::optional<std::uint64_t>)>& begin,
                                          const std::function<bool(const char*, DWORD)>& data) {
@@ -412,6 +507,64 @@ Updates::Work::Ending Updates::Work::get(std::string address, std::uint64_t from
     }
     return Ending::Wrong;
 }
+#else
+Updates::Work::Ending Updates::Work::get(std::string address, std::uint64_t from, int& code,
+                                         const std::function<bool(std::uint64_t, std::optional<std::uint64_t>)>& begin,
+                                         const std::function<bool(const char*, DWORD)>& data) {
+    for (int hop = 0; hop < 6; ++hop) {
+        if (!keepGoing()) return Ending::Stopped;
+        if (!address.starts_with("https://") || address.size() > 4000) return Ending::Wrong; // Also where a redirect leads.
+        mac::HttpRequest wanted;
+        wanted.url = address;
+#ifdef UPDATE_TESTING // Only in tests/updates_test.cpp: every address is answered by a server on this computer.
+        const char* testPort = std::getenv("UPDATE_TEST_PORT");
+        if (!testPort) return Ending::Cut;
+        const auto path = address.find('/', std::string_view("https://").size());
+        wanted.url = std::string("http://127.0.0.1:") + testPort + (path == std::string::npos ? "/" : address.substr(path));
+#endif
+        wanted.followRedirects = false; // Followed here, where each one is looked at first.
+        if (from) wanted.headers.push_back("Range: bytes=" + std::to_string(from) + "-");
+        std::shared_ptr<mac::HttpStream> made;
+        {
+            const std::lock_guard hold(lock);
+            if (stopping) return Ending::Stopped;
+            request = made = mac::HttpStream::open(wanted);
+        }
+        struct Finish { // Lets go of the request, unless stop() already did.
+            Work& work;
+            ~Finish() {
+                const std::lock_guard hold(work.lock);
+                work.request.reset();
+            }
+        } finish{*this};
+        code = made->status();
+        if (!code) return stopping ? Ending::Stopped : Ending::Cut;
+        if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+            address = made->header("Location");
+            continue;
+        }
+        if (code != 200 && !(code == 206 && from)) return code >= 500 || code == 403 || code == 429 ? Ending::Cut : Ending::Wrong;
+        std::uint64_t start = 0;
+        if (code == 206) {
+            const auto part = made->header("Content-Range");
+            const auto said = part.starts_with("bytes ") ? numberIn(std::string_view(part).substr(6)) : std::nullopt;
+            if (!said) return Ending::Wrong;
+            start = *said;
+        }
+        const auto length = numberIn(made->header("Content-Length"));
+        if (!begin(start, length)) return Ending::Wrong;
+        std::uint64_t got = 0;
+        for (std::string piece;;) {
+            if (!keepGoing()) return Ending::Stopped;
+            if (!made->read(piece)) return stopping ? Ending::Stopped : Ending::Cut;
+            if (piece.empty()) return length && got < *length ? Ending::Cut : Ending::Done;
+            got += piece.size();
+            if (!data(piece.data(), piece.size())) return Ending::Wrong;
+        }
+    }
+    return Ending::Wrong;
+}
+#endif
 
 Updates::Work::Ending Updates::Work::fetch(const Release& release) {
     const auto installer = place.folder / release.installer(), part = partOf(installer);
@@ -421,7 +574,11 @@ Updates::Work::Ending Updates::Work::fetch(const Release& release) {
     const auto room = fs::space(place.folder, ignored);
     if (ignored || room.available < release.size - have + spareRoom) return Ending::Full;
     {
+#ifdef _WIN32
         const auto file = openFile(part, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, OPEN_ALWAYS);
+#else
+        const auto file = openFile(part, O_RDWR | O_CREAT);
+#endif
         if (!file) return Ending::Cut;
         bool written = true;
         const auto percent = [&] {
@@ -432,14 +589,28 @@ Updates::Work::Ending Updates::Work::fetch(const Release& release) {
             // From the start when the server doesn't continue downloads.
             if ((start && start != have) || (length && *length != release.size - start)) return false;
             have = start;
+#ifdef _WIN32
             LARGE_INTEGER to{};
             to.QuadPart = static_cast<LONGLONG>(start);
             return SetFilePointerEx(file.get(), to, nullptr, FILE_BEGIN) && SetEndOfFile(file.get());
+#else
+            return lseek(file.get()->number, static_cast<off_t>(start), SEEK_SET) >= 0 && ftruncate(file.get()->number, static_cast<off_t>(start)) == 0;
+#endif
         };
         const auto data = [&](const char* bytes, DWORD count) {
             if (count > release.size - have) return false;
+#ifdef _WIN32
             DWORD wrote = 0;
             written = WriteFile(file.get(), bytes, count, &wrote, nullptr) && wrote == count;
+#else
+            DWORD wrote = 0;
+            while (wrote < count) {
+                const auto more = write(file.get()->number, bytes + wrote, count - wrote);
+                if (more <= 0) break;
+                wrote += static_cast<DWORD>(more);
+            }
+            written = wrote == count;
+#endif
             have += wrote;
             percent();
             return written;
@@ -455,9 +626,18 @@ Updates::Work::Ending Updates::Work::fetch(const Release& release) {
         const auto digest = sha256Of(file.get(), [&] { return keepGoing(); });
         if (digest.empty()) return keepGoing() ? Ending::Cut : Ending::Stopped;
         if (digest != release.sha256) return Ending::Wrong;
+#ifdef _WIN32
         FlushFileBuffers(file.get());
+#else
+        fsync(file.get()->number);
+#endif
     }
+#ifdef _WIN32
     return MoveFileExW(part.c_str(), installer.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) ? Ending::Done : Ending::Cut;
+#else
+    fs::rename(part, installer, ignored);
+    return ignored ? Ending::Cut : Ending::Done;
+#endif
 }
 
 void Updates::Work::publish(Stage stage, const UpdateState& state, bool full) {
@@ -500,7 +680,11 @@ void Updates::Work::turn(Asked wanted, bool mayConnect) {
         const auto installer = place.folder / state.release.installer();
         std::string digest;
         if (downloaded(place.folder, state.release))
+#ifdef _WIN32
             if (const auto file = openFile(installer, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING)) digest = sha256Of(file.get(), [&] { return !stopping; });
+#else
+            if (const auto file = openFile(installer, O_RDONLY)) digest = sha256Of(file.get(), [&] { return !stopping; });
+#endif
         if (!digest.empty() && digest == state.release.sha256) {
             publish(Stage::Ready, state);
             const std::lock_guard hold(lock);
@@ -620,7 +804,11 @@ void Updates::stop() {
     if (!work) return;
     std::unique_lock hold(work->lock);
     work->stopping = true;
+#ifdef _WIN32
     if (work->request) WinHttpCloseHandle(std::exchange(work->request, nullptr)); // Ends the wait for the network.
+#else
+    if (work->request) std::exchange(work->request, nullptr)->cancel(); // Ends the wait for the network.
+#endif
     work->wake.notify_all();
     // It keeps what it needs alive, so if Windows doesn't let go in time, nobody has to wait for it.
     work->wake.wait_for(hold, std::chrono::seconds(2), [&] { return work->finished; });

@@ -144,7 +144,7 @@ CharacterProfile CharacterLibrary::load(std::string_view id) const {
     auto profile = readProfile(in, id);
     const auto prompt = readPersonality(personalityPath(id));
     validatePersonality(prompt.value_or(""));
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     profile.cornerPeek = CornerPeekSettings::load(cornerPeekPath(id));
 #endif
     return profile;
@@ -186,7 +186,7 @@ fs::path CharacterLibrary::personalityPath(std::string_view id) const {
     return directory_ / id / "personality.txt";
 }
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
 fs::path CharacterLibrary::cornerPeekPath(std::string_view id) const {
     if (!validId(id)) throw std::runtime_error("Invalid character preset ID.");
     return directory_ / id / "corner-peek.cfg";
@@ -257,8 +257,9 @@ void CharacterLibrary::discard(std::string_view id) const {
     fs::remove(folder, ignored); // Only when nothing else is in it.
 }
 
-std::string CharacterLibrary::freeName(const std::string& name) const {
-    const auto known = entries();
+std::string CharacterLibrary::freeName(const std::string& name) const { return waifu::freeName(entries(), name); }
+
+std::string freeName(const std::vector<CharacterEntry>& known, const std::string& name) {
     const auto taken = [&](const std::string& other) {
         return std::ranges::any_of(known, [&](const CharacterEntry& entry) { return lower(entry.name) == lower(other); });
     };
@@ -289,7 +290,7 @@ void CharacterLibrary::save(const CharacterProfile& profile) const {
     writeFile(directory_ / profile.entry.id / "profile.cfg", [&](auto& out) {
         writeProfile(out, profile);
     });
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     if (profile.cornerPeek) profile.cornerPeek->save(cornerPeekPath(profile.entry.id));
 #endif
 }
@@ -301,7 +302,7 @@ fs::path CharacterLibrary::headshotPath(const CharacterProfile& profile) const {
     shape.imbue(std::locale::classic());
     // The first number counts changes to how headshots are drawn.
     shape << "1\n" << utf8(profile.model) << '\n' << fs::file_size(profile.model, ignored) << '\n'
-          << fs::last_write_time(profile.model, ignored).time_since_epoch().count() << '\n' << profile.idle << '\n';
+          << static_cast<long long>(fs::last_write_time(profile.model, ignored).time_since_epoch().count()) << '\n' << profile.idle << '\n';
     auto look = profile.rendering;
     look.vsync = true; // Shared by everyone and invisible.
     writeRenderSettings(shape, look);

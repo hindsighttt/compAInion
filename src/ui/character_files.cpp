@@ -6,10 +6,14 @@
 
 #include "files.hpp"
 
+#ifdef _WIN32
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <commdlg.h>
+#else
+#include "mac/system.hpp"
+#endif
 
 namespace waifu {
 
@@ -71,6 +75,9 @@ void StudioUi::chooseExport(TuningPanel& t) {
     std::filesystem::path file;
     if (capturing()) file = app.scriptedFile;
     else {
+#ifdef __APPLE__
+        file = waifu::mac::chooseSaveFile("Export character", utf8(std::filesystem::path(fileName(name) + L".companion")), "companion").value_or(file);
+#else
         wchar_t chosen[4096]{};
         const std::wstring start = fileName(name) + L".companion";
         start.copy(chosen, std::size(chosen) - 1);
@@ -84,6 +91,7 @@ void StudioUi::chooseExport(TuningPanel& t) {
         dialog.lpstrDefExt = L"companion";
         dialog.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER | OFN_HIDEREADONLY;
         if (GetSaveFileNameW(&dialog)) file = chosen;
+#endif
     }
     if (!file.empty()) t.characterRequest_ = CharacterRequest{CharacterAction::Export, t.activeCharacter_, name, {}, file};
 }

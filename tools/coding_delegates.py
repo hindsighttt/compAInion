@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sys
 import tempfile
 from threading import Event, RLock, Thread
 from datetime import datetime, timezone
@@ -12,7 +13,7 @@ from uuid import uuid4
 
 from approvals import ApprovalRequest, duration
 from common import replace_file
-from desktop_process import run_process
+from desktop_process import run_process, tool_path
 
 
 AGENTS = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode"}
@@ -25,6 +26,9 @@ PENDING_NOTE = ("Finished. Its report is being delivered to you as a background 
 
 
 def command_prefix(agent):
+    if sys.platform != "win32":
+        found = shutil.which(agent, path=tool_path())
+        return [found] if found else None
     native = shutil.which(agent + ".exe")
     if agent == "claude" and native:
         return [native]
@@ -319,6 +323,7 @@ class CodingDelegates:
                if key.upper() not in {"DEEPSEEK_API_KEY", "FISH_API_KEY", "WAIFU_ACCOUNT_TOKEN", "TAVILY_API_KEY", "BRAVE_SEARCH_API_KEY", "EXA_API_KEY", "CLAUDECODE",
                                       "CODEX_APP_TOOLS_PIPE_PATH", "CODEX_THREAD_ID",
                                       "CODEX_TOOL_CALL_ID", "CODEX_SESSION_ID"}}
+        env["PATH"] = tool_path()  # The npm ones look for Node there.
         run_id = uuid4().hex
         self.start(run_id, cancel, agent=agent, access=access, relative=relative, directory=directory,
                    prefix=prefix, session=session, model=model, prompt=self.wrap_task(task, access), env=env,

@@ -4,7 +4,6 @@ The app writes the control files; only flags go back, and words the user correct
 The dictated text stays in this process and is never logged.
 """
 
-import msvcrt
 from pathlib import Path
 from queue import Queue
 import sys
@@ -21,6 +20,11 @@ from paste_text import Outcome, Paster
 from speech_pauses import SpeechPauses
 from speech_to_text import RATE, close_stream, decode_long, shared_microphone_settings, stream_lock
 
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
+
 POLL_SECONDS = 0.02
 # The last word is often still being said when the key comes up, so recording goes on for this long: shorter when
 # the user had already stopped talking, longer while they still are.
@@ -29,10 +33,14 @@ TAIL_SECONDS = 0.2
 MAX_TAIL_SECONDS = 0.6
 # close() waits this long for a paste in progress, which may itself be waiting 2 s for modifier keys.
 CLOSE_SECONDS = 2.2
-COPIED = "Nothing to paste into. Your words are copied, press Ctrl+V."
-BLOCKED = "Couldn't paste here. Your words are copied, press Ctrl+V."
+PASTE_KEYS = "Cmd+V" if sys.platform == "darwin" else "Ctrl+V"
+COPIED = f"Nothing to paste into. Your words are copied, press {PASTE_KEYS}."
+BLOCKED = f"Couldn't paste here. Your words are copied, press {PASTE_KEYS}."
+NOT_ALLOWED = (f"Your words are copied, press {PASTE_KEYS}. To have them typed, allow compAInion under System Settings, "
+               "Privacy & Security, Accessibility.")
 MICROPHONE = "Microphone unavailable."
-PASTE_FAILED = "Couldn't paste. Right-click the tray icon to copy your words."
+PASTE_FAILED = ("Couldn't paste. Click the menu bar icon to copy your words." if sys.platform == "darwin"
+                else "Couldn't paste. Right-click the tray icon to copy your words.")
 FAILED = "Dictation failed."
 COPY_FAILED = "Couldn't copy your words. Try again."
 COPY_LAST = object()  # A job for the delivery thread, which alone touches the clipboard.
@@ -96,7 +104,7 @@ def join_parts(texts):
 class SessionLock:
     """Held by the one voice session that dictates. All of them read the same files, so each would paste the words.
 
-    Windows lets go of it when the process ends, however it ends."""
+    The system lets go of it when the process ends, however it ends."""
 
     def __init__(self, path):
         self.path = path
@@ -107,8 +115,11 @@ class SessionLock:
         if not self.held:
             try:
                 self.file = self.file or open(self.path, "ab")
-                self.file.seek(1 << 30)  # A locked byte can't be read, so not one a program reading the file would reach.
-                msvcrt.locking(self.file.fileno(), msvcrt.LK_NBLCK, 1)
+                if sys.platform == "win32":
+                    self.file.seek(1 << 30)  # A locked byte can't be read, so not one a program reading the file would reach.
+                    msvcrt.locking(self.file.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    fcntl.flock(self.file, fcntl.LOCK_EX | fcntl.LOCK_NB)  # Programs started from here don't get the file.
                 self.held = True
             except OSError:  # Another session has it.
                 pass
@@ -376,4 +387,4 @@ class Dictation:
             if outcome is Outcome.PASTED:
                 self._live.finish(text)
             else:
-                self._live.notice(COPIED if outcome is Outcome.COPIED else BLOCKED)
+                self._live.notice({Outcome.COPIED: COPIED, Outcome.NOT_ALLOWED: NOT_ALLOWED}.get(outcome, BLOCKED))

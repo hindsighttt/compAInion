@@ -1,6 +1,9 @@
 #include "voice_controls.hpp"
 #include "files.hpp"
 #include "ui/capture.hpp"
+#ifdef __APPLE__
+#include "mac/window.hpp"
+#endif
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -137,7 +140,11 @@ bool validFishVoice(std::string_view value) {
 
 VoiceControls::VoiceControls(const std::filesystem::path& directory, std::filesystem::path permissionFile)
     : settingsFile(directory / "controls.cfg"), desktopPermissionFile(std::move(permissionFile)),
+#ifdef __APPLE__
+      microphones{{-1, "Mac default"}} {
+#else
       microphones{{-1, "Windows default"}} {
+#endif
     std::ifstream settings(settingsFile);
     settings >> microphone >> volume >> replyDelayMs >> bufferReply >> muteMicrophone >> muteVoice;
     settings >> talkMode >> talkShortcut.key >> muteShortcut.key;
@@ -285,7 +292,7 @@ void VoiceControls::requestDictationCopy() const {
 }
 
 void VoiceControls::updateDictation([[maybe_unused]] bool blocked, [[maybe_unused]] double now) {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     const Shortcut shortcut = blocked ? Shortcut{} : dictationShortcut;
     const bool off = shortcut.key == GLFW_KEY_UNKNOWN;
     dictationHotkey_.update(shortcut);
@@ -354,6 +361,9 @@ void VoiceControls::setMcpEnabled(bool enabled) {
 std::filesystem::path VoiceControls::mcpConfigPath() const {
     if (const char* override = std::getenv("WAIFU_MCP_CONFIG"); override && *override) return override;
     if (const char* local = std::getenv("LOCALAPPDATA"); local && *local) return std::filesystem::path(local) / "WaifuAI" / "mcp.json";
+#ifdef __APPLE__
+    if (const char* home = std::getenv("HOME"); home && *home) return std::filesystem::path(home) / "Library" / "Application Support" / "WaifuAI" / "mcp.json";
+#endif
     return settingsFile.parent_path() / "mcp.json";
 }
 
@@ -540,7 +550,9 @@ void VoiceControls::refreshRunningApps(double now) {
     if (now < nextAppsRead_) return;
     nextAppsRead_ = now + 3.0;
     std::vector<std::string> apps;
-#ifdef _WIN32
+#ifdef __APPLE__
+    apps = mac::appsWithWindows();
+#elif defined(_WIN32)
     struct Scan {
         std::vector<std::string>* apps;
         DWORD self;
@@ -688,7 +700,7 @@ void VoiceControls::updateHotkeys(GLFWwindow* window, bool typing, bool live, st
     const auto keyDown = [&](Shortcut binding) {
         if (typing) return false;
         binding = effectiveVoiceShortcut(binding, live);
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
         if (live) return DesktopOverlay::globalShortcutDown(binding);
 #endif
         return !live && focused && shortcutDown(binding, [window](int key) {

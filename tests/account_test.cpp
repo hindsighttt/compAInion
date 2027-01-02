@@ -7,15 +7,18 @@
 #include "account.hpp"
 #include "files.hpp"
 
+#ifdef _WIN32
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#endif
 
 #include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace fs = std::filesystem;
 using waifu::Account;
@@ -94,7 +97,7 @@ int run(int count, wchar_t** steps) {
             while (said != wanted && (std::this_thread::sleep_for(2ms), std::chrono::steady_clock::now() < until));
             if (said != wanted) return std::printf("never said %s\n", wanted.c_str()), 1;
         } else if (step.starts_with(L"wait:")) {
-            const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(_wtoi(step.c_str() + 5));
+            const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::stoi(step.substr(5)));
             while (std::chrono::steady_clock::now() < end) look(), std::this_thread::sleep_for(2ms);
         } else if (step == L"stop") {
             const auto began = std::chrono::steady_clock::now();
@@ -116,3 +119,14 @@ int wmain(int count, wchar_t** arguments) {
     if (!failures) std::printf("All good\n");
     return failures != 0;
 }
+
+#ifndef _WIN32
+// The arguments the way Windows gives them.
+int main(int count, char** arguments) {
+    std::vector<std::wstring> kept;
+    for (int i = 0; i < count; ++i) kept.push_back(fs::path(arguments[i]).wstring());
+    std::vector<wchar_t*> wide;
+    for (auto& argument : kept) wide.push_back(argument.data());
+    return wmain(count, wide.data());
+}
+#endif

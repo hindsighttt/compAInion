@@ -1,10 +1,19 @@
 import ctypes
+import sys
 import time
 import unittest
 from unittest.mock import patch
 
 import paste_text
-from paste_text import CF_UNICODETEXT, PRIVATE_FORMATS, Outcome, Paster, WindowsClipboard
+from paste_text import Outcome, Paster
+
+if sys.platform == "win32":
+    from paste_text import CF_UNICODETEXT, PRIVATE_FORMATS, WindowsClipboard
+else:
+    CF_UNICODETEXT, PRIVATE_FORMATS, WindowsClipboard = 13, (0, 0, 0), None
+if sys.platform == "darwin":
+    import AppKit
+    from mac_paste import NOT_TYPED, PRIVATE_TYPES, MacClipboard
 
 OLD = [(13, b"o\x00l\x00d\x00\x00\x00")]
 
@@ -31,9 +40,12 @@ class FakeClipboard:
 
 
 class FakeKeyboard:
-    def __init__(self, takes_text=True, admin=False, accepted=True, held=()):
-        self.takes_text, self.admin, self.accepted = takes_text, admin, accepted
+    def __init__(self, takes_text=True, admin=False, accepted=True, held=(), allowed=True):
+        self.takes_text, self.admin, self.accepted, self.allowed = takes_text, admin, accepted, allowed
         self.held, self.sent = list(held), 0
+
+    def permitted(self):
+        return self.allowed
 
     def accepts_text(self):
         return self.takes_text
@@ -130,6 +142,7 @@ MARKER = 0xC123  # A registered format that holds nothing, such as a password ma
 TEXT = b"o\x00l\x00d\x00\x00\x00"
 
 
+@unittest.skipUnless(sys.platform == "win32", "Windows only")
 class WindowsClipboardTests(unittest.TestCase):
     def fake(self, held):
         windows = FakeWindows(**{f"f{number}": data for number, data in held})
@@ -173,6 +186,68 @@ class WindowsClipboardTests(unittest.TestCase):
     def test_empty_clipboard_is_restored_empty(self):
         windows, _ = self.round_trip([])
         self.assertEqual(windows.data, {})
+
+
+@unittest.skipUnless(sys.platform == "darwin", "macOS only")
+class MacClipboardTests(unittest.TestCase):
+    """On a clipboard of its own. The real one is never touched."""
+
+    def setUp(self):
+        self.board = AppKit.NSPasteboard.pasteboardWithUniqueName()
+        self.addCleanup(self.board.releaseGlobally)
+        self.clipboard = MacClipboard(self.board)
+
+    def types(self):
+        return [str(kind) for kind in self.board.pasteboardItems()[0].types()]
+
+    def test_everything_comes_back(self):
+        self.board.clearContents()
+        items = []
+        for number in (b"1", b"2"):  # Such as two files.
+            item = AppKit.NSPasteboardItem.alloc().init()
+            for kind, data in (("public.utf8-plain-text", b"old" + number), ("public.html", b"<b>old</b>")):
+                item.setData_forType_(AppKit.NSData.dataWithBytes_length_(data, len(data)), kind)
+            items.append(item)
+        self.board.writeObjects_(items)
+        saved = self.clipboard.snapshot()
+        self.clipboard.write_text("dictated \u00e9\U0001f600", private=True)
+        self.assertEqual(self.board.stringForType_(AppKit.NSPasteboardTypeString), "dictated \u00e9\U0001f600")
+        self.clipboard.restore(saved)
+        back = self.clipboard.snapshot()
+        self.assertEqual([dict(item)["public.utf8-plain-text"] for item in back], [b"old1", b"old2"])
+        self.assertEqual(dict(back[0])["public.html"], b"<b>old</b>")
+        self.assertIn(NOT_TYPED, self.types())
+
+    def test_only_dictated_text_is_private(self):
+        self.clipboard.write_text("dictated", private=True)
+        self.assertLessEqual(set(PRIVATE_TYPES), set(self.types()))
+        self.clipboard.write_text("copied", private=False)
+        self.assertFalse(set(PRIVATE_TYPES) & set(self.types()))
+
+    def test_marker_survives_a_restore(self):
+        item = AppKit.NSPasteboardItem.alloc().init()
+        item.setString_forType_("secret", AppKit.NSPasteboardTypeString)
+        item.setData_forType_(AppKit.NSData.data(), PRIVATE_TYPES[1])
+        self.board.clearContents()
+        self.board.writeObjects_([item])
+        saved = self.clipboard.snapshot()
+        self.clipboard.write_text("dictated", private=True)
+        self.clipboard.restore(saved)
+        self.assertIn(PRIVATE_TYPES[1], self.types())
+        self.assertNotIn(PRIVATE_TYPES[0], self.types())
+
+    def test_empty_clipboard_is_restored_empty(self):
+        self.board.clearContents()
+        saved = self.clipboard.snapshot()
+        self.assertEqual(saved, [])
+        self.clipboard.write_text("dictated", private=True)
+        self.clipboard.restore(saved)
+        self.assertFalse(self.board.pasteboardItems())
+
+    def test_every_write_has_its_own_number(self):
+        first = self.clipboard.write_text("a", private=True)
+        self.assertEqual(first, self.clipboard.sequence())
+        self.assertNotEqual(first, self.clipboard.write_text("a", private=True))
 
 
 class PasterTests(unittest.TestCase):
@@ -226,6 +301,13 @@ class PasterTests(unittest.TestCase):
                 self.assertEqual(keyboard.sent, sent)
                 settle()
                 self.assertEqual(self.clipboard.data, "hi")
+
+    def test_without_permission_the_text_is_kept(self):
+        paster = self.make(keyboard=FakeKeyboard(allowed=False))
+        self.assertIs(paster.paste("hi"), Outcome.NOT_ALLOWED)
+        self.assertEqual(self.keyboard.sent, 0)
+        settle()
+        self.assertEqual(self.clipboard.data, "hi")
 
     def test_waits_for_modifiers(self):
         keyboard = FakeKeyboard(held=[True, True])

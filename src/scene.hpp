@@ -39,7 +39,7 @@ struct Camera {
         pitch = 0.12f;
     }
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     void frameCornerPortrait(Bounds bounds, const CornerPeekSettings& presentation) {
         frame(bounds);
         const float modelHeight = bounds.max.y - bounds.min.y;
@@ -84,7 +84,7 @@ void drawLiveFrame(Renderer& renderer, const Avatar& avatar, const Camera& camer
                    const RenderSettings& settings, int width, int height, void* pixels);
 // Head and shoulders on a transparent background, as a PNG.
 std::string drawHeadshot(Renderer& renderer, const Avatar& avatar, const RenderSettings& settings);
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
 void drawCornerPeekFrame(Renderer& renderer, const Avatar& avatar, const Camera& camera,
                          const RenderSettings& settings, DesktopOverlay::Surface surface,
                          const DesktopPresentation& presentation);
@@ -93,7 +93,7 @@ void drawCardFrame(Renderer& renderer, const Avatar& avatar, const Camera& camer
                    const DesktopPresentation& presentation);
 #endif
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
 // Her picture in Studio's Desktop panel, as she will look on the desktop.
 class CornerPreview {
 public:

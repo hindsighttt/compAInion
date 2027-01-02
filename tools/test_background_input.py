@@ -1,9 +1,10 @@
 """Manual check of background input against a throwaway window. Run with the project venv:
 
     build\\stt-venv\\Scripts\\python.exe tools\\test_background_input.py
+    build/stt-venv/bin/python tools/test_background_input.py    (macOS, needs the Accessibility permission)
 
-Opens its own small WinForms window (never one of the user's apps), lets Cissia type into it and click its
-button via UI Automation, then confirms the real cursor and foreground window never changed during the
+Opens its own small window (never one of the user's apps), lets Cissia type into it and click its
+button via UI Automation or Accessibility, then confirms the real cursor and foreground window never changed during the
 actions, and that an app that is not on the allowlist is refused.
 """
 
@@ -15,8 +16,8 @@ import threading
 import time
 
 sys.path.insert(0, str(Path(__file__).parent))
-from background_input import BackgroundInput
-from screen_tools import cursor_position, user32, window_text, window_class, process_name
+from background_input import BackgroundInput, user32
+from screen_tools import cursor_position, window_text, window_class, process_name
 
 TITLE = "WaifuAI background test"
 MARKER = "hello from the background"
@@ -28,6 +29,29 @@ $b = New-Object Windows.Forms.Button; $b.Text = 'Go'; $b.Left = 10; $b.Top = 50
 $b.Add_Click({{ $t.Text = $t.Text + ' [clicked]' }})
 $f.Controls.AddRange(@($t, $b)); [void]$f.ShowDialog()
 """
+# The same window on macOS.
+MAC_FORM = f"""
+import AppKit, objc
+from Foundation import NSObject
+from PyObjCTools import AppHelper
+app = AppKit.NSApplication.sharedApplication()
+app.setActivationPolicy_(AppKit.NSApplicationActivationPolicyRegular)
+window = AppKit.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
+    AppKit.NSMakeRect(200, 200, 420, 160), 15, AppKit.NSBackingStoreBuffered, False)
+window.setTitle_('{TITLE}')
+text = AppKit.NSTextField.alloc().initWithFrame_(AppKit.NSMakeRect(10, 100, 360, 24))
+class Target(NSObject):
+    def go_(self, _sender):
+        text.setStringValue_(text.stringValue() + ' [clicked]')
+target = Target.alloc().init()
+button = AppKit.NSButton.buttonWithTitle_target_action_('Go', target, 'go:')
+button.setFrame_(AppKit.NSMakeRect(10, 50, 80, 30))
+window.contentView().addSubview_(text); window.contentView().addSubview_(button)
+window.makeKeyAndOrderFront_(None)
+app.activateIgnoringOtherApps_(True)
+AppHelper.runEventLoop()
+"""
+MAC = sys.platform == "darwin"
 
 
 def wait_for_window(background, query, seconds=20):
@@ -45,6 +69,10 @@ def control(background, kind):
 
 
 def main():
+    if MAC:
+        from mac_screen import accessibility
+        if not accessibility():
+            raise SystemExit("SETUP: allow the app this runs in under System Settings, Privacy & Security, Accessibility")
     with tempfile.TemporaryDirectory() as folder:
         apps = Path(folder) / "background-apps.txt"
         background = BackgroundInput(apps)
@@ -57,9 +85,10 @@ def main():
         else:
             raise SystemExit("FAIL: window was reachable while its app was not on the allowlist")
 
-        apps.write_text("# test\npowershell.exe\n", encoding="utf-8")
+        apps.write_text("# test\npython\n" if MAC else "# test\npowershell.exe\n", encoding="utf-8")
         original = user32.GetForegroundWindow()
-        process = subprocess.Popen(["powershell.exe", "-NoProfile", "-Command", FORM])
+        process = subprocess.Popen([sys.executable, "-c", MAC_FORM] if MAC
+                                   else ["powershell.exe", "-NoProfile", "-Command", FORM])
         try:
             wait_for_window(background, TITLE)
             time.sleep(1.5)  # let the window finish drawing and settle focus

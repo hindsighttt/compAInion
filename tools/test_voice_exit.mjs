@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { copyFile, cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -23,7 +23,7 @@ const running = pid => {
 
 for (const stubborn of [false, true]) {
     test(`ends with Studio while ${stubborn ? "a server that ignores it" : "a server"} is running`,
-        { skip: process.platform !== "win32" }, async () => {
+        async () => {
             const folder = await mkdtemp(join(tmpdir(), "voice-exit-"));
             const started = join(folder, "server.pid");
             // The scripts as they are now, next to the files they need from the build.
@@ -35,12 +35,16 @@ for (const stubborn of [false, true]) {
                 command: process.execPath, args: [here("./test_mcp_server.mjs")],
                 env: { SAVE_PID: started, ...(stubborn ? { STAY_OPEN: "1" } : {}) },
             } } }));
-            // cmd.exe stands in for Studio: it skips the arguments before /c and closes after about two seconds.
+            // cmd.exe stands in for Studio: it skips the arguments before /c and closes after about two seconds. Elsewhere
+            // a script does, which needs no arguments.
+            const studio = join(folder, "studio.sh");
+            await writeFile(studio, "#!/bin/sh\nsleep 2\n");
+            await chmod(studio, 0o755);
             const session = spawn(process.execPath, [join(folder, "play_lipsync.mjs"), "--deepseek-chat",
                 "--voice-controls", folder, "/c", "ping -n 3 127.0.0.1"], {
                 stdio: ["pipe", "ignore", "pipe"], windowsHide: true,
                 env: { ...process.env, FISH_API_KEY: "test", DEEPSEEK_API_KEY: "test", WAIFU_MCP_CONFIG: join(folder, "mcp.json"),
-                    WAIFU_VIEWER_EXECUTABLE: process.env.ComSpec },
+                    WAIFU_VIEWER_EXECUTABLE: process.platform === "win32" ? process.env.ComSpec : studio },
             });
             session.stderr.resume();
             const closed = once(session, "exit").then(() => true);

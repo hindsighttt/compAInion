@@ -15,6 +15,10 @@ FetchContent_Declare(glad URL https://codeload.github.com/Dav1dde/glad/tar.gz/re
 FetchContent_Declare(cgltf URL https://codeload.github.com/jkuhlmann/cgltf/tar.gz/refs/tags/v1.15 SOURCE_SUBDIR unused)
 FetchContent_Declare(stb URL https://codeload.github.com/nothings/stb/tar.gz/6b5799bae8a1fe3792691ef4b72ae26434c3e799 SOURCE_SUBDIR unused)
 FetchContent_Declare(imgui URL https://codeload.github.com/ocornut/imgui/tar.gz/refs/tags/v1.92.8-docking SOURCE_SUBDIR unused)
+if(APPLE)
+    enable_language(OBJC) # For GLFW, which would otherwise be compiled as C++.
+    enable_language(OBJCXX)
+endif()
 FetchContent_MakeAvailable(glfw glm glad cgltf stb imgui)
 glad_add_library(waifu_gl STATIC REPRODUCIBLE API gl:core=3.3 EXTENSIONS NONE)
 
@@ -29,7 +33,7 @@ add_executable(waifu_viewer
     src/main.cpp src/character_profile.cpp src/character_file.cpp src/avatar.cpp src/cloth_physics.cpp src/renderer.cpp src/render_settings.cpp src/tuning_panel.cpp src/voice_controls.cpp
     src/launch.cpp src/first_start.cpp src/updates.cpp src/account.cpp src/scene.cpp src/self_tests.cpp
     src/background_load.cpp src/ui/kit.cpp src/ui/art.cpp src/ui/theme.cpp src/ui/widgets.cpp src/ui/stage.cpp src/ui/rows.cpp src/ui/settings_rows.cpp
-    src/ui/shell.cpp src/ui/talk.cpp src/ui/look.cpp src/ui/motion.cpp src/ui/character.cpp src/ui/character_files.cpp src/ui/desktop.cpp src/ui/settings.cpp
+    src/ui/shell.cpp src/ui/talk.cpp src/ui/look.cpp src/ui/motion.cpp src/ui/character.cpp src/ui/character_files.cpp src/ui/new_character.cpp src/ui/desktop.cpp src/ui/settings.cpp
     src/ui/dialogs.cpp src/ui/first_start.cpp src/ui/capture.cpp)
 target_include_directories(waifu_viewer PRIVATE src)
 set(shader_directory "${CMAKE_CURRENT_SOURCE_DIR}/shaders")
@@ -68,18 +72,38 @@ if(WIN32)
         target_link_options(waifu_viewer PRIVATE /ENTRY:mainCRTStartup)
     endif()
 endif()
-if(WIN32)
+if(APPLE)
+    # The scripts look for the app in build/Release, whatever the generator.
+    set_target_properties(waifu_viewer PROPERTIES OUTPUT_NAME compAInion RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/Release")
+    # What macOS does in place of Windows. The tests use parts of it too.
+    file(GLOB mac_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/mac/*.mm" "${CMAKE_CURRENT_SOURCE_DIR}/src/mac/*.cpp")
+    add_library(waifu_mac STATIC ${mac_sources})
+    target_include_directories(waifu_mac PRIVATE src "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    target_compile_features(waifu_mac PUBLIC cxx_std_20)
+    set_target_properties(waifu_mac PROPERTIES CXX_EXTENSIONS OFF OBJCXX_STANDARD 20 OBJCXX_EXTENSIONS OFF)
+    target_compile_definitions(waifu_mac PRIVATE GLFW_INCLUDE_NONE WAIFU_VERSION="${PROJECT_VERSION}")
+    target_compile_options(waifu_mac PRIVATE -Wall -Wextra -fobjc-arc)
+    target_link_libraries(waifu_mac PUBLIC glfw glm::glm-header-only waifu_gl waifu_imgui
+        "-framework Cocoa" "-framework Carbon" "-framework CoreText" "-framework CoreGraphics" "-framework QuartzCore" "-framework Security"
+        "-framework CoreAudio" "-framework AudioToolbox" "-framework ApplicationServices" "-framework IOKit" "-framework IOSurface" "-framework OpenGL" "-framework UniformTypeIdentifiers")
+endif()
+if(WIN32 OR APPLE)
     FetchContent_Declare(miniaudio URL https://codeload.github.com/mackron/miniaudio/tar.gz/877ea4a7c2601c7b0f2a44e83dfac42e6470fea6 SOURCE_SUBDIR unused)
     FetchContent_Declare(headaudio URL https://codeload.github.com/met4citizen/HeadAudio/tar.gz/9f7654914559cf3beaf731117d2efa91958ef640 SOURCE_SUBDIR unused)
     FetchContent_MakeAvailable(miniaudio headaudio)
     add_library(waifu_audio STATIC "${miniaudio_SOURCE_DIR}/miniaudio.c")
     target_compile_definitions(waifu_audio PUBLIC MA_NO_DECODING MA_NO_ENCODING MA_NO_ENGINE)
     target_include_directories(waifu_audio SYSTEM PUBLIC "${miniaudio_SOURCE_DIR}")
-    configure_file(src/app.rc.in generated/app.rc @ONLY)
     target_sources(waifu_viewer PRIVATE src/speech_stream.cpp src/desktop_overlay.cpp src/desktop_settings.cpp src/overlay_drawing.cpp src/voice_overlays.cpp src/approval_prompt.cpp
-        src/startup_entry.cpp src/gpu_preference.cpp src/app_ducking.cpp
-        src/remote_view.cpp src/window_frame.cpp "${CMAKE_CURRENT_BINARY_DIR}/generated/app.rc")
-    target_link_libraries(waifu_viewer PRIVATE waifu_audio user32 gdi32 dwmapi shell32 winmm ole32 ws2_32 advapi32 opengl32 winhttp bcrypt crypt32 comdlg32 d2d1 dwrite)
+        src/startup_entry.cpp src/app_ducking.cpp src/remote_view.cpp src/window_frame.cpp)
+    target_link_libraries(waifu_viewer PRIVATE waifu_audio)
+    if(APPLE)
+        target_link_libraries(waifu_viewer PRIVATE waifu_mac)
+    else()
+        configure_file(src/app.rc.in generated/app.rc @ONLY)
+        target_sources(waifu_viewer PRIVATE src/gpu_preference.cpp "${CMAKE_CURRENT_BINARY_DIR}/generated/app.rc")
+        target_link_libraries(waifu_viewer PRIVATE user32 gdi32 dwmapi shell32 winmm ole32 ws2_32 advapi32 opengl32 winhttp bcrypt crypt32 comdlg32 d2d1 dwrite)
+    endif()
     set(headaudio_modules processor.mjs parameters.mjs ringbuffer.mjs mfcc.mjs vadgate.mjs classifier.mjs training.mjs)
     list(TRANSFORM headaudio_modules PREPEND "${headaudio_SOURCE_DIR}/modules/")
     # The prompts are personal and not in Git, so a fresh clone builds without them.
@@ -113,6 +137,9 @@ if(MSVC)
     target_compile_options(waifu_viewer PRIVATE /W4 /permissive- /utf-8 /MP)
 else()
     target_compile_options(waifu_viewer PRIVATE -Wall -Wextra -Wpedantic)
+    if(APPLE)
+        target_compile_options(waifu_viewer PRIVATE -Wno-missing-field-initializers -Wno-unknown-pragmas -Wno-unused-private-field)
+    endif()
 endif()
 
 # Only what the app uses: the folder may hold other pictures while a character is being made.
@@ -124,6 +151,31 @@ add_custom_command(TARGET waifu_viewer POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_directory "${asset_directory}/fonts" "$<TARGET_FILE_DIR:waifu_viewer>/assets/fonts"
     COMMAND "${CMAKE_COMMAND}" -E copy_directory "${asset_directory}/art" "$<TARGET_FILE_DIR:waifu_viewer>/assets/art"
     VERBATIM)
+if(APPLE)
+    # macOS reads an app's name and its reasons for each permission from here, also in a program without a bundle.
+    set(launcher_only "")
+    configure_file(src/mac/app/Info.plist.in generated/Info.plist @ONLY)
+    target_link_options(waifu_viewer PRIVATE "SHELL:-Wl,-sectcreate,__TEXT,__info_plist,${CMAKE_CURRENT_BINARY_DIR}/generated/Info.plist")
+    set_property(TARGET waifu_viewer APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/generated/Info.plist")
+    # compAInion.app next to it, to open from Finder. It only starts the program, whose own icon is the one in the Dock.
+    set(launcher_only "    <key>LSUIElement</key>\n    <true/>")
+    configure_file(src/mac/app/Info.plist.in generated/app/Info.plist @ONLY)
+    add_executable(waifu_app src/mac/app/launcher.mm)
+    target_compile_options(waifu_app PRIVATE -Wall -Wextra -Wno-unused-parameter -fobjc-arc)
+    target_link_libraries(waifu_app PRIVATE "-framework Cocoa")
+    add_dependencies(waifu_viewer waifu_app)
+    set(app_bundle "$<TARGET_FILE_DIR:waifu_viewer>/compAInion.app")
+    set(app_icon "$<TARGET_FILE_DIR:waifu_viewer>/assets/app-icon.png")
+    add_custom_command(TARGET waifu_viewer POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${app_bundle}/Contents/MacOS" "${app_bundle}/Contents/Resources"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:waifu_app>" "${app_bundle}/Contents/MacOS/compAInion"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CMAKE_CURRENT_BINARY_DIR}/generated/app/Info.plist" "${app_bundle}/Contents/Info.plist"
+        COMMAND sips -s format png "${CMAKE_CURRENT_SOURCE_DIR}/src/app_icon.ico" --out "${app_icon}" > /dev/null
+        COMMAND sips -s format icns "${app_icon}" --out "${app_bundle}/Contents/Resources/compAInion.icns" > /dev/null
+        COMMAND codesign --force --sign - --identifier cc.compainion.app "$<TARGET_FILE:waifu_viewer>"
+        COMMAND codesign --force --sign - "${app_bundle}"
+        VERBATIM)
+endif()
 
 # Like the character models they belong to, the presets are not in Git.
 set(preset_files "")
@@ -180,32 +232,32 @@ foreach(test IN ITEMS keyed_motion loop_momentum)
     if(MSVC)
         target_compile_options(${test}_test PRIVATE /W4 /permissive- /utf-8)
     endif()
-    set_target_properties(${test}_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests/$<CONFIG>")
+    set_target_properties(${test}_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests/$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,Release>")
     add_test(NAME ${test} COMMAND ${test}_test)
     add_dependencies(waifu_tests ${test}_test)
 endforeach()
 # Updates, with a server on this computer in GitHub's place. For tools/test_updates.py, which also uses the real app.
-if(WIN32)
+if(WIN32 OR APPLE)
     add_executable(updates_test EXCLUDE_FROM_ALL tests/updates_test.cpp src/updates.cpp)
     target_include_directories(updates_test PRIVATE src)
     target_compile_features(updates_test PRIVATE cxx_std_20)
     target_compile_definitions(updates_test PRIVATE UPDATE_TESTING WAIFU_VERSION="${PROJECT_VERSION}")
-    target_link_libraries(updates_test PRIVATE winhttp bcrypt shell32)
+    target_link_libraries(updates_test PRIVATE "$<$<BOOL:${WIN32}>:winhttp;bcrypt;shell32>" $<$<BOOL:${APPLE}>:waifu_mac>)
     if(MSVC)
         target_compile_options(updates_test PRIVATE /W4 /permissive- /utf-8)
     endif()
-    set_target_properties(updates_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests/$<CONFIG>")
+    set_target_properties(updates_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests/$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,Release>")
     add_dependencies(waifu_tests updates_test)
     # Connecting to an account, with a server on this computer in the real one's place. For tools/test_account.py.
     add_executable(account_test EXCLUDE_FROM_ALL tests/account_test.cpp src/account.cpp)
     target_include_directories(account_test PRIVATE src)
     target_compile_features(account_test PRIVATE cxx_std_20)
     target_compile_definitions(account_test PRIVATE ACCOUNT_TESTING)
-    target_link_libraries(account_test PRIVATE winhttp crypt32)
+    target_link_libraries(account_test PRIVATE "$<$<BOOL:${WIN32}>:winhttp;crypt32>" $<$<BOOL:${APPLE}>:waifu_mac>)
     if(MSVC)
         target_compile_options(account_test PRIVATE /W4 /permissive- /utf-8)
     endif()
-    set_target_properties(account_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests/$<CONFIG>")
+    set_target_properties(account_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests/$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,Release>")
     add_dependencies(waifu_tests account_test)
     # Characters as files to share, with a library of their own.
     add_executable(character_file_test EXCLUDE_FROM_ALL tests/character_file_test.cpp src/character_file.cpp src/character_profile.cpp
@@ -214,11 +266,11 @@ if(WIN32)
     target_include_directories(character_file_test SYSTEM PRIVATE "${cgltf_SOURCE_DIR}")
     target_compile_features(character_file_test PRIVATE cxx_std_20)
     target_compile_definitions(character_file_test PRIVATE GLFW_INCLUDE_NONE)
-    target_link_libraries(character_file_test PRIVATE glfw glm::glm-header-only waifu_imgui)
+    target_link_libraries(character_file_test PRIVATE glfw glm::glm-header-only waifu_imgui $<$<BOOL:${APPLE}>:waifu_mac>)
     if(MSVC)
         target_compile_options(character_file_test PRIVATE /W4 /permissive- /utf-8)
     endif()
-    set_target_properties(character_file_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests/$<CONFIG>")
+    set_target_properties(character_file_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests/$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,Release>")
     add_test(NAME character_file COMMAND character_file_test)
     add_dependencies(waifu_tests character_file_test)
     # The window that asks for approval, without the rest of the app. For tools/test_approval_prompt.py.
@@ -226,11 +278,11 @@ if(WIN32)
     target_include_directories(approval_prompt_test PRIVATE src)
     target_compile_features(approval_prompt_test PRIVATE cxx_std_20)
     target_compile_definitions(approval_prompt_test PRIVATE GLFW_INCLUDE_NONE)
-    target_link_libraries(approval_prompt_test PRIVATE glfw d2d1 dwrite user32 gdi32)
+    target_link_libraries(approval_prompt_test PRIVATE glfw "$<$<BOOL:${WIN32}>:d2d1;dwrite;user32;gdi32>" $<$<BOOL:${APPLE}>:waifu_mac>)
     if(MSVC)
         target_compile_options(approval_prompt_test PRIVATE /W4 /permissive- /utf-8)
     endif()
-    set_target_properties(approval_prompt_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests/$<CONFIG>")
+    set_target_properties(approval_prompt_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests/$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,Release>")
     add_dependencies(waifu_tests approval_prompt_test)
 endif()
 

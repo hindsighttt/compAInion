@@ -1,8 +1,12 @@
-"""Capture Windows computer playback audio (WASAPI loopback) as 16 kHz mono float32."""
+"""Capture what the computer plays as 16 kHz mono float32: WASAPI loopback on Windows, a Core Audio tap on macOS."""
 
 import ctypes
 from ctypes import POINTER, Structure, byref, c_byte, c_int, c_int64, c_uint32, c_uint64, c_ulong, c_ushort, c_void_p
+from pathlib import Path
+from queue import Empty, Full, Queue
+import sys
 from threading import Event, Thread
+from time import monotonic
 
 import numpy as np
 
@@ -212,8 +216,164 @@ def _wasapi_interfaces():
     return comtypes, GUID, IMMDeviceEnumerator, IAudioClient, IAudioCaptureClient
 
 
+# ----- macOS -----------------------------------------------------------------------------------------
+_CORE_AUDIO = "/System/Library/Frameworks/CoreAudio.framework/CoreAudio"
+_SYSTEM_OBJECT = 1
+_VIEWER = "compAInion"  # Plays her voice, and other apps at a lower volume while she talks: heard twice otherwise.
+_ALLOWED, _REFUSED, _NOT_ASKED = 0, 1, 2
+_NOT_ALLOWED = ("compAInion may not record system audio. Allow it in System Settings, Privacy & Security, "
+                "Screen & System Audio Recording.")
+
+
+def _four(code):
+    return int.from_bytes(code.encode("ascii"), "big")
+
+
+class _PropertyAddress(Structure):
+    _fields_ = [("mSelector", c_uint32), ("mScope", c_uint32), ("mElement", c_uint32)]
+
+
+class _StreamFormat(Structure):  # AudioStreamBasicDescription
+    _fields_ = [("mSampleRate", ctypes.c_double), ("mFormatID", c_uint32), ("mFormatFlags", c_uint32),
+                ("mBytesPerPacket", c_uint32), ("mFramesPerPacket", c_uint32), ("mBytesPerFrame", c_uint32),
+                ("mChannelsPerFrame", c_uint32), ("mBitsPerChannel", c_uint32), ("mReserved", c_uint32)]
+
+
+class _AudioBuffer(Structure):
+    _fields_ = [("mNumberChannels", c_uint32), ("mDataByteSize", c_uint32), ("mData", c_void_p)]
+
+
+class _AudioBufferList(Structure):
+    _fields_ = [("mNumberBuffers", c_uint32), ("mBuffers", _AudioBuffer * 1)]
+
+
+_RENDER = ctypes.CFUNCTYPE(ctypes.c_int32, c_uint32, c_void_p, POINTER(_AudioBufferList), c_void_p, c_void_p, c_void_p,
+                           c_void_p)
+
+
+def _core_audio():
+    audio = ctypes.CDLL(_CORE_AUDIO)
+    address = POINTER(_PropertyAddress)
+    audio.AudioObjectGetPropertyDataSize.argtypes = [c_uint32, address, c_uint32, c_void_p, POINTER(c_uint32)]
+    audio.AudioObjectGetPropertyData.argtypes = [c_uint32, address, c_uint32, c_void_p, POINTER(c_uint32), c_void_p]
+    audio.AudioHardwareCreateProcessTap.argtypes = [c_void_p, POINTER(c_uint32)]
+    audio.AudioHardwareDestroyProcessTap.argtypes = [c_uint32]
+    audio.AudioHardwareCreateAggregateDevice.argtypes = [c_void_p, POINTER(c_uint32)]
+    audio.AudioHardwareDestroyAggregateDevice.argtypes = [c_uint32]
+    audio.AudioDeviceCreateIOProcID.argtypes = [c_uint32, _RENDER, c_void_p, POINTER(c_void_p)]
+    audio.AudioDeviceDestroyIOProcID.argtypes = [c_uint32, c_void_p]
+    audio.AudioDeviceStart.argtypes = audio.AudioDeviceStop.argtypes = [c_uint32, c_void_p]
+    return audio
+
+
+def _core_audio_value(audio, item, selector, value):
+    address, size = _PropertyAddress(_four(selector), _four("glob"), 0), c_uint32(ctypes.sizeof(value))
+    return value if audio.AudioObjectGetPropertyData(item, byref(address), 0, None, byref(size), byref(value)) == 0 else None
+
+
+def _her_processes(audio):
+    """The Core Audio objects of the app that plays her voice."""
+    address, size = _PropertyAddress(_four("prs#"), _four("glob"), 0), c_uint32()
+    if audio.AudioObjectGetPropertyDataSize(_SYSTEM_OBJECT, byref(address), 0, None, byref(size)):
+        return []
+    processes = (c_uint32 * (size.value // 4))()
+    if audio.AudioObjectGetPropertyData(_SYSTEM_OBJECT, byref(address), 0, None, byref(size), processes):
+        return []
+    system, found = ctypes.CDLL("/usr/lib/libSystem.B.dylib"), []
+    for process in processes[:size.value // 4]:
+        pid, path = _core_audio_value(audio, process, "ppid", c_int()), ctypes.create_string_buffer(4096)
+        if pid and system.proc_pidpath(pid, path, len(path)) > 0 and Path(path.value.decode(errors="replace")).name == _VIEWER:
+            found.append(process)
+    return found
+
+
+def _audio_capture_permission():
+    """Whether macOS lets this process hear other apps. Without it a tap gives silence and no error, and there is no
+    public way to ask. None when it can't be told."""
+    try:
+        foundation = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        foundation.CFStringCreateWithCString.restype = c_void_p
+        foundation.CFStringCreateWithCString.argtypes = [c_void_p, ctypes.c_char_p, c_uint32]
+        foundation.CFRelease.argtypes = [c_void_p]
+        preflight = ctypes.CDLL("/System/Library/PrivateFrameworks/TCC.framework/TCC").TCCAccessPreflight
+    except (OSError, AttributeError):
+        return None
+    preflight.argtypes = [c_void_p, c_void_p]
+    service = foundation.CFStringCreateWithCString(None, b"kTCCServiceAudioCapture", 0x08000100)
+    try:
+        return preflight(service, None)
+    finally:
+        foundation.CFRelease(service)
+
+
+class _Tap:
+    """What every app plays, except compAInion itself, mixed to stereo. It goes on being heard. receive(raw bytes) is
+    called on Core Audio's own thread."""
+
+    def __init__(self, receive):
+        import objc
+
+        self.audio = audio = _core_audio()
+        self.tap, self.device, self.render = c_uint32(), c_uint32(), c_void_p()
+        self.started = False
+
+        def render(_device, _now, data, _time, _output, _output_time, _client):
+            buffers = data.contents
+            if buffers.mNumberBuffers and buffers.mBuffers[0].mData:
+                receive(ctypes.string_at(buffers.mBuffers[0].mData, buffers.mBuffers[0].mDataByteSize))
+            return 0
+
+        self.callback = _RENDER(render)  # Kept for as long as Core Audio may call it.
+        try:
+            try:
+                description = objc.lookUpClass("CATapDescription").alloc()
+                self.create = audio.AudioHardwareCreateProcessTap
+            except (objc.nosuchclass_error, AttributeError):
+                raise RuntimeError("it needs macOS 14.2 or newer") from None
+            description = description.initStereoGlobalTapButExcludeProcesses_(_her_processes(audio))
+            description.setName_("compAInion")
+            description.setPrivate_(True)
+            self.check(self.create(objc.pyobjc_id(description), byref(self.tap)), "tap the computer's sound")
+            self.format = _core_audio_value(audio, self.tap, "tfmt", _StreamFormat())
+            if self.format is None or not self.format.mSampleRate or not self.format.mChannelsPerFrame:
+                raise RuntimeError("macOS did not say how the sound is stored")
+            uid = str(description.UUID().UUIDString())
+            from Foundation import NSUUID, NSDictionary
+
+            options = NSDictionary.dictionaryWithDictionary_({
+                "uid": str(NSUUID.UUID().UUIDString()), "name": "compAInion", "private": True,
+                "taps": [{"uid": uid, "drift": True}]})
+            self.check(audio.AudioHardwareCreateAggregateDevice(objc.pyobjc_id(options), byref(self.device)),
+                       "open the computer's sound")
+            self.check(audio.AudioDeviceCreateIOProcID(self.device, self.callback, None, byref(self.render)),
+                       "read the computer's sound")
+        except BaseException:
+            self.close()
+            raise
+
+    @staticmethod
+    def check(status, action):
+        if status:
+            raise RuntimeError(f"macOS could not {action} (error {status})")
+
+    def start(self):
+        self.check(self.audio.AudioDeviceStart(self.device, self.render), "start the computer's sound")
+        self.started = True
+
+    def close(self):
+        if self.render:
+            if self.started:
+                self.audio.AudioDeviceStop(self.device, self.render)
+            self.audio.AudioDeviceDestroyIOProcID(self.device, self.render)
+        if self.device:
+            self.audio.AudioHardwareDestroyAggregateDevice(self.device)
+        if self.tap:
+            self.audio.AudioHardwareDestroyProcessTap(self.tap)
+        self.tap, self.device, self.render, self.started = c_uint32(), c_uint32(), c_void_p(), False
+
+
 class SystemAudioStream:
-    """WASAPI loopback capture stream with the same callback shape as sounddevice.InputStream."""
+    """Loopback capture stream with the same callback shape as sounddevice.InputStream."""
 
     def __init__(self, samplerate=RATE, blocksize=512, callback=None):
         self.samplerate = int(samplerate)
@@ -228,7 +388,8 @@ class SystemAudioStream:
         self._stop.clear()
         self._ready.clear()
         self._error = None
-        self._thread = Thread(target=self._run, name="wasapi-loopback", daemon=True)
+        self._thread = Thread(target=self._run_core_audio if sys.platform == "darwin" else self._run,
+                              name="computer-audio", daemon=True)
         self._thread.start()
         self._ready.wait(timeout=5.0)
         if self._error is not None:
@@ -247,6 +408,59 @@ class SystemAudioStream:
         if self._thread is not None:
             self._thread.join(timeout=2.0)
             self._thread = None
+
+    def _run_core_audio(self):
+        tap, status = None, _Status()
+        received = Queue(maxsize=400)  # About four seconds.
+
+        def receive(raw):
+            try:
+                received.put_nowait(raw)
+            except Full:
+                status.input_overflow = True
+
+        try:
+            permission = _audio_capture_permission()
+            if permission == _REFUSED:
+                raise RuntimeError(_NOT_ALLOWED)
+            tap = _Tap(receive)
+            tap.start()  # The first time, macOS asks the user. Until they answer there is only silence.
+            self._ready.set()
+            pending, resampler = np.empty(0, dtype=np.float32), LinearResampler(tap.format.mSampleRate, self.samplerate)
+            next_check = monotonic() + 0.5
+            while not self._stop.is_set():
+                if permission == _NOT_ASKED and monotonic() >= next_check:
+                    next_check = monotonic() + 0.5
+                    permission = _audio_capture_permission()
+                    if permission == _REFUSED:
+                        raise RuntimeError(_NOT_ALLOWED)
+                    if permission == _ALLOWED:  # A tap from before the answer stays silent.
+                        tap.close()
+                        tap = _Tap(receive)
+                        tap.start()
+                try:
+                    raw = received.get(timeout=0.05)
+                except Empty:
+                    continue
+                channels, size = tap.format.mChannelsPerFrame, tap.format.mBytesPerFrame
+                resampled = resampler.process(decode_pcm(raw, len(raw) // size, channels, tap.format.mBitsPerChannel, True))
+                pending = np.concatenate((pending, resampled)) if pending.size else resampled
+                while pending.size >= self.blocksize:
+                    block, pending = pending[:self.blocksize], pending[self.blocksize:]
+                    if self.callback is not None:
+                        self.callback(block[:, None], self.blocksize, None, status)
+                    status = _Status()
+            if pending.size and self.callback is not None:
+                self.callback(pending[:, None], pending.size, None, status)
+        except Exception as error:
+            if self._ready.is_set():
+                print(f"Computer audio stopped: {error}", file=sys.stderr, flush=True)
+            else:
+                self._error = error
+                self._ready.set()
+        finally:
+            if tap is not None:
+                tap.close()
 
     def _run(self):
         comtypes, GUID, IMMDeviceEnumerator, IAudioClient, IAudioCaptureClient = _wasapi_interfaces()

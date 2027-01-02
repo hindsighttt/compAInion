@@ -39,6 +39,7 @@ import sys
 from threading import Event, Lock, Thread
 from time import time
 
+from approvals import close_mac_dialogs
 from common import APPROVAL_TITLE, character_directory
 
 PROTOCOL = 1
@@ -117,6 +118,7 @@ def public_character(character):
 def close_approval_dialog():
     """Close the PC's approval MessageBox once the phone has answered."""
     if sys.platform != "win32":
+        close_mac_dialogs()
         return
     user32 = ctypes.windll.user32
     window = user32.FindWindowW(None, APPROVAL_TITLE)

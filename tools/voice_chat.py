@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 from queue import Empty, Queue
 import re
+import shutil
+import signal
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -231,7 +233,25 @@ def starting_look():
 def bundled_runtime(name):
     """A program shipped in the installer's runtime folder, or the bare name to find on PATH in a dev checkout."""
     path = PROJECT / "runtime" / name
-    return str(path) if path.is_file() else Path(name).stem
+    if path.is_file():
+        return str(path)
+    program = Path(name).stem
+    return program if sys.platform == "win32" else shutil.which(program) or program
+
+
+def find_mac_programs():
+    """An app opened from Finder only knows macOS' own folders, not where Homebrew and others put Node.js, FFmpeg and the
+    coding agents. What the user's own PATH has goes first."""
+    home = Path.home()
+
+    def number(folder):  # v9 is older than v22.
+        return [int(part) for part in re.findall(r"\d+", folder.parent.name)]
+
+    folders = [Path("/opt/homebrew/bin"), Path("/usr/local/bin"), home / ".local/bin", home / ".volta/bin",
+               *sorted(home.glob(".nvm/versions/node/*/bin"), key=number, reverse=True)]
+    known = os.environ.get("PATH", os.defpath).split(os.pathsep)
+    os.environ["PATH"] = os.pathsep.join([*known, *(str(folder) for folder in folders
+                                                    if folder.is_dir() and str(folder) not in known)])
 
 
 def run(args):
@@ -591,7 +611,7 @@ def converse(args, command, environment, desktop, finished_agents, microphones, 
             try:
                 chat.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                chat.terminate()
+                chat.terminate()  # On a Mac, play_lipsync.mjs then closes Studio too.
 
 
 def choose_character():
@@ -662,6 +682,10 @@ def main():
     parser.set_defaults(models=MODEL_DIR, threads=min(6, os.cpu_count() or 1),
                         whisper_device="cpu", json=False)
     args = parser.parse_args()
+    if sys.platform == "darwin":
+        find_mac_programs()
+        # Being told to stop ends the session like Ctrl+C does, so Studio and Node.js aren't left behind.
+        signal.signal(signal.SIGTERM, signal.default_int_handler)
     if args.agents_status:
         for key, name in AGENTS.items():
             print(f"{name}: {'available' if command_prefix(key) else 'missing from PATH'}")

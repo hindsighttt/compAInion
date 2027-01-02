@@ -1,3 +1,4 @@
+#ifdef _WIN32 // On macOS, mac/audio_ducking.mm.
 #include "app_ducking.hpp"
 
 #include <windows.h>
@@ -171,3 +172,4 @@ void AppDucker::set(bool wanted, float level) {
 }
 
 } // namespace waifu
+#endif

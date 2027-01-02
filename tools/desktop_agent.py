@@ -9,6 +9,8 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
+import sys
 import tempfile
 from time import time
 from uuid import uuid4
@@ -16,7 +18,7 @@ from uuid import uuid4
 from approvals import ApprovalRequest, duration, file_target, windows_approval
 from common import DEFAULT_CHARACTER, replace_file
 from coding_delegates import CodingDelegates
-from desktop_process import run_process
+from desktop_process import run_process, tool_path
 from web_tools import WebTools
 from screen_tools import ScreenTools, encode_png
 from clipboard_tools import read_clipboard
@@ -31,8 +33,13 @@ SKIP_SCAN = {".git", ".venv", "venv", "node_modules", "__pycache__", "build", "d
 TOKEN = re.compile(
     r"(?:\bsk-(?:fish-)?[\w-]{16,}|\bgh[pousr]_[A-Za-z0-9_]{16,}|"
     r"\bgithub_pat_[A-Za-z0-9_]{16,}|\bAKIA[A-Z0-9]{16}\b)", re.ASCII)
+WINDOWS = sys.platform == "win32"
 # A local drive path such as C:\Users\me. UNC and device paths stay rejected.
-ABSOLUTE = re.compile(r"[A-Za-z]:[\\/]")
+ABSOLUTE = re.compile(r"[A-Za-z]:[\\/]" if WINDOWS else r"/")
+# She asks for these by their Windows names too, whatever the computer.
+APPS = ({"notepad": "notepad.exe", "calculator": "calc.exe", "file explorer": "explorer.exe"} if WINDOWS else
+        {"textedit": "TextEdit", "calculator": "Calculator", "finder": "Finder",
+         "notepad": "TextEdit", "file explorer": "Finder"})
 
 
 class DesktopTools:
@@ -185,11 +192,14 @@ class DesktopTools:
 
     def background_key(self, confirm, _cancel, window, key):
         background = self.background_input()
+        # A Mac app takes a key without coming forward.
+        note = [("Note", "The window comes forward for a split second")] if WINDOWS else []
         if not confirm(ApprovalRequest(
-                f"Let {DEFAULT_CHARACTER['name']} press \"{key}\" in \"{window}\"?\nThe window comes forward for a split "
-                f"second so the app accepts the key, then your window gets focus back.",
+                f"Let {DEFAULT_CHARACTER['name']} press \"{key}\" in \"{window}\"?" + (
+                    "\nThe window comes forward for a split second so the app accepts the key, then your window gets "
+                    "focus back." if WINDOWS else ""),
                 title="Press this key for you?", allow="Press it",
-                facts=[("Key", key), ("Window", window), ("Note", "The window comes forward for a split second")])):
+                facts=[("Key", key), ("Window", window), *note])):
             return {"error": "User declined this action", "approved": False}
         return {**background.press_key(window, key), "approved": True}
 
@@ -237,7 +247,7 @@ class DesktopTools:
         """Resolve a tool path. Absolute local paths are accepted only while full disk access is on."""
         if not isinstance(name, str) or len(name) > 1024:
             raise ValueError("Supply a workspace-relative path")
-        if ABSOLUTE.match(name) and ":" not in name[2:]:
+        if ABSOLUTE.match(name) and (not WINDOWS or ":" not in name[2:]):
             if not self.full_access():
                 raise ValueError("Full disk access is off. The user can turn on \"Let her use my whole "
                                  "computer\" in settings. Otherwise supply a workspace-relative path.")
@@ -245,11 +255,11 @@ class DesktopTools:
             parts = relative.parts[1:]
         else:
             relative = Path(name)
-            if relative.anchor or ":" in name or relative.is_reserved():
+            if relative.anchor or WINDOWS and (":" in name or relative.is_reserved()):
                 raise ValueError("Supply a workspace-relative path")
             parts = relative.parts
-        if any(part != ".." and (part.endswith((".", " ")) or Path(part).is_reserved())
-               for part in parts):
+        if "\x00" in name or WINDOWS and any(part != ".." and (part.endswith((".", " ")) or Path(part).is_reserved())
+                                             for part in parts):
             raise ValueError("Invalid workspace path")
         target = (self.workspace / relative).resolve()
         if target.is_relative_to(self.workspace):
@@ -465,21 +475,29 @@ class DesktopTools:
 
     def run_command(self, confirm, cancel, command, cwd=".", timeout_seconds=60):
         if not isinstance(command, str) or not command.strip() or len(command) > 3000 or "\x00" in command:
-            raise ValueError("Supply a PowerShell command up to 3,000 characters")
+            raise ValueError(f"Supply a {'PowerShell' if WINDOWS else 'zsh'} command up to 3,000 characters")
         if type(timeout_seconds) is not int or not 1 <= timeout_seconds <= 300:
             raise ValueError("Timeout must be between 1 and 300 seconds")
         directory = self.path(cwd)
         if not directory.is_dir():
             raise ValueError("Command working directory must be a folder")
         if not confirm(ApprovalRequest(
-                f"Run this PowerShell command with your Windows permissions?\n"
+                f"Run this {'PowerShell command with your Windows permissions' if WINDOWS else 'command with your permissions on this Mac'}?\n"
                 f"Folder: {directory}\nTimeout: {timeout_seconds} seconds\n\n{command}",
                 title="Run this command?", allow="Run command",
                 facts=[("Folder", directory), ("Stops after", duration(timeout_seconds))], block=("code", command),
-                caution="It can do anything your Windows account can.")):
+                caution=f"It can do anything your {'Windows' if WINDOWS else 'Mac'} account can.")):
             return {"error": "User declined this command", "approved": False}
         if self.path(cwd) != directory:
             raise ValueError("Command folder changed while approval was pending")
+        env = {key: value for key, value in os.environ.items()
+               if not any(word in key.upper() for word in ("TOKEN", "PASSWORD", "SECRET", "API_KEY", "APIKEY"))
+               and not any(secret in value for secret in self.credentials)}
+        if not WINDOWS:
+            env["PATH"] = tool_path(env.get("PATH", ""))
+            # -f leaves out the user's own startup files, as -NoProfile does for PowerShell.
+            return {**run_process(["/bin/zsh", "-f", "-c", command], directory, env, timeout_seconds, cancel,
+                                  output_limit=OUTPUT_LIMIT), "approved": True}
         windows = Path(os.environ["SystemRoot"]) / "System32"
         shell = windows / "WindowsPowerShell" / "v1.0" / "powershell.exe"
         body = base64.b64encode(command.encode("utf-8")).decode("ascii")
@@ -498,9 +516,6 @@ try {{
 }}
 """
         encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
-        env = {key: value for key, value in os.environ.items()
-               if not any(word in key.upper() for word in ("TOKEN", "PASSWORD", "SECRET", "API_KEY", "APIKEY"))
-               and not any(secret in value for secret in self.credentials)}
         return {**run_process([shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
                               directory, env, timeout_seconds, cancel, output_limit=OUTPUT_LIMIT), "approved": True}
 
@@ -509,24 +524,40 @@ try {{
         if not target.exists():
             raise ValueError("Path does not exist")
         if not confirm(ApprovalRequest(
-                f"Open this item in Windows?\n\n{target}", target=file_target(target),
+                f"Open this item{' in Windows' if WINDOWS else ''}?\n\n{target}", target=file_target(target),
                 title="Open this folder?" if target.is_dir() else "Open this file?",
                 allow="Open folder" if target.is_dir() else "Open file")):
             return {"error": "User declined opening the item", "approved": False}
         if self.path(path) != target:
             raise ValueError("The item moved while approval was pending")
-        os.startfile(target)
+        self.launch(target)
         return {"opened": str(target), "approved": True}
 
+    @staticmethod
+    def launch(*target):
+        """Open a file, a folder or, with -a, an app, as a double-click would."""
+        if WINDOWS:
+            os.startfile(*target)
+            return
+        opened = subprocess.run(["/usr/bin/open", *map(str, target)], stdin=subprocess.DEVNULL, capture_output=True,
+                                text=True, timeout=20, check=False)
+        if opened.returncode:
+            raise ValueError(opened.stderr.strip()[:300] or "macOS could not open that")
+
     def open_app(self, confirm, _cancel, app):
-        apps = {"notepad": "notepad.exe", "calculator": "calc.exe", "file explorer": "explorer.exe"}
-        if not isinstance(app, str) or app.lower() not in apps:
-            raise ValueError("Choose Notepad, Calculator, or File Explorer")
+        if not isinstance(app, str) or app.lower() not in APPS:
+            raise ValueError("Choose Notepad, Calculator, or File Explorer" if WINDOWS
+                             else "Choose TextEdit, Calculator, or Finder")
+        if not WINDOWS:
+            app = APPS[app.lower()]
         if not confirm(ApprovalRequest(f"Open {app} on this computer?", title=f"Open {app.title()}?", allow="Open app")):
             return {"error": "User declined opening the app", "approved": False}
-        windows = Path(os.environ["SystemRoot"])
-        os.startfile(windows / apps[app.lower()] if app.lower() == "file explorer"
-                     else windows / "System32" / apps[app.lower()])
+        if WINDOWS:
+            windows = Path(os.environ["SystemRoot"])
+            self.launch(windows / APPS[app.lower()] if app.lower() == "file explorer"
+                        else windows / "System32" / APPS[app.lower()])
+        else:
+            self.launch("-a", app)
         return {"opened": app, "approved": True}
 
     def screen_status(self, confirm, cancel):

@@ -1,26 +1,38 @@
 // The window that asks before she changes files, runs commands or uses other apps. Drawn with Direct2D into two
-// layered windows: the prompt itself, and behind it its shadow, which lets the mouse through.
+// layered windows: the prompt itself, and behind it its shadow, which lets the mouse through. On macOS, src/mac has the
+// window and the drawing functions.
 
 #include "approval_prompt.hpp"
 
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #ifndef UNICODE
 #define UNICODE
 #endif
 #include <windows.h>
+#endif
 
 #include "files.hpp"
 #include "json_reader.hpp"
-#include "overlay_drawing.hpp"
 #include "ui/icons.hpp"
+#ifdef _WIN32
+#include "overlay_drawing.hpp"
 #include "wide_text.hpp"
 
 #include <d2d1.h>
 #include <dwrite_3.h>
 #include <windowsx.h>
 #include <wrl/client.h>
+#else
+#include "mac/approval_text.hpp"
+#include "mac/approval_window.hpp"
 
+#include <condition_variable>
+#include <unistd.h>
+#endif
+
+#include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -33,11 +45,26 @@
 namespace waifu {
 namespace {
 
+#ifdef _WIN32
 using Microsoft::WRL::ComPtr;
+using TextLayout = ComPtr<IDWriteTextLayout>;
+using Point = D2D1_POINT_2F;
 
 void insist(HRESULT result, const char* what) {
     if (FAILED(result)) throw std::runtime_error(std::string(what) + " (" + std::to_string(static_cast<unsigned long>(result)) + ")");
 }
+#else
+using namespace mac::approval;
+using DWORD = unsigned int;
+using LONG = long;
+using UINT32 = std::uint32_t;
+using RECT = PixelRect;
+using POINT = PixelPoint;
+using LayeredBitmap = Bitmap;
+struct Point {
+    float x = 0, y = 0;
+};
+#endif
 
 float bezier(float t, float x1, float y1, float x2, float y2) {
     const auto at = [](float s, float a, float b) { return 3 * (1 - s) * (1 - s) * s * a + 3 * (1 - s) * s * s * b + s * s * s; };
@@ -111,9 +138,12 @@ std::optional<Message> readMessage(std::string_view contents) {
 
 // ----- Drawing -------------------------------------------------------------------------------------
 
+#ifdef _WIN32
 enum class Face { Regular, Medium, Mono, Icons };
+#endif
 enum class Ink { Text, Dim, Added, Removed, Caution, CautionIcon, Good, OnLight, OnAccent };
 
+#ifdef _WIN32
 struct Font {
     ComPtr<IDWriteTextFormat> format;
     float line = 0.0f;
@@ -198,9 +228,10 @@ float widthOf(IDWriteTextLayout* layout) {
     layout->GetMetrics(&metrics);
     return std::ceil(metrics.widthIncludingTrailingWhitespace);
 }
+#endif
 
 struct Piece {
-    ComPtr<IDWriteTextLayout> layout;
+    TextLayout layout;
     float x = 0, y = 0;
     Ink ink = Ink::Text;
     UINT32 dimUntil = 0; // The first characters are dimmed.
@@ -212,7 +243,9 @@ struct Band {
 struct Box {
     float x = 0, y = 0, w = 0, h = 0;
     [[nodiscard]] bool contains(float px, float py) const { return px >= x && px < x + w && py >= y && py < y + h; }
+#ifdef _WIN32
     [[nodiscard]] D2D1_RECT_F rect() const { return {x, y, x + w, y + h}; }
+#endif
 };
 
 constexpr float cardWidth = 460.0f, cardRadius = 30.0f, frameWidth = 10.0f;
@@ -225,9 +258,9 @@ struct Layout {
     std::vector<Band> bands;
     Box block;
     float contents = 0.0f, titleBottom = 0.0f, height = 0.0f;
-    std::optional<D2D1_POINT_2F> cautionIcon;
+    std::optional<Point> cautionIcon;
     std::array<Box, 2> buttons; // Don't allow, allow. The second includes the arrow.
-    std::array<ComPtr<IDWriteTextLayout>, 2> labels;
+    std::array<TextLayout, 2> labels;
 
     [[nodiscard]] float scrollable() const { return std::max(0.0f, contents - block.h); }
 };
@@ -238,6 +271,9 @@ std::wstring wholePaths(std::wstring_view text) {
     for (const wchar_t c : text) {
         if (c == L'\\') out += L'\x2060';
         out += c;
+#ifndef _WIN32
+        if (c == L'/') out += L'\x2060'; // What its paths have there.
+#endif
     }
     return out;
 }
@@ -338,7 +374,7 @@ Layout arrange(const Fonts& fonts, const Request& request, float blockLimit) {
     }
     if (!request.caution.empty()) {
         y += 12;
-        out.cautionIcon = D2D1::Point2F(textLeft + 8, y + 10);
+        out.cautionIcon = Point{textLeft + 8, y + 10};
         y += heightOf(put(out.fixed, regular, request.caution, textLeft + 24, y, textWidth - 24, Ink::Caution).layout.Get());
     }
     y += 20;
@@ -367,6 +403,7 @@ struct Motion {
 Box moreButton(const Layout& layout) { return {layout.block.x + layout.block.w * 0.5f - 60, layout.block.y + layout.block.h - 36, 120, 28}; }
 int linesBelow(const Layout& layout, float scroll) { return static_cast<int>(std::lround((layout.scrollable() - scroll) / detailLine)); }
 
+#ifdef _WIN32
 class Canvas {
 public:
     explicit Canvas(const std::filesystem::path& folder) : fonts(folder) {
@@ -577,6 +614,180 @@ private:
     float shadowHeight_ = 0;
     Font icon16_, icon14_, small_, medium_;
 };
+#else
+// The same pictures as the one above draws.
+class Canvas {
+public:
+    explicit Canvas(const std::filesystem::path& folder) : fonts(folder) {
+        icon16_ = fonts.font(Face::Icons, 16, 16);
+        icon14_ = fonts.font(Face::Icons, 14, 14);
+        small_ = fonts.font(Face::Medium, 12, 16);
+        medium_ = fonts.font(Face::Medium, 13, detailLine);
+    }
+
+    Fonts fonts;
+    ApprovalLook look;
+
+    void card(LayeredBitmap& bitmap, const Layout& layout, const Motion& motion, float scale) {
+        bitmap.resize(std::lround(cardWidth * scale), std::lround(layout.height * scale));
+        Painter painter(bitmap, scale);
+        target_ = &painter;
+        const float w = cardWidth, h = layout.height;
+        const float open = motion.open;
+        if (open < 1.0f) {
+            const float dx = w * 0.5f * (1 - open), dy = h * 0.5f * (1 - open), radius = std::lerp(60.0f, cardRadius, open);
+            painter.clip({dx, dy, w - 2 * dx, h - 2 * dy}, radius);
+        }
+        fill({0, 0, w, h}, cardRadius, look.frame);
+        fill({frameWidth, frameWidth, w - 2 * frameWidth, h - 2 * frameWidth}, cardRadius - frameWidth + 1, look.surface);
+        for (const auto& piece : layout.fixed) draw(piece, 0, 0);
+        if (layout.cautionIcon) icon(ui::Icon::TriangleAlert, *layout.cautionIcon, icon16_, color(Ink::CautionIcon));
+        if (layout.block.h > 0) details(layout, motion);
+        if (motion.answered < 1.0f) buttons(layout, motion);
+        if (motion.answer != Answer::None) result(layout, motion);
+        target_ = nullptr;
+    }
+
+    // How far the shadow reaches past the prompt.
+    struct Behind {
+        static constexpr float side = 100, top = 60, bottom = 136;
+    };
+    void behind(LayeredBitmap& bitmap, float height, float shadow, float scale) {
+        const float w = cardWidth + 2 * Behind::side, h = height + Behind::top + Behind::bottom;
+        bitmap.resize(std::lround(w * scale), std::lround(h * scale));
+        if (shadowHeight_ != height || shadow_.size() * 4 != bitmap.memory.size()) makeShadow(height, bitmap.size.cx, bitmap.size.cy);
+        for (std::size_t i = 0; i < shadow_.size(); ++i) {
+            auto* pixel = bitmap.memory.data() + i * 4;
+            pixel[0] = pixel[1] = pixel[2] = 0;
+            pixel[3] = static_cast<std::uint8_t>(shadow_[i] * shadow + 0.5f);
+        }
+        const Box card{Behind::side, Behind::top, cardWidth, height};
+        if (shadow > 0) Painter(bitmap, scale, false).fill({card.x - 1, card.y - 1, card.w + 2, card.h + 2}, cardRadius + 1, {1, 1, 1, 0.09f * shadow});
+    }
+
+private:
+    static ApprovalColor plain(const ApprovalColor& c, float opacity = 1.0f) { return {c[0], c[1], c[2], c[3] * opacity}; }
+    ApprovalColor color(Ink ink) const {
+        switch (ink) {
+        case Ink::Dim: return look.dim;
+        case Ink::Added: return {0.769f, 0.937f, 0.82f, 1};
+        case Ink::Removed: return {1, 0.761f, 0.792f, 1};
+        case Ink::Caution: return {1, 0.827f, 0.631f, 1};
+        case Ink::CautionIcon: return {1, 0.722f, 0.42f, 1};
+        case Ink::Good: return {0.561f, 0.839f, 0.647f, 1};
+        case Ink::OnLight: return look.frame;
+        case Ink::OnAccent: return look.onAccent;
+        case Ink::Text: break;
+        }
+        return look.text;
+    }
+    void fill(const Box& box, float radius, const ApprovalColor& c, float opacity = 1.0f) {
+        target_->fill({box.x, box.y, box.w, box.h}, radius, plain(c, opacity));
+    }
+    void words(const TextLayout& layout, float x, float y, const ApprovalColor& c, float opacity = 1.0f) {
+        target_->words(layout.Get(), x, y, plain(c, opacity));
+    }
+    void draw(const Piece& piece, float dx, float dy) {
+        target_->words(piece.layout.Get(), piece.x + dx, piece.y + dy, color(piece.ink), piece.dimUntil, look.dim);
+    }
+    void icon(ui::Icon which, Point center, const Font& font, const ApprovalColor& c, float opacity = 1.0f) {
+        const wchar_t glyph = static_cast<wchar_t>(which);
+        words(fonts.layout(font, {&glyph, 1}, 100), center.x - font.line * 0.5f, center.y - font.line * 0.5f, c, opacity);
+    }
+    void around(const Box& box, float radius) { // The keyboard's ring.
+        target_->outline({box.x - 3, box.y - 3, box.w + 6, box.h + 6}, radius + 3, 2, look.accent);
+    }
+
+    void details(const Layout& layout, const Motion& motion) {
+        const auto& box = layout.block;
+        target_->clip({box.x, box.y, box.w, box.h}, 14);
+        fill(box, 0, look.panel);
+        const float top = box.y - motion.scroll;
+        for (const auto& band : layout.bands) {
+            if (top + band.y > box.y + box.h || top + band.y + band.height < box.y) continue;
+            fill({box.x, top + band.y, box.w, band.height}, 0, band.added ? ApprovalColor{0.561f, 0.839f, 0.647f, 0.13f} : ApprovalColor{1, 0.592f, 0.647f, 0.13f});
+        }
+        for (const auto& piece : layout.details)
+            if (top + piece.y < box.y + box.h && top + piece.y + heightOf(piece.layout.Get()) > box.y) draw(piece, box.x, top);
+        if (const float range = layout.scrollable(); range > 0) {
+            const float room = box.h - 12, bar = std::max(28.0f, room * box.h / layout.contents);
+            fill({box.x + box.w - 7, box.y + 6 + (room - bar) * std::clamp(motion.scroll / range, 0.0f, 1.0f), 3, bar}, 1.5f, look.text, 0.22f);
+            // Nothing may hide below the edge without saying so.
+            if (motion.more > 0) {
+                target_->fade({box.x, box.y + box.h - 64, box.w, 64}, plain(look.panel, motion.more));
+                const int count = std::max(1, linesBelow(layout, motion.scroll));
+                const auto label = fonts.layout(small_, std::to_wstring(count) + (count == 1 ? L" more line" : L" more lines"), 200);
+                const float width = widthOf(label.Get()) + 6 + 14;
+                const auto button = moreButton(layout);
+                const float left = button.x + (button.w - width) * 0.5f;
+                fill({left - 12, button.y, width + 24, button.h}, 14, motion.overMore ? ApprovalColor{0.275f, 0.255f, 0.275f, 1} : ApprovalColor{0.22f, 0.204f, 0.22f, 1}, motion.more);
+                words(label, left, button.y + 6, look.text, motion.more);
+                icon(ui::Icon::ChevronDown, {left + width - 7, button.y + 14}, icon14_, look.text, motion.more);
+            }
+        }
+        target_->restore();
+        if (motion.focus == 2) around({box.x + 3, box.y + 3, box.w - 6, box.h - 6}, 11);
+    }
+
+    void buttons(const Layout& layout, const Motion& motion) {
+        const float opacity = 1 - motion.answered;
+        for (int i = 0; i < 2; ++i) {
+            const auto& box = layout.buttons[static_cast<std::size_t>(i)];
+            const float hover = motion.hover[static_cast<std::size_t>(i)], size = 1 - 0.05f * motion.press[static_cast<std::size_t>(i)];
+            target_->enlarge(size, box.x + box.w * 0.5f, box.y + 20);
+            if (i == 0) {
+                fill(box, 12, look.control, opacity * (1 - hover));
+                fill(box, 12, look.controlHover, opacity * hover);
+                words(layout.labels[0], box.x + 16, box.y + 10, look.text, opacity);
+            } else {
+                fill(box, 12, look.accent, opacity);
+                fill({box.x, box.y, box.w - 36, box.h}, 12, look.text, opacity);
+                words(layout.labels[1], box.x + 16, box.y + 10, look.frame, opacity);
+                icon(ui::Icon::ArrowUpRight, {box.x + box.w - 18 + 2 * hover, box.y + 20 - 2 * hover}, icon16_, look.onAccent, opacity);
+            }
+            if (motion.focus == i && motion.answer == Answer::None) around(box, 12);
+            target_->restore();
+        }
+    }
+
+    void result(const Layout& layout, const Motion& motion) {
+        const bool allowed = motion.answer == Answer::Allowed || motion.answer == Answer::Phone;
+        const wchar_t* text = motion.answer == Answer::Allowed ? L"Allowed" : motion.answer == Answer::Declined ? L"Not allowed" :
+                              motion.answer == Answer::Phone ? L"Allowed on your phone" : L"Not allowed on your phone";
+        const auto label = fonts.layout(medium_, text, 300);
+        const float x = blockLeft + blockWidth - 6 - widthOf(label.Get()), y = layout.buttons[0].y + 10 + 6 * (1 - motion.answered);
+        words(label, x, y, look.text, motion.answered);
+        icon(allowed ? ui::Icon::Check : ui::Icon::X, {x - 16, y + 10}, icon16_, allowed ? color(Ink::Good) : look.dim, motion.answered);
+    }
+
+    // A blurred box is the product of two blurred edges. How dark each pixel is, up to 255.
+    void makeShadow(float height, long columns, long rows) {
+        constexpr float sigma = 45, drop = 40, spread = -20;
+        const float w = cardWidth + 2 * Behind::side, h = height + Behind::top + Behind::bottom;
+        const auto cover = [](float at, float from, float to) { return 0.5f * (std::erf((at - from) / (sigma * 1.41421f)) - std::erf((at - to) / (sigma * 1.41421f))); };
+        std::vector<float> across(static_cast<std::size_t>(columns));
+        for (long column = 0; column < columns; ++column)
+            across[static_cast<std::size_t>(column)] = cover((static_cast<float>(column) + 0.5f) * w / static_cast<float>(columns), Behind::side - spread, w - Behind::side + spread);
+        shadow_.resize(static_cast<std::size_t>(columns) * static_cast<std::size_t>(rows));
+        auto* out = shadow_.data();
+        for (long row = 0; row < rows; ++row) {
+            const float y = (static_cast<float>(row) + 0.5f) * h / static_cast<float>(rows); // Rows from the top, as Painter has them.
+            const float down = cover(y, Behind::top + drop - spread, h - Behind::bottom + drop + spread);
+            for (long column = 0; column < columns; ++column) {
+                const float x = (static_cast<float>(column) + 0.5f) * w / static_cast<float>(columns);
+                // Reaches zero at the window's edge.
+                const float edge = std::min({1.0f, x / 30, (w - x) / 30, (h - y) / 30, y / 30});
+                *out++ = std::clamp(0.75f * edge * across[static_cast<std::size_t>(column)] * down, 0.0f, 1.0f) * 255;
+            }
+        }
+        shadowHeight_ = height;
+    }
+    Painter* target_ = nullptr; // While drawing.
+    std::vector<float> shadow_;
+    float shadowHeight_ = 0;
+    Font icon16_, icon14_, small_, medium_;
+};
+#endif
 
 std::wstring plainText(const Request& request) {
     std::wstring out = request.title;
@@ -589,6 +800,7 @@ std::wstring plainText(const Request& request) {
     return out;
 }
 
+#ifdef _WIN32
 bool running(DWORD process) {
     const auto handle = OpenProcess(SYNCHRONIZE, FALSE, process);
     if (!handle) return false;
@@ -596,6 +808,7 @@ bool running(DWORD process) {
     CloseHandle(handle);
     return alive;
 }
+#endif
 
 } // namespace
 
@@ -615,7 +828,15 @@ struct ApprovalPrompt::Impl {
 
     // The prompt thread's own.
     std::unique_ptr<Canvas> canvas;
+#ifdef _WIN32
     HWND window{}, back{};
+#else
+    std::unique_ptr<Window> window;
+    std::mutex eventMutex;
+    std::condition_variable_any wake;
+    std::vector<Event> events; // From the main thread.
+    double openedAt = 0;       // On the events' clock.
+#endif
     LayeredBitmap front, behind;
     Request request;
     Layout layout;
@@ -639,19 +860,27 @@ struct ApprovalPrompt::Impl {
                 // Without the window, tools/approvals.py asks with Windows' own message box.
                 std::cerr << "Approval prompt: " << error.what() << '\n';
             }
+#ifdef _WIN32
             if (window) DestroyWindow(window); // Only the thread that made a window can destroy it.
             if (back) DestroyWindow(back);
+#else
+            if (shown) hide(); // The window itself goes with this object, on the thread that ends it.
+#endif
             canvas.reset();
         });
     }
 
     void run(std::stop_token stop) {
         while (!stop.stop_requested()) {
+#ifdef _WIN32
             MSG message;
             while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
                 TranslateMessage(&message);
                 DispatchMessageW(&message);
             }
+#else
+            handleEvents();
+#endif
             const auto now = Clock::now();
             const float elapsed = std::min(std::chrono::duration<float>(now - lastFrame).count(), 0.05f);
             lastFrame = now;
@@ -662,10 +891,19 @@ struct ApprovalPrompt::Impl {
             bool moving = false;
             if (pending) {
                 waited += elapsed;
+#ifdef _WIN32
                 begin();
+#else
+                begin(stop);
+#endif
                 moving = true;
             } else if (shown) moving = step(elapsed);
+#ifdef _WIN32
             MsgWaitForMultipleObjects(0, nullptr, FALSE, moving ? 12 : 60, QS_ALLINPUT);
+#else
+            std::unique_lock lock(eventMutex);
+            wake.wait_for(lock, stop, std::chrono::milliseconds(moving ? 12 : 60), [this] { return !events.empty(); });
+#endif
         }
     }
 
@@ -695,16 +933,23 @@ struct ApprovalPrompt::Impl {
         waited = 0.0f;
     }
 
+#ifdef _WIN32
     void begin() {
+#else
+    void begin(std::stop_token stop) { // The window belongs to the main thread, so this may have to wait for it.
+#endif
         ApprovalScene now;
         {
             const std::lock_guard lock(mutex);
             now = scene;
         }
         if (now.live && !now.her && waited < 0.4f) return; // She is on her way.
+#ifdef _WIN32
         pending = false;
+#endif
         if (!canvas) canvas = std::make_unique<Canvas>(fontFolder);
         canvas->look = now.look;
+#ifdef _WIN32
         if (!window) createWindows();
 
         const auto studio = static_cast<HWND>(now.studio);
@@ -725,6 +970,25 @@ struct ApprovalPrompt::Impl {
         // Windows give their own screen's scale, so a hidden one is moved there first.
         SetWindowPos(window, nullptr, work.left + (work.right - work.left) / 2, work.top + (work.bottom - work.top) / 2, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         scale = std::clamp(static_cast<float>(GetDpiForWindow(window)) / 96.0f, 1.0f, 4.0f);
+#else
+        if (!window) createWindows();
+        std::optional<PixelRect> beside;
+        if (now.her) beside = PixelRect{now.her->left, now.her->top, now.her->right, now.her->bottom};
+        const auto place = window->look(stop, now.studio, beside);
+        // The main thread may have been busy for a while. Is the question still there?
+        lastWrite = {};
+        lastId.clear();
+        const auto asked = request.id;
+        pending = false;
+        if (!place || stop.stop_requested()) return;
+        read();
+        if (!pending || request.id != asked) return; // Closed, or another one, whose turn comes next.
+        pending = false;
+        const auto around = beside.value_or(PixelRect{});
+        const bool inStudio = !now.her && place->studio;
+        const RECT work = place->work;
+        scale = std::clamp(place->scale, 1.0f, 4.0f);
+#endif
         const float room = static_cast<float>(work.bottom - work.top) / scale;
         layout = arrange(canvas->fonts, request, tallestBlock);
         constexpr float extra = 40.0f; // Kept free above and below it.
@@ -737,8 +1001,12 @@ struct ApprovalPrompt::Impl {
             const bool left = around.left - work.left >= work.right - around.right;
             position = {left ? around.left - gap - w : around.right + gap, std::min(around.bottom, work.bottom) - 2 * gap - h};
         } else if (inStudio) {
+#ifdef _WIN32
             RECT frame{};
             GetWindowRect(studio, &frame);
+#else
+            const RECT frame = *place->studio;
+#endif
             position = {(frame.left + frame.right - w) / 2, frame.bottom - 2 * gap - h}; // Low, so her face stays clear.
         } else {
             position = {(work.left + work.right - w) / 2, (work.top + work.bottom - h) / 2};
@@ -746,20 +1014,36 @@ struct ApprovalPrompt::Impl {
         position.x = std::clamp(position.x, work.left + gap / 2, std::max(work.left + gap / 2, work.right - w - gap / 2));
         position.y = std::clamp(position.y, work.top + gap, std::max(work.top + gap, work.bottom - h - gap));
 
+#ifdef _WIN32
         BOOL animated = TRUE;
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animated, 0);
         still = !animated;
+#else
+        still = place->still;
+#endif
         motion = {};
         motion.open = still ? 1.0f : 0.0f;
         shadow = still ? 1.0f : 0.0f;
         sinceOpen = sinceAnswer = closing = scrollTo = 0.0f;
         hovered = pressed = -1;
         shown = repaint = repaintBack = true;
+#ifdef _WIN32
         SetWindowTextW(window, plainText(request).substr(0, 1000).c_str()); // What a screen reader says.
         paint();
         SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         FLASHWINFO flash{sizeof(flash), window, FLASHW_TRAY, 3, 0};
         FlashWindowEx(&flash);
+#else
+        paint();
+        const auto shade = backPosition();
+        const auto opened = window->show(stop, {{position.x, position.y, position.x + w, position.y + h},
+                                                {shade.x, shade.y, shade.x + behind.size.cx, shade.y + behind.size.cy},
+                                                layout.titleBottom * scale, narrow(plainText(request).substr(0, 1000)), static_cast<long>(request.process)});
+        if (!opened) return hide();
+        openedAt = *opened;
+        // For tools/approvals.py, which can't look for the window by its name without another permission.
+        replaceFile(folder / "approval-visible.txt", "Could not say that the prompt is open", [](auto& out) { out << getpid() << '\n'; });
+#endif
         write("shown");
     }
 
@@ -814,14 +1098,22 @@ struct ApprovalPrompt::Impl {
     }
 
     void paint() {
-        const auto opacity = static_cast<BYTE>(std::lround(255 * (1 - std::clamp(closing, 0.0f, 1.0f))));
+        const auto opacity = static_cast<std::uint8_t>(std::lround(255 * (1 - std::clamp(closing, 0.0f, 1.0f))));
         if (std::exchange(repaintBack, false)) {
             canvas->behind(behind, layout.height, shadow, scale);
+#ifdef _WIN32
             behind.present(back, backPosition(), opacity);
+#else
+            window->drawShadow(behind, opacity / 255.0f);
+#endif
         }
         if (std::exchange(repaint, false)) {
             canvas->card(front, layout, motion, scale);
+#ifdef _WIN32
             front.present(window, position, opacity);
+#else
+            window->drawPrompt(front, opacity / 255.0f);
+#endif
         }
     }
 
@@ -829,8 +1121,15 @@ struct ApprovalPrompt::Impl {
 
     void hide() {
         shown = pending = false;
+#ifdef _WIN32
         if (window) ShowWindow(window, SW_HIDE);
         if (back) ShowWindow(back, SW_HIDE);
+#else
+        if (!window) return;
+        window->hide();
+        std::error_code ignored;
+        std::filesystem::remove(folder / "approval-visible.txt", ignored);
+#endif
     }
 
     void write(const char* word) {
@@ -840,7 +1139,7 @@ struct ApprovalPrompt::Impl {
                 return;
             } catch (const std::exception&) {
                 if (attempt == 40) throw;
-                Sleep(10);
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
             }
         }
     }
@@ -859,8 +1158,10 @@ struct ApprovalPrompt::Impl {
 
     void scrollBy(float amount) { scrollTo = std::clamp(scrollTo + amount, 0.0f, layout.scrollable()); }
 
-    int at(LPARAM where) const {
-        const float x = GET_X_LPARAM(where) / scale, y = GET_Y_LPARAM(where) / scale;
+#ifdef _WIN32
+    int at(LPARAM where) const { return at(GET_X_LPARAM(where) / scale, GET_Y_LPARAM(where) / scale); }
+#endif
+    int at(float x, float y) const { // In the design's pixels.
         if (motion.answer != Answer::None) return -1;
         for (int i = 0; i < 2; ++i) if (layout.buttons[static_cast<std::size_t>(i)].contains(x, y)) return i;
         if (linesBelow(layout, scrollTo) > 0 && moreButton(layout).contains(x, y)) return 2;
@@ -876,6 +1177,7 @@ struct ApprovalPrompt::Impl {
         else if (index >= 0) answer(index == 1 ? Answer::Allowed : Answer::Declined);
     }
 
+#ifdef _WIN32
     void key(WPARAM code) {
         const bool control = GetKeyState(VK_CONTROL) < 0;
         switch (code) {
@@ -994,6 +1296,94 @@ struct ApprovalPrompt::Impl {
     void applyCapture() const {
         for (const auto handle : {window, back}) if (handle) SetWindowDisplayAffinity(handle, captureHidden ? excludeFromCapture : WDA_NONE);
     }
+#else
+    void key(const Event& event) {
+        switch (event.key) {
+        case Key::Escape: answer(Answer::Declined); break;
+        case Key::Tab: {
+            // The details, don't allow, allow. Nothing is chosen until Tab was pressed.
+            std::vector<int> stops{0, 1};
+            if (layout.scrollable() > 0) stops.insert(stops.begin(), 2);
+            const auto found = std::ranges::find(stops, motion.focus);
+            const auto count = static_cast<int>(stops.size());
+            const int index = found == stops.end() ? (event.shift ? count - 1 : 0) : (static_cast<int>(found - stops.begin()) + (event.shift ? count - 1 : 1)) % count;
+            motion.focus = stops[static_cast<std::size_t>(index)];
+            break;
+        }
+        case Key::Enter: case Key::Space: if (motion.focus == 0 || motion.focus == 1) choose(motion.focus); break;
+        case Key::Down: scrollBy(detailLine * 2); break;
+        case Key::Up: scrollBy(-detailLine * 2); break;
+        case Key::PageDown: scrollBy(layout.block.h - detailLine); break;
+        case Key::PageUp: scrollBy(-(layout.block.h - detailLine)); break;
+        case Key::Home: scrollBy(-layout.contents); break;
+        case Key::End: scrollBy(layout.contents); break;
+        case Key::Copy: window->copy(narrow(plainText(request))); break;
+        case Key::None: return;
+        }
+        repaint = true;
+    }
+
+    void handleEvents() {
+        std::vector<Event> now;
+        {
+            const std::lock_guard lock(eventMutex);
+            now.swap(events);
+        }
+        for (const auto& event : now) {
+            if (!shown) return;
+            try {
+                handle(event);
+            } catch (const std::exception& error) { // An answer that couldn't be saved. The message box asks instead.
+                std::cerr << "Approval prompt: " << error.what() << '\n';
+                hide();
+            }
+        }
+    }
+    void handle(const Event& event) {
+        // An event may have waited for a busy main thread, so it counts by when it was made, not by when it arrives.
+        const bool settled = sinceOpen >= settleSeconds && event.time - openedAt >= settleSeconds;
+        const auto over = [&] { return at(event.x / scale, event.y / scale); };
+        switch (event.kind) {
+        case Event::Kind::Move: {
+            const int before = hovered;
+            hover(over());
+            if ((before >= 0) != (hovered >= 0)) window->pointer(hovered >= 0);
+            break;
+        }
+        case Event::Kind::Leave: hover(-1); break;
+        case Event::Kind::Down:
+            pressed = settled ? over() : -1;
+            motion.focus = -1;
+            repaint = true;
+            break;
+        case Event::Kind::Up:
+            if (const int index = std::exchange(pressed, -1); index >= 0 && index == over()) choose(index);
+            break;
+        case Event::Kind::Wheel: scrollBy(-event.notches * detailLine * 3 - event.pixels / scale); break;
+        case Event::Kind::Key:
+            if (settled || (event.key != Key::Enter && event.key != Key::Space && event.key != Key::Escape)) key(event);
+            break;
+        case Event::Kind::Close:
+            if (event.time < openedAt) break; // Meant for the one before.
+            sinceOpen = std::max(sinceOpen, settleSeconds);
+            answer(Answer::Declined);
+            break;
+        }
+    }
+
+    void createWindows() {
+        window = std::make_unique<Window>([this](const Event& event) {
+            {
+                const std::lock_guard lock(eventMutex);
+                events.push_back(event);
+            }
+            wake.notify_all();
+        });
+    }
+    // Nothing to do: macOS only hides a window from screenshots reliably the first time. The side that takes her
+    // pictures leaves the app's windows out itself (tools/mac_screen.py).
+    void applyCapture() const {}
+#endif
 };
 
 ApprovalPrompt::ApprovalPrompt(std::filesystem::path folder, std::filesystem::path fonts) : impl_(std::make_unique<Impl>(std::move(folder), std::move(fonts))) {}
@@ -1013,7 +1403,7 @@ std::optional<ApprovalPrompt::Picture> ApprovalPrompt::draw(std::string_view tex
     if (pose.hovered == 0 || pose.hovered == 1) motion.hover[static_cast<std::size_t>(pose.hovered)] = 1.0f;
     LayeredBitmap bitmap;
     canvas.card(bitmap, layout, motion, scale);
-    Picture out{bitmap.size.cx, bitmap.size.cy, {}, {}, layout.scrollable()};
+    Picture out{static_cast<int>(bitmap.size.cx), static_cast<int>(bitmap.size.cy), {}, {}, layout.scrollable()};
     const auto* bytes = static_cast<const std::uint8_t*>(bitmap.pixels);
     out.pixels.assign(bytes, bytes + static_cast<std::size_t>(out.width) * out.height * 4);
     for (std::size_t i = 0; i < 2; ++i) {

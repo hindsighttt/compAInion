@@ -1,0 +1,45 @@
+# Builds compAInion and runs its automatic tests on a Mac. The Windows version is built and tested by hand.
+name: macOS build
+
+on:
+  push:
+    branches: [main, macos-support]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: macOS
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: tools/requirements-runtime.txt
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Install the Python packages
+        run: python -m pip install --disable-pip-version-check -r tools/requirements-runtime.txt Jinja2
+      - name: Install FFmpeg # For voice notes from the phone app.
+        run: brew install --quiet ffmpeg
+      - name: Configure
+        # CMake would take the newest Python it finds, which may not have the packages above.
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release "-DPython_EXECUTABLE=$(python -c 'import sys; print(sys.executable)')"
+      - name: Build
+        run: cmake --build build --config Release --parallel 4
+      - name: Test
+        env:
+          WAIFU_NO_GRAPHICS: 1 # These computers have no OpenGL 3.3, so nothing that draws her or Studio is tested here.
+        run: python tools/run_tests.py

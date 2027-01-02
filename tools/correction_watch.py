@@ -67,6 +67,10 @@ class FocusedField:
         return (field, text) if len(text) <= MAX_FIELD else None
 
 
+if sys.platform == "darwin":
+    from mac_corrections import FocusedField  # noqa: F811
+
+
 class CorrectionWatch:
     def __init__(self, directory, open_field=FocusedField):
         self.directory = Path(directory)

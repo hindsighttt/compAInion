@@ -10,14 +10,16 @@
 #include "render_settings.hpp"
 #include "renderer.hpp"
 #include "updates.hpp"
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
 #include "startup_entry.hpp"
 #endif
 
+#ifdef _WIN32
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shellapi.h>
+#endif
 
 #include <GLFW/glfw3.h>
 #include <imgui_internal.h>
@@ -36,7 +38,7 @@ namespace {
 struct PageInfo { const char* name; Icon icon; const char* about; };
 constexpr std::array<PageInfo, static_cast<std::size_t>(waifu::SettingsPageId::Count)> pageInfo{{
     {"General", Icon::Settings, "How the app starts and what Studio shows."},
-    {"Account", Icon::CircleUserRound, "Your compAInion account, and this PC's place in it."},
+    {"Account", Icon::CircleUserRound, forSystem("Your compAInion account, and this PC's place in it.", "Your compAInion account, and this Mac's place in it.")},
     {"Appearance", Icon::Palette, "Studio, its menus and this window all use it."},
     {"Shortcuts", Icon::Keyboard, "Click a shortcut, then press the new keys. Tap and release a modifier to use it by itself."},
     {"Microphone", Icon::Mic, "How she hears you, and dictation into other apps."},
@@ -66,6 +68,10 @@ void copyDesktopFields(const DesktopPresentation& from, DesktopPresentation& to)
     to.openStudio = from.openStudio;
     to.studio = from.studio;
 }
+
+#ifdef __APPLE__
+void localtime_s(std::tm* local, const std::time_t* time) { localtime_r(time, local); }
+#endif
 
 // When GitHub was last asked, such as "today at 14:05".
 std::string dayAndTime(std::int64_t when) {
@@ -167,7 +173,7 @@ struct SettingsUi::Pages {
 
     void general() {
         s.section("Startup");
-        if (bool startup = t.startWithWindows_; s.toggle("Start with Windows", "Opens her on your desktop when you sign in.", startup))
+        if (bool startup = t.startWithWindows_; s.toggle(forSystem("Start with Windows", "Start with your Mac"), "Opens her on your desktop when you sign in.", startup))
             if (studio::capturing() || attempt(t, [&] { setStartupRegistered(startup); })) t.startWithWindows_ = startup;
         if (app.updates.status().stage != Updates::Stage::Source &&
             s.toggle("Update automatically", "Downloads new versions and installs them the next time compAInion starts.", app.automaticUpdates)) {
@@ -213,14 +219,14 @@ struct SettingsUi::Pages {
         if (s.mode == Settings::Mode::Page) account.refresh();
         const auto status = account.status();
         const bool connected = status.stage == Stage::Connected, waiting = status.stage == Stage::Waiting;
-        s.section("This PC");
+        s.section(forSystem("This PC", "This Mac"));
         constexpr std::string_view label = "compAInion account";
         if (connected) {
             if (s.button(label, "Connected. It stays that way until you sign out, here or on the website.", "Sign out")) attempt(t, [&] { account.signOut(); });
         } else if (status.stage == Stage::Off) {
             if (s.row(label, "Not available right now. Restart compAInion to try again.")) rowBox(s.at(), {label, "Not available right now. Restart compAInion to try again."}, 0);
         } else if (waiting || status.stage == Stage::Starting) {
-            if (s.button(label, waiting ? "Sign in on the page that opened, check that it shows this code, and approve this PC." : "Getting a code...", "Cancel")) account.cancel();
+            if (s.button(label, waiting ? forSystem("Sign in on the page that opened, check that it shows this code, and approve this PC.", "Sign in on the page that opened, check that it shows this code, and approve this Mac.") : "Getting a code...", "Cancel")) account.cancel();
         } else if (s.button(label, "Not connected. You sign in on our website, so the app never sees your email code.", "Connect account")) account.connect();
         s.when(waiting, "code", [&] {
             if (!s.row("Code")) return;
@@ -238,9 +244,9 @@ struct SettingsUi::Pages {
         case Problem::Offline: s.warning(connected ? "Can't reach the compAInion server, so this may be out of date." : "Can't reach the compAInion server. Check your internet connection, then try again."); break;
         case Problem::Busy: s.warning("Too many codes were asked for. Wait ten minutes, then try again."); break;
         case Problem::Expired: s.warning("The code ran out. Codes work for ten minutes, so connect again for a new one."); break;
-        case Problem::Removed: s.warning("This PC was signed out on the website."); break;
-        case Problem::NotSaved: s.warning("The sign-in couldn't be saved on this PC. Check that the voice chat folder can be written to, then try again."); break;
-        case Problem::StillListed: s.warning("Signed out here, but the website couldn't be told. If this PC is still in the list there, sign it out there too."); break;
+        case Problem::Removed: s.warning(forSystem("This PC was signed out on the website.", "This Mac was signed out on the website.")); break;
+        case Problem::NotSaved: s.warning(forSystem("The sign-in couldn't be saved on this PC. Check that the voice chat folder can be written to, then try again.", "The sign-in couldn't be saved on this Mac. Check that the voice chat folder can be written to, then try again.")); break;
+        case Problem::StillListed: s.warning(forSystem("Signed out here, but the website couldn't be told. If this PC is still in the list there, sign it out there too.", "Signed out here, but the website couldn't be told. If this Mac is still in the list there, sign it out there too.")); break;
         }
         if (connected && status.plan) {
             const auto& plan = *status.plan;
@@ -408,8 +414,13 @@ struct SettingsUi::Pages {
         w.voiceEdited |= s.select("Speech model", restart(voice->speechModel == 1 ? "Downloads about 800 MB the first time." : "Turns what you say into text, on this computer.",
                                                           voice->speechModel != w.speechModelAtStart), speechModels, voice->speechModel);
         s.when(voice->speechModel == 1, "gpu", [&] {
+#ifdef __APPLE__
+            bool on = false;
+            s.toggle("Use graphics card", "Not available on a Mac. Speech runs on the processor.", on, {}, false);
+#else
             if (bool on = voice->speechOnGpu; s.toggle("Use graphics card", restart("Understands you faster. Uses about 1.3 GB of graphics memory while voice chat runs.", on != w.speechOnGpuAtStart), on))
                 attempt(t, [&] { voice->setSpeechOnGpu(on); });
+#endif
         });
 
         s.section("Dictation", "Types what you say into the app you're using. She doesn't hear it.");
@@ -665,7 +676,7 @@ struct SettingsUi::Pages {
         case Stage::Available: about = "Version " + status.version + " is available.", action = "Update"; break;
         case Stage::Downloading: about = "Downloading " + version + ", " + std::to_string(status.percent) + "%."; break;
         case Stage::Ready:
-            about = status.blocked ? "Windows blocked the installer of " + version + ", most likely with Smart App Control. Windows Security shows more."
+            about = status.blocked ? forSystem("Windows blocked the installer of ", "macOS blocked the installer of ") + version + forSystem(", most likely with Smart App Control. Windows Security shows more.", ". System Settings, Privacy & Security shows more.")
                   : status.tried ? "Installing " + version + " didn't work last time. You can try again." : "Version " + status.version + " is ready to install.";
             action = "Restart to update";
             break;
