@@ -40,6 +40,8 @@ function explain(problem, retryAt, status) {
     const known = !Number.isNaN(date.getTime());
     switch (problem) {
     case "signed_out": return "This PC isn't connected to your compAInion account any more. Connect it again in Settings, then restart compAInion.";
+    case "pc_taken": return "This PC already uses another Free account, and each PC can have one. Connect that one in Settings, then restart compAInion. Paid plans work on any PC.";
+    case "unknown_pc": return "The Free plan only works with the app from compainion.cc. If this is that one, check your internet connection and restart compAInion, then try again in a minute.";
     case "usage_used_up": return `You've used everything your plan has for this month.${known ? ` It starts over on ${dayOf(date)}.` : ""} You can see the plans at compainion.cc.`;
     case "usage_paused": return `You've used a lot in a short time, so she needs a break.${known ? ` She can answer again ${timeOf(date)}.` : ""}`;
     case "voice_used_up": return `Her voice time is used up${known ? ` until ${dayOf(date)}` : ""}, so she answers in text.`;

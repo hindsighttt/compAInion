@@ -72,6 +72,8 @@ test("every limit says what happened and when it ends", async () => {
         [429, "usage_paused", new RegExp(`She can answer again on ${day} at `)],
         [402, "voice_used_up", new RegExp(`until ${day}, so she answers in text`)],
         [401, "signed_out", /Connect it again in Settings/],
+        [409, "pc_taken", /already uses another Free account/],
+        [409, "unknown_pc", /only works with the app from compainion\.cc/],
         [413, "too_long", /too much/],
         [503, "provider_down", /having trouble/],
     ];

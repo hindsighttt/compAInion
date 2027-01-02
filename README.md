@@ -161,7 +161,7 @@ Open **Settings** with the gear in the top bar or **Ctrl+,**. It holds everythin
 | Page | Contents |
 | --- | --- |
 | **General** | Start with Windows, message box, timeline, performance overlay, VSync, backdrop, layout reset |
-| **Account** | Connect this PC to your compAInion account, see your plan and what is left of the month, and sign out. She still talks with your own API keys |
+| **Account** | Connect this PC to your compAInion account, see your plan and what is left of the month, and sign out. Only paid accounts can connect: the Free plan needs the version from [compainion.cc](https://compainion.cc). She still talks with your own API keys |
 | **Appearance** | Theme and colors |
 | **Shortcuts** | Every Studio, desktop and voice shortcut |
 | **Microphone** | Input device, live level meter, mute, live transcript, listening mode, speech model, dictation, computer audio |

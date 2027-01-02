@@ -23,6 +23,10 @@
 
 namespace waifu {
 
+#ifdef WAIFU_WEBSITE_BUILD
+std::string websiteHeaders(); // Not in this repository: see WAIFU_WEBSITE_SOURCE in CMakeLists.txt.
+#endif
+
 namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
 using std::chrono::seconds;
@@ -202,6 +206,10 @@ Account::Work::Answer Account::Work::ask(const wchar_t* method, std::string_view
     DWORD off = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
     WinHttpSetOption(made, WINHTTP_OPTION_DISABLE_FEATURE, &off, sizeof(off));
     std::wstring headers = L"Content-Type: application/json\r\n";
+#ifdef WAIFU_WEBSITE_BUILD
+    static const std::string ours = websiteHeaders();
+    headers.append(ours.begin(), ours.end());
+#endif
     if (!bearer.empty()) headers += L"Authorization: Bearer " + std::wstring(bearer.begin(), bearer.end()) + L"\r\n";
     if (!WinHttpSendRequest(made, headers.c_str(), static_cast<DWORD>(headers.size()), const_cast<char*>(body.data()), static_cast<DWORD>(body.size()),
                             static_cast<DWORD>(body.size()), 0) || !WinHttpReceiveResponse(made, nullptr)) return answer;

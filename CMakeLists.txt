@@ -233,3 +233,9 @@ if(WIN32)
     set_target_properties(approval_prompt_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests/$<CONFIG>")
     add_dependencies(waifu_tests approval_prompt_test)
 endif()
+
+# The version on compainion.cc also has a part that isn't in this repository. Nothing here needs it.
+set(WAIFU_WEBSITE_SOURCE "" CACHE PATH "The folder with the website version's own part")
+if(WAIFU_WEBSITE_SOURCE)
+    include("${WAIFU_WEBSITE_SOURCE}/website.cmake")
+endif()

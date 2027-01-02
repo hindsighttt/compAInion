@@ -11,9 +11,10 @@
 
 namespace waifu {
 
-// There are two versions with the same program. The one on GitHub runs with the person's own keys, or an account. The
-// one on the website only runs with an account: its installer adds this file (tools/package.ps1 -Website), so installing
-// one version over the other changes the copy.
+// There are two versions. The one on GitHub runs with the person's own keys. The one on the website only runs with an
+// account: its installer adds this file (tools/package.ps1 -Website), so installing one version over the other changes
+// the copy. The server gives the Free plan only to the website's version. Paid accounts also work in an app built from
+// this code, with this file next to README.md.
 inline constexpr const char* websiteMark = "website-version.txt";
 bool websiteCopy(const std::filesystem::path& project);
 

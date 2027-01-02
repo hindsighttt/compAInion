@@ -257,7 +257,7 @@ struct SettingsUi::Pages {
         s.section("Talking to her");
         if (app.website) s.note(connected ? "Her replies and voice come from your account. If you just connected, restart compAInion."
                                           : "She can't talk without your account. Connect it here, then restart compAInion.");
-        else s.note("This version always talks with your own API keys. The one from our website talks through your account.");
+        else s.note("This version talks with your own API keys, and only paid accounts can connect to it. The version from our website talks through your account, also on the Free plan.");
     }
 
     void themeCards() {

@@ -31,6 +31,7 @@ class Service:
 
     def __init__(self):
         self.asked = []  # (method and path, body, Authorization)
+        self.headers = []  # All of each request's.
         self.answers = {
             "POST /device/start": [(200, {"device_code": SECRET, "user_code": CODE, "expires_in": 600, "interval": 1})],
             "POST /device/poll": [(202, {"status": "pending"}), (200, {"status": "connected", "token": TOKEN})],
@@ -47,6 +48,7 @@ class Service:
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
                 name = f"{self.command} {self.path.removeprefix('/functions/v1/api')}"
                 service.asked.append((name, json.loads(body) if body else None, self.headers.get("Authorization")))
+                service.headers.append(self.headers)
                 answers = service.answers.get(name, [(404, {"error": "not_found"})])
                 status, said, *wait = answers.pop(0) if len(answers) > 1 else answers[0]
                 time.sleep(wait[0] if wait else 0)
@@ -107,6 +109,11 @@ class AccountTest(unittest.TestCase):
         self.assertEqual(me[2], f"Bearer {TOKEN}")
         self.assertNotIn(TOKEN.encode(), self.file.read_bytes())
         self.assertEqual(account_token(self.file.parent), TOKEN, "the voice session can read it")
+
+    def test_says_nothing_about_this_pc(self):
+        self.run_steps("open", "connect", "for:connected free 7")
+        sent = {name.lower() for headers in self.service.headers for name in headers}
+        self.assertLessEqual(sent, {"connection", "content-type", "user-agent", "content-length", "host", "authorization", "cache-control", "pragma"})
 
     def test_stays_connected_after_a_restart(self):
         self.connected()

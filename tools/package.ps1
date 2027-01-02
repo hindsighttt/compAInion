@@ -4,13 +4,14 @@
 #   .\tools\package.ps1 -Version 1.0.0
 #
 # Output: build\package\compAInion-Setup-<version>.exe (and the staged folder in build\package\stage).
-# With -Website also build\package\website\compAInion-Setup-<version>.exe: the same files and one more, which makes
-# signing in to a compAInion account required. It belongs in the website's own releases, never next to the other one.
+# With -Website also build\package\website\compAInion-Setup-<version>.exe. Its program has a part that isn't in this
+# repository, and one more file makes signing in to a compAInion account required. It belongs in the website's own
+# releases, never next to the other one.
 # Needs: Visual Studio C++ tools, Python 3 with Jinja2 and pip, and internet access.
 param(
     [string]$Version = '0.13.0',
     [switch]$SkipBuild,        # Reuse build\package\cmake from an earlier run.
-    [switch]$Website,          # Also make the website's installer.
+    [string]$Website,          # The folder with the website version's own part. Also makes the website's installer.
     [string]$AzureSigningMetadata, # Opt in to signing with an Azure Artifact Signing metadata JSON file.
     [string]$SignToolPath,
     [string]$ArtifactSigningDlibPath
@@ -127,6 +128,11 @@ if ($AzureSigningMetadata) {
     throw 'Signing tool paths require -AzureSigningMetadata.'
 }
 
+if ($Website) {
+    $Website = (Resolve-Path -LiteralPath $Website).Path -replace '\\', '/'
+    if (-not (Test-Path -LiteralPath "$Website/website.cmake")) { throw "$Website has no website.cmake." }
+}
+
 # Setup compares versions to tell an update from a repair, so the program and its installer have to agree.
 $built = [regex]::Match((Get-Content -Raw (Join-Path $project 'CMakeLists.txt')), 'project\([^)]*VERSION\s+([\d.]+)').Groups[1].Value
 if ($built -ne $Version) { throw "CMakeLists.txt says version $built, not $Version." }
@@ -148,16 +154,24 @@ if (-not (Test-Path -LiteralPath $herModel -PathType Leaf)) { throw "Missing mod
 # 1. Build compAInion in its own folder, so a running development copy never blocks the link step.
 $cmake = Find-Cmake
 $out = Join-Path $work 'cmake'
+$outWebsite = Join-Path $work 'cmake-website' # Apart, so the two programs can't be mixed up.
 if (-not $SkipBuild) {
     Step 'Building compAInion (Release)'
     # Keep the packaged viewer independent of a machine-wide Visual C++ redistributable.
-    & $cmake -S $project -B $out '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded$<$<CONFIG:Debug>:Debug>'
+    & $cmake -S $project -B $out '-DWAIFU_WEBSITE_SOURCE=' '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded$<$<CONFIG:Debug>:Debug>'
     if ($LASTEXITCODE) { throw 'CMake configure failed.' }
     # The build only adds files here, so anything an earlier version copied would be packaged too.
     $assets = Join-Path $out 'Release/assets'
     if (Test-Path -LiteralPath $assets) { Remove-Item -Recurse -Force -LiteralPath $assets }
     & $cmake --build $out --config Release --parallel --target waifu_viewer waifu_setup waifu_setup_pack
     if ($LASTEXITCODE) { throw 'Build failed.' }
+    if ($Website) {
+        Step "Building the website's version"
+        & $cmake -S $project -B $outWebsite "-DWAIFU_WEBSITE_SOURCE=$Website" '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded$<$<CONFIG:Debug>:Debug>'
+        if ($LASTEXITCODE) { throw "CMake configure failed for the website's version." }
+        & $cmake --build $outWebsite --config Release --parallel --target waifu_viewer
+        if ($LASTEXITCODE) { throw "Building the website's version failed." }
+    }
 }
 $release = Join-Path $out 'Release'
 if (-not (Test-Path (Join-Path $release 'compAInion.exe'))) { throw "Missing $release\compAInion.exe" }
@@ -297,6 +311,13 @@ Step 'Packing the installer'
 New-Installer $work
 if ($Website) {
     Step "Packing the website's installer"
+    $program = Join-Path $app 'compAInion.exe'
+    Copy-Item -LiteralPath (Join-Path $outWebsite 'Release/compAInion.exe') -Destination $program -Force
+    if ($AzureSigningMetadata) { Sign-ReleaseFile $program }
     'This is the version from compainion.cc. It runs with a compAInion account.' | Set-Content -LiteralPath $mark -Encoding ascii
-    try { New-Installer (Join-Path $work 'website') } finally { Remove-Item -LiteralPath $mark -Force }
+    try { New-Installer (Join-Path $work 'website') } finally {
+        # The staged files stay those of the one for GitHub.
+        Remove-Item -LiteralPath $mark -Force
+        Copy-Item -LiteralPath (Join-Path $release 'compAInion.exe') -Destination $program -Force
+    }
 }
