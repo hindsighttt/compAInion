@@ -32,7 +32,7 @@ using ui::Tone;
 
 enum class Workspace { Talk, Look, Motion, Character, Desktop };
 inline const std::array<std::string, 5> workspaceNames{"Talk", "Look", "Motion", "Character", "Desktop"};
-enum class Dialog { None, Palette, SaveAs, Quit, Update, ExportUnsaved, ImportCharacter, Transfer };
+enum class Dialog { None, Palette, SaveAs, Quit, Update, ExportUnsaved, ImportCharacter, Transfer, AddCharacter };
 enum class Notice { Plain, Good, Warn };
 
 struct Toast {
@@ -234,6 +234,10 @@ struct StudioUi {
     static void dialogs(TuningPanel& t);
     static void palette(TuningPanel& t);
     static void saveAs(TuningPanel& t);
+    // The Add character window (new_character.cpp).
+    static void openAdd(TuningPanel& t);
+    static void addCharacter(TuningPanel& t);
+    static bool takeModel(TuningPanel& t, const std::filesystem::path& file); // A dropped one, when the window is open for it.
     static void quit(TuningPanel& t);
     static void confirmUpdate(TuningPanel& t);
     // Characters as files (character_files.cpp). The main loop has the library, so it starts the work.

@@ -65,14 +65,15 @@ struct CharacterProfile {
     RenderSettings rendering;
 };
 
-enum class CharacterAction { Open, Save, Create, Export, Import };
+enum class CharacterAction { Open, Save, Create, Export, Import, Add };
 
 struct CharacterRequest {
     CharacterAction action;
     std::string id; // For Create: a character this one takes the place of, or empty.
     std::string name;
     std::string personality;
-    std::filesystem::path file; // For Export: where to.
+    std::filesystem::path file; // For Export: where to. For Add: her model.
+    CharacterVoice voice; // For Add.
 };
 
 std::optional<std::string> readPersonality(const std::filesystem::path& path);
@@ -80,6 +81,8 @@ void validatePersonality(std::string_view text);
 void writePersonality(const std::filesystem::path& path, std::string_view text);
 // Without spaces around it. Throws when a character can't have it.
 [[nodiscard]] std::string validName(std::string name);
+// This name, or with a number behind it when one of them has it.
+[[nodiscard]] std::string freeName(const std::vector<CharacterEntry>& entries, const std::string& name);
 // Everything in profile.cfg. The personality and the corner peek settings have files of their own.
 CharacterProfile readProfile(std::istream& in, std::string_view id);
 void writeProfile(std::ostream& out, const CharacterProfile& profile);

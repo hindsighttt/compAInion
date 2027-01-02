@@ -25,6 +25,16 @@ struct CharacterFile {
 using FileProgress = std::function<void(float)>;
 
 [[nodiscard]] bool isCharacterFile(const std::filesystem::path& file);
+
+// What a model's file says about it, without loading its geometry. Throws when it isn't a model.
+struct ModelFacts {
+    std::uintmax_t bytes = 0;
+    std::size_t animations = 0;
+};
+[[nodiscard]] bool isModelFile(const std::filesystem::path& file); // By its ending: GLB, glTF or VRM.
+[[nodiscard]] ModelFacts readModelFacts(const std::filesystem::path& file);
+// A name to suggest for who is in it, from what the file is called.
+[[nodiscard]] std::string nameForModel(const std::filesystem::path& file);
 // Writes the character as she was last saved.
 void exportCharacter(const CharacterLibrary& library, std::string_view id, const std::filesystem::path& target, const FileProgress& progress = {});
 // Reads everything except the model, so she can be shown before anything is added.

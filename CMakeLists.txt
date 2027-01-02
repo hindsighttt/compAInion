@@ -33,7 +33,7 @@ add_executable(waifu_viewer
     src/main.cpp src/character_profile.cpp src/character_file.cpp src/avatar.cpp src/cloth_physics.cpp src/renderer.cpp src/render_settings.cpp src/tuning_panel.cpp src/voice_controls.cpp
     src/launch.cpp src/first_start.cpp src/updates.cpp src/account.cpp src/scene.cpp src/self_tests.cpp
     src/background_load.cpp src/ui/kit.cpp src/ui/art.cpp src/ui/theme.cpp src/ui/widgets.cpp src/ui/stage.cpp src/ui/rows.cpp src/ui/settings_rows.cpp
-    src/ui/shell.cpp src/ui/talk.cpp src/ui/look.cpp src/ui/motion.cpp src/ui/character.cpp src/ui/character_files.cpp src/ui/desktop.cpp src/ui/settings.cpp
+    src/ui/shell.cpp src/ui/talk.cpp src/ui/look.cpp src/ui/motion.cpp src/ui/character.cpp src/ui/character_files.cpp src/ui/new_character.cpp src/ui/desktop.cpp src/ui/settings.cpp
     src/ui/dialogs.cpp src/ui/first_start.cpp src/ui/capture.cpp)
 target_include_directories(waifu_viewer PRIVATE src)
 set(shader_directory "${CMAKE_CURRENT_SOURCE_DIR}/shaders")

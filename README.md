@@ -168,7 +168,7 @@ Switch with the tabs at the top.
 | **Talk** | The conversation: what you both said, what she is doing right now, and a box to type to her. Click the microphone or hold your talk key to speak. The square button stops her mid-reply |
 | **Look** | **Light**, **Style** and **Render** settings, with ready-made looks at the top and buttons for each render pass |
 | **Motion** | Every animation with its length, a timeline, her idle and thinking animations, transitions, and hair and cloth physics |
-| **Character** | Switch characters, and edit the open one's **Personality**, **Voice** and **Abilities** |
+| **Character** | Switch characters, add one with **+**, and edit the open one's **Personality**, **Voice** and **Abilities** |
 | **Desktop** | How she appears in Live mode, with a live preview |
 
 The bin in **Talk** clears the messages you see. She still remembers them for the rest of the session. The list is kept in `build\voice-chat\conversation.txt` while voice chat runs and removed when it closes.
@@ -289,6 +289,10 @@ The camera follows root motion in clips such as Run Start, and loose props stay 
 ## Characters and personality
 
 A character stores the model path, the clip selections, the render settings, her voice ID and speaking speed, the thinking pose and transitions, the desktop look and a personality prompt. Everything else in **Settings** is shared by all characters. Characters live in `%LOCALAPPDATA%\WaifuAI\characters`, and the voice launcher reopens the last one used.
+
+To add one, press **+** after the last character in the **Character** workspace and choose a GLB, glTF or VRM model. The rest is optional: without a name she is called after the file, without a voice ID she speaks with Koko's voice, and without a personality she starts out warm. She starts with the look on screen. Her model stays where it is, so keep the file there.
+
+To try a model first, and make it a character later:
 
 1. Drop a GLB or glTF into Studio and adjust its look, animations and voice.
 2. Choose **Save as new character** from the character switcher and enter a name. She starts with the personality on screen.

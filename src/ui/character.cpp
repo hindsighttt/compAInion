@@ -21,15 +21,21 @@ void StudioUi::character(TuningPanel& t, bool open) {
     const float share = buttonWidth("Export");
     if (button(id("Export"), {title.r() - copy - 8 - share, box.y + 14, share, 36}, "Export", Tone::Quiet, Icon::None, !t.activeCharacter_.empty())) askExport(t);
 
-    // Everyone, side by side.
+    // Everyone, side by side, and a way to add someone.
     const Rect people{box.x + 1, box.y + 64, box.w - 2, 4 + 96 + 8 + 19.5f + 20};
     ImGui::PushClipRect({people.x, people.y - 2}, people.max(), true); // The ring around the chosen one reaches out.
     const std::size_t count = std::max<std::size_t>(1, t.characters_.size());
-    const float content = 48 + 96 * static_cast<float>(count) + 12 * static_cast<float>(count - 1);
+    const float content = 48 + 96 + 108 * static_cast<float>(count);
     static float slide = 0;
     if (pointerIn(people)) {
         slide -= (ImGui::GetIO().MouseWheel + ImGui::GetIO().MouseWheelH) * 60;
         if (content > people.w) ImGui::GetIO().MouseWheel = 0;
+    }
+    static std::string inView; // Whoever is opened comes into view.
+    if (inView != t.activeCharacter_) {
+        inView = t.activeCharacter_;
+        for (std::size_t i = 0; i < t.characters_.size(); ++i)
+            if (t.characters_[i].id == inView) slide = std::clamp(slide, 108 * static_cast<float>(i) + 144 - people.w, 108 * static_cast<float>(i));
     }
     slide = std::clamp(slide, 0.0f, std::max(0.0f, content - people.w));
     const float shift = tween(id("slide"), slide, 0.2f);
@@ -54,6 +60,19 @@ void StudioUi::character(TuningPanel& t, bool open) {
         press.end(pressScale(key, h.held), {r.cx(), r.y + 62}, {}, 1);
         if (h.focused) focusRing({r.x - 3, r.y - 3, 102, 102}, 27);
         if (h.clicked && !unnamed) openCharacter(t, t.characters_[i].id);
+    }
+    {
+        const Rect r{box.x + 24 + 108 * static_cast<float>(count) - shift, box.y + 68, 96, 96};
+        const Id key = id("add");
+        const Hit h = hit(key, {r.x, r.y, 96, 123.5f}, "Add character");
+        const float over = tween(id(key, "h"), h.hovered ? 1.0f : 0.0f, 0.3f, swift);
+        const Group press(p.list);
+        fill(p.list, r, lerp(theme.controlRest, theme.aSoft, over), 24);
+        icon(p.list, Icon::Plus, r.cx(), r.cy(), 28, lerp(theme.dim, theme.a, over));
+        textIn(p.list, {r.x, r.b() + 8, 96, 19.5f}, "Add", regular13, lerp(theme.dim, theme.fg, over), Align::Center);
+        press.end(pressScale(key, h.held), {r.cx(), r.y + 62}, {}, 1);
+        if (h.focused) focusRing({r.x - 3, r.y - 3, 102, 102}, 27);
+        if (h.clicked) openAdd(t);
     }
     ImGui::PopClipRect();
 

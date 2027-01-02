@@ -257,8 +257,9 @@ void CharacterLibrary::discard(std::string_view id) const {
     fs::remove(folder, ignored); // Only when nothing else is in it.
 }
 
-std::string CharacterLibrary::freeName(const std::string& name) const {
-    const auto known = entries();
+std::string CharacterLibrary::freeName(const std::string& name) const { return waifu::freeName(entries(), name); }
+
+std::string freeName(const std::vector<CharacterEntry>& known, const std::string& name) {
     const auto taken = [&](const std::string& other) {
         return std::ranges::any_of(known, [&](const CharacterEntry& entry) { return lower(entry.name) == lower(other); });
     };

@@ -234,8 +234,8 @@ struct Temporary {
     Temporary& operator=(const Temporary&) = delete;
 };
 
-// A model can name files anywhere, even on other computers. Only one that has everything in itself can travel.
-void checkModel(const fs::path& path) {
+using ModelData = std::unique_ptr<cgltf_data, decltype(&cgltf_free)>;
+ModelData describeModel(const fs::path& path) {
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("Could not open her model, " + utf8(path.filename()) + ".");
     std::string head(20, '\0');
@@ -255,7 +255,12 @@ void checkModel(const fs::path& path) {
     options.type = cgltf_file_type_gltf;
     cgltf_data* parsed = nullptr;
     if (cgltf_parse(&options, json.data(), json.size(), &parsed) != cgltf_result_success) throw std::runtime_error("Her model is damaged, or isn't a GLB, glTF or VRM model.");
-    const std::unique_ptr<cgltf_data, decltype(&cgltf_free)> data(parsed, cgltf_free);
+    return {parsed, cgltf_free};
+}
+
+// A model can name files anywhere, even on other computers. Only one that has everything in itself can travel.
+void checkModel(const fs::path& path) {
+    const auto data = describeModel(path);
     const auto outside = [](const char* uri) { return uri && std::strncmp(uri, "data:", 5) != 0; };
     bool separate = false;
     for (std::size_t i = 0; i < data->buffers_count; ++i) separate |= outside(data->buffers[i].uri);
@@ -302,6 +307,30 @@ bool plausiblePicture(const std::string& png) {
 } // namespace
 
 bool isCharacterFile(const fs::path& file) { return lower(utf8(file.extension())) == characterFileExtension; }
+
+bool isModelFile(const fs::path& file) {
+    const auto extension = lower(utf8(file.extension()));
+    return extension == ".glb" || extension == ".gltf" || extension == ".vrm";
+}
+
+ModelFacts readModelFacts(const fs::path& file) {
+    const auto data = describeModel(file);
+    return {fs::file_size(file), data->animations_count};
+}
+
+std::string nameForModel(const fs::path& file) {
+    std::string name = utf8(file.stem());
+    std::ranges::replace_if(name, [](unsigned char c) { return c < ' ' || c == '_' || c == '-' || c == '#'; }, ' ');
+    name = trimmed(name);
+    if (name.size() > 80) { // As long as a name can be, in whole letters.
+        std::size_t length = 80;
+        while (length && (static_cast<unsigned char>(name[length]) & 0xc0) == 0x80) --length;
+        name = trimmed(name.substr(0, length));
+    }
+    if (name.empty()) return "Character";
+    if (name[0] >= 'a' && name[0] <= 'z') name[0] = static_cast<char>(name[0] - 'a' + 'A');
+    return name;
+}
 
 void exportCharacter(const CharacterLibrary& library, std::string_view id, const fs::path& target, const FileProgress& progress) {
     const auto saved = library.load(id);

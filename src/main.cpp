@@ -376,9 +376,9 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         refreshCharacters();
         characters.select(activeCharacter->entry.id);
     };
-    const auto openCharacter = [&](std::string_view id) {
+    const auto openCharacter = [&](std::string_view id, std::unique_ptr<waifu::Avatar> replacement = nullptr) { // With her model, when it was already read.
         auto profile = characters.load(id);
-        auto replacement = readModel(profile.model);
+        if (!replacement) replacement = readModel(profile.model);
         if (voice) {
             voice->applyCharacterVoice(profile.voice.value_or(waifu::CharacterVoice{}));
             (void)voice->takeAnimationRequest();
@@ -859,6 +859,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
         if (!studio::app.scriptedDrop.empty()) input.nextModel = std::exchange(studio::app.scriptedDrop, {});
         if (input.nextModel && waifu::isCharacterFile(*input.nextModel))
             waifu::StudioUi::offerCharacter(tuning, *std::exchange(input.nextModel, std::nullopt));
+        if (input.nextModel && waifu::StudioUi::takeModel(tuning, *input.nextModel)) input.nextModel.reset();
         if (input.nextModel) {
             try {
                 loadModel(*input.nextModel);
@@ -971,6 +972,42 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
                         waifu::StudioUi::startExport(characters, request->id, request->name, request->file);
                     } else if (request->action == waifu::CharacterAction::Import) {
                         waifu::StudioUi::startImport(characters);
+                    } else if (request->action == waifu::CharacterAction::Add) {
+                        std::unique_ptr<waifu::Avatar> model;
+                        try {
+                            model = readModel(request->file);
+                        } catch (const std::exception& error) { // Before anything is made.
+                            throw std::runtime_error("Could not open " + utf8(request->file.filename()) + ": " + error.what());
+                        }
+                        waifu::CharacterProfile profile;
+                        profile.model = fs::absolute(request->file);
+                        for (std::size_t i = 0; i < model->clipCount(); ++i) profile.clips.emplace_back(model->clipName(i));
+                        const auto roles = companionClips(*model).roles;
+                        if (roles.idle) profile.idle = profile.clips[*roles.idle];
+                        if (roles.thinking) profile.thinking = profile.clips[*roles.thinking];
+                        if (!profile.clips.empty()) {
+                            profile.clipIndex = roles.idle.value_or(0);
+                            profile.clip = profile.clips[profile.clipIndex];
+                        }
+                        profile.rendering = settings; // Starts with the look on screen, like one that is saved as new.
+                        profile.voice = request->voice;
+#ifdef _WIN32
+                        profile.cornerPeek = tuning.desktopPresentation();
+#endif
+                        const auto added = characters.create(std::move(profile), request->name, request->personality);
+                        try {
+                            openCharacter(added.id, std::move(model));
+                        } catch (...) {
+                            if (!activeCharacter || activeCharacter->entry.id != added.id) characters.discard(added.id);
+                            throw;
+                        }
+                        studio::lookSaved(settings);
+                        seeked = true;
+                        setTitle();
+                        previous = clock();
+                        tuning.finishCharacterCreation();
+                        findHeadshotsDue();
+                        tuning.reportStatus("Added " + activeCharacter->entry.name);
                     } else {
                         auto profile = snapshot();
 #if defined(_WIN32) || defined(__APPLE__)
@@ -994,7 +1031,7 @@ void runViewer(const fs::path& initialModel, bool smokeTest, const fs::path& set
                         }
                     }
                 } catch (const std::exception& error) {
-                    if (request->action == waifu::CharacterAction::Create) tuning.reportCharacterCreateError(error.what());
+                    if (request->action == waifu::CharacterAction::Create || request->action == waifu::CharacterAction::Add) tuning.reportCharacterCreateError(error.what());
                     else tuning.reportStatus(error.what());
                     studio::app.exportNext = false; // Not with changes that couldn't be saved.
                     while (glGetError() != GL_NO_ERROR) {}

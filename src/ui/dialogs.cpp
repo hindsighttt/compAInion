@@ -42,6 +42,7 @@ void StudioUi::palette(TuningPanel& t) {
         all.push_back({"Go Live", "Action", "", [p] { goLive(*p); }});
         all.push_back({"Save look", "Action", "", [p] { saveLook(*p); }});
         all.push_back({"Save as new character", "Action", "", [p] { openSaveAs(*p); }});
+        all.push_back({"Add character", "Action", "new model", [p] { openAdd(*p); }});
         all.push_back({"Export character", "Action", "", [p] { askExport(*p); }});
         all.push_back({"Frame her", "Action", "", [] { app.reframe = true; }});
         for (int i = 0; i < static_cast<int>(SettingsPageId::Count); ++i)
@@ -239,6 +240,7 @@ void StudioUi::confirmUpdate(TuningPanel& t) {
 void StudioUi::dialogs(TuningPanel& t) {
     palette(t);
     saveAs(t);
+    addCharacter(t);
     quit(t);
     confirmUpdate(t);
     characterFiles(t);

@@ -3,6 +3,7 @@
 #include "capture.hpp"
 #include "modal.hpp"
 #include "settings_rows.hpp"
+#include "new_character.hpp"
 #include "shell_parts.hpp"
 
 #include "../first_start.hpp"
@@ -14,9 +15,6 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#include <commdlg.h>
-#else
-#include "mac/system.hpp"
 #endif
 
 #include <GLFW/glfw3.h>
@@ -43,11 +41,6 @@ enum class Body { None, Loading, File, Sample };
 enum class Place { Room, Figure, Portrait };
 enum class Mood { Open, Shut, Sad };
 
-struct Personality { const char *name, *text; };
-constexpr std::array<Personality, 3> personalities{{
-    {"Warm", "You are kind and easy to talk to. You remember the small things, you're honest when something looks wrong, and you never lecture."},
-    {"Dry", "You are quick, dry and a little sarcastic, but always on the user's side. You keep it short and get to the point."},
-    {"Curious", "You find everything interesting and ask good questions. You get excited about odd details and share what you find."}}};
 // The app's own character comes first when she is there.
 const std::array<std::string, 4> personalityNames{default_character::name, personalities[0].name, personalities[1].name, personalities[2].name};
 const std::array<std::string, 3> looks{"Full figure", "Corner Peek", "Card"};
@@ -252,18 +245,6 @@ void spinner(ImDrawList* list, float cx, float cy, float size, Color color) {
     list->PathArcTo({cx, cy}, size * 9 / 24, at, at + IM_PI * 1.5f, 24);
     list->PathStroke(color.u32(), size / 12);
 }
-// A sheet with an arrow, as Lucide's file-up. Only used here, so it isn't in the icon font.
-void fileIcon(ImDrawList* list, float cx, float cy, Color color) {
-    const auto line = [&](std::initializer_list<ImVec2> points, ImDrawFlags flags = 0) {
-        for (const ImVec2 p : points) list->PathLineTo({cx - 12 + p.x, cy - 12 + p.y});
-        list->PathStroke(color.u32(), 2.0f, flags);
-    };
-    line({{14.5f, 2}, {6, 2}, {4.6f, 2.6f}, {4, 4}, {4, 20}, {4.6f, 21.4f}, {6, 22}, {18, 22}, {19.4f, 21.4f}, {20, 20}, {20, 7.5f}, {14.5f, 2}}, ImDrawFlags_Closed);
-    line({{14, 2.5f}, {14, 8}, {19.5f, 8}});
-    line({{12, 12}, {12, 18}});
-    line({{9, 15}, {12, 12}, {15, 15}});
-}
-
 float balanced(std::string_view words, const ui::Type& type, float width) { // The narrowest box with as few lines.
     const std::size_t lines = ui::wrap(words, type, width).size();
     float low = width / 2, high = width;
@@ -659,11 +640,10 @@ void keysStep(Page& p) {
 }
 
 void take(const fs::path& file) {
-    const std::string ending = lower(utf8(file.extension()));
     s.wrongFile.clear();
-    if (ending != ".glb" && ending != ".gltf" && ending != ".vrm") {
+    if (!isModelFile(file)) {
         s.wrongFile = utf8(file.filename());
-        s.wrongWhy = " isn't a GLB, glTF or VRM model. Export it as one of those and try again.";
+        s.wrongWhy = wrongModel;
         return;
     }
     s.wanted = file;
@@ -672,20 +652,7 @@ void take(const fs::path& file) {
 }
 void choose() {
     if (studio::capturing()) return;
-#ifdef __APPLE__
-    if (const auto file = waifu::mac::chooseFile("Choose her model", {"glb", "gltf", "vrm"})) take(*file);
-#else
-    wchar_t file[4096]{};
-    OPENFILENAMEW dialog{};
-    dialog.lStructSize = sizeof(dialog);
-    dialog.hwndOwner = GetActiveWindow();
-    dialog.lpstrFilter = L"3D models (GLB, glTF, VRM)\0*.glb;*.gltf;*.vrm\0";
-    dialog.lpstrFile = file;
-    dialog.nMaxFile = static_cast<DWORD>(std::size(file));
-    dialog.lpstrTitle = L"Choose her model";
-    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER | OFN_HIDEREADONLY;
-    if (GetOpenFileNameW(&dialog)) take(file);
-#endif
+    if (const auto file = chooseModel()) take(*file);
 }
 void who(Page& p) {
     p.heading("Who is she?", "A name and a few lines are enough. She fills in the rest.");
@@ -733,42 +700,7 @@ void bodyStep(Page& p) {
     const ui::Hit h = ui::hit(key, box, "Drop a model here, or choose one", !loading);
     const float lit = ui::tween(ui::id(key, "h"), h.hovered || s.dropping ? 1.0f : 0.0f, 0.18f, ui::cssEase);
     ui::fill(p.list, box, theme.aSoft.fade(lit), 22);
-    { // A dashed line around the box.
-        const Color edge = lerp(theme.fg.fade(0.24f), theme.a, lit);
-        std::vector<ImVec2> around;
-        const auto corner = [&](float cx, float cy, float from) {
-            for (int i = 0; i <= 12; ++i) {
-                const float a = from + IM_PI * 0.5f * static_cast<float>(i) / 12;
-                around.push_back({cx + 21.25f * std::cos(a), cy + 21.25f * std::sin(a)});
-            }
-        };
-        corner(box.x + 22, box.y + 22, IM_PI);
-        corner(box.r() - 22, box.y + 22, IM_PI * 1.5f);
-        corner(box.r() - 22, box.b() - 22, 0);
-        corner(box.x + 22, box.b() - 22, IM_PI * 0.5f);
-        around.push_back(around.front());
-        bool on = true;
-        float left = 5;
-        ImVec2 at = around.front();
-        p.list->PathLineTo(at);
-        for (std::size_t i = 1; i < around.size();) {
-            const ImVec2 to = around[i];
-            const float length = std::hypot(to.x - at.x, to.y - at.y);
-            if (length <= left) {
-                left -= length;
-                at = to;
-                ++i;
-                if (on) p.list->PathLineTo(at);
-                continue;
-            }
-            at = {at.x + (to.x - at.x) * left / length, at.y + (to.y - at.y) * left / length};
-            p.list->PathLineTo(at);
-            if (on) p.list->PathStroke(edge.u32(), 1.5f);
-            on = !on;
-            left = on ? 5.0f : 4.0f;
-        }
-        p.list->PathClear();
-    }
+    dashedEdge(p.list, box, lerp(theme.fg.fade(0.24f), theme.a, lit));
     if (h.focused) ui::focusRing(box, 22);
     const float top = box.cy() - 41;
     if (loading) spinner(p.list, box.cx(), top + 12, 24, theme.a);

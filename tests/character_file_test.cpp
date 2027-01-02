@@ -109,6 +109,18 @@ int main() {
     check(isCharacterFile(file) && isCharacterFile("A.COMPANION") && !isCharacterFile("a.glb"), "which files are characters");
     const std::string packed = read(file);
 
+    // A model on its own
+    check(isModelFile("a.GLB") && isModelFile("a.vrm") && isModelFile("a.gltf") && !isModelFile("a.fbx") && !isModelFile("glb"), "which files are models");
+    write(root / "two.vrm", glb(R"({"asset":{"version":"2.0"},"animations":[{"channels":[],"samplers":[]},{"channels":[],"samplers":[]}]})", 8));
+    const auto facts = readModelFacts(root / "two.vrm");
+    check(facts.animations == 2 && facts.bytes == fs::file_size(root / "two.vrm") && readModelFacts(model).animations == 0, "a model's size and animations");
+    write(root / "bad.glb", "not a model");
+    check(!refusal([&] { (void)readModelFacts(root / "bad.glb"); }).empty() && !refusal([&] { (void)readModelFacts(root / "gone.glb"); }).empty(), "a file that isn't a model");
+    check(nameForModel("C:/x/nova_v2.final.glb") == "Nova v2.final" && nameForModel("__.glb") == "Character" && nameForModel("A##b.glb") == "A  b", "a name from a file's");
+    std::u8string longFile;
+    while (longFile.size() < 90) longFile += u8"\u7384";
+    check(nameForModel(fs::path(longFile + u8".glb")).size() == 78 && validName(nameForModel(fs::path(longFile + u8".glb"))).size() == 78, "a long file name is cut at a whole letter");
+
     // What travels
     const auto shown = readCharacterFile(file);
     check(shown.profile.entry.name == "Yixuan" && shown.personality == personality && shown.headshot == picture, "she is shown before she is added");
