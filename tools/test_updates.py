@@ -45,6 +45,7 @@ class GitHub:
         self.version, self.data, self.digest = "0.10.0", INSTALLER, sha256(INSTALLER)
         self.redirect = "https://objects.githubusercontent.com/file?signature=a%2Fb"
         self.ranges, self.cut, self.slow = True, None, 0
+        self.before_cut = lambda: None
         github = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -93,6 +94,8 @@ class GitHub:
             for at in range(0, len(body), 1 << 17):
                 request.wfile.write(body[at:at + (1 << 17)])
                 time.sleep(self.slow)
+            if self.cut is not None:
+                self.before_cut()
         except OSError:
             pass  # Nobody is listening any more.
         request.close_connection = True
@@ -215,12 +218,18 @@ class Updater(Base):
 
     def test_continues_a_download_that_was_cut_off(self):
         self.github.cut = 2 << 20
+        part = self.updates / "compAInion-Setup-0.10.0.exe.part"
+
+        def arrived():
+            until = time.monotonic() + 10
+            while time.monotonic() < until and not (part.exists() and part.stat().st_size >= self.github.cut):
+                time.sleep(0.01)
+
+        if sys.platform == "darwin":  # macOS throws away what it hasn't handed over yet when a connection breaks, which can be all of it.
+            self.github.before_cut = arrived
         self.assertEqual(self.run_updater("open", "for:failed 0.10.0")[-1], "failed 0.10.0")
-        kept = (self.updates / "compAInion-Setup-0.10.0.exe.part").stat().st_size
-        if sys.platform == "darwin":  # macOS may throw away the last of what arrived before the connection broke.
-            self.assertTrue(0 < kept <= 2 << 20, kept)
-        else:
-            self.assertEqual(kept, 2 << 20)
+        kept = part.stat().st_size
+        self.assertEqual(kept, 2 << 20)
         self.github.cut = None
         self.run_updater("open", "for:ready 0.10.0")
         self.assertEqual(self.github.downloads, [None, f"bytes={kept}-"])
